@@ -364,6 +364,17 @@ const RESIZE_DEBOUNCE_CAP: std::time::Duration = std::time::Duration::from_milli
 /// stall ends and the freeze becomes self-sustaining (measured at a
 /// steady 4 paint-stalls/s with 50 ms). 300 ms sits past that gap
 /// while keeping the post-resize repaint prompt.
+///
+/// Sonder patch 2: 50 ms on macOS. There the gate held the stretched
+/// pre-resize frame on screen for ~0.5 s after every zoom or grip
+/// release (seen in Logic as a blur, then sharp). Logic never
+/// live-resizes an AUv2 window (its edges are inert, ADR 0003): the only
+/// resizes are the editor's own, one `request_resize` each, so there is
+/// no burst for the gate to protect against. 50 ms still lets AppKit's
+/// deferred relayout settle before the first paint.
+#[cfg(target_os = "macos")]
+const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+#[cfg(not(target_os = "macos"))]
 const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
 struct EguiWindowHandler<P: Params + ?Sized> {
