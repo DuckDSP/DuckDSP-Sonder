@@ -28,6 +28,9 @@ truce-gui = { version = "=6.3.0", default-features = false }
 truce-gui-types = "=6.3.0"
 truce-loader = "=6.3.0"
 truce-test = "=6.3.0"
+truce-egui = "=6.3.0"
+truce-font = "=6.3.0"
+egui = "0.34"
 truce-driver = "=6.3.0"
 clap-sys = "0.5"
 
