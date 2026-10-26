@@ -98,14 +98,28 @@ pub fn axis_label(freq: f64) -> String {
 }
 
 /// Parse a frequency typed by the user: "1000", "1k", "1.5 kHz",
-/// "2,5k", "60 hz". `None` if it is not a number.
+/// "2,5k", "60 hz". A comma or dot followed by exactly three digits and
+/// no "k" is a thousands separator ("2,500" and "2.500" are 2500 Hz),
+/// as in French and English number writing. `None` if it is not a
+/// number.
 #[must_use]
 pub fn parse_hz(text: &str) -> Option<f64> {
-    let t = text.trim().to_lowercase().replace(',', ".");
+    let t = text.trim().to_lowercase();
     let t = t.trim_end_matches("hz").trim();
     let (num, mult) = match t.strip_suffix('k') {
         Some(n) => (n.trim(), 1000.0),
         None => (t, 1.0),
+    };
+    let num = match num.split_once([',', '.']) {
+        Some((int, frac))
+            if mult == 1.0
+                && !int.is_empty()
+                && frac.len() == 3
+                && frac.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            format!("{int}{frac}")
+        }
+        _ => num.replace(',', "."),
     };
     let v: f64 = num.parse().ok()?;
     v.is_finite().then_some(v * mult)
