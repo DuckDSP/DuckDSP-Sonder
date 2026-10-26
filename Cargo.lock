@@ -786,6 +786,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mastering-engine"
+version = "0.0.1"
+dependencies = [
+ "mastering-dsp",
+ "mastering-protocol",
+]
+
+[[package]]
 name = "mastering-plugin"
 version = "0.0.1"
 dependencies = [
