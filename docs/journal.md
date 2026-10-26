@@ -58,4 +58,12 @@
   (adaptateur du plugin sur le moteur) : les 51 paramètres du protocole
   sont exposés à l'hôte, le transport hôte → moteur est sans allocation
   ni verrou (vérifié par `rt-paranoid`), et la sortie du plugin est
-  identique à celle de `sonder-render` à 1e-6 près.
+  identique à celle de `sonder-render` à 1e-6 près quand les changements
+  de paramètre tombent sur les frontières de bloc.
+- 2026-10-26 — Vérification indépendante d'É6 : hors frontière de bloc,
+  truce regroupe les changements situés à moins de 32 échantillons du
+  début d'un sous-bloc et les applique en avance (écart ~1e-2 avec un rendu
+  au calendrier exact). Limite acceptée pour la phase 1 et documentée
+  (ADR 0002 §3.5), test du calendrier effectif ajouté ; granularité AUv2
+  réelle de Logic à mesurer en É8. Toutes les sorties sont maintenant
+  écrites quelle que soit la largeur de bus reçue.

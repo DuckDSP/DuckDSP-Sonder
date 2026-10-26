@@ -231,45 +231,234 @@ fn offline(input: &[Vec<f32>], changes: &[(usize, ParamId, f64)]) -> StereoAudio
     )
 }
 
+/// Run the plugin through the truce driver with `changes` scripted at
+/// their sample positions, one host block of `block` frames at a time.
+fn run_plugin(
+    input: &[Vec<f32>],
+    block: usize,
+    changes: &[(usize, ParamId, f64)],
+) -> Vec<Vec<f32>> {
+    let frames = input[0].len();
+    let result = driver!(Plugin)
+        .sample_rate(SR)
+        .channels(2)
+        .block_size(block)
+        .duration(Duration::from_secs_f64(frames as f64 / SR))
+        .input(InputSource::Buffer(input.to_vec()))
+        .script(|s| {
+            let mut pos = 0;
+            for &(at, id, plain) in changes {
+                s.wait_samples(at - pos);
+                pos = at;
+                // truce-driver 6.3.0 documents `set_param` as
+                // normalized, but the value is applied with
+                // `set_plain` (see chunked_process.rs). Pass plain.
+                s.set_param(id.spec().host_id, plain);
+            }
+        })
+        .run();
+    assert_eq!(result.output.len(), 2);
+    result
+        .output
+        .into_iter()
+        .map(|ch| ch[..frames].to_vec())
+        .collect()
+}
+
+fn max_error(got: &[Vec<f32>], want: &StereoAudio) -> f32 {
+    [&want.left, &want.right]
+        .into_iter()
+        .zip(got)
+        .flat_map(|(w, g)| g.iter().zip(w.iter()).map(|(a, b)| (a - b).abs()))
+        .fold(0.0f32, f32::max)
+}
+
+/// Where truce actually applies each change. Its chunker splits a host
+/// block at a parameter event, except when the event lies less than
+/// `min_subblock_samples` after the start of the current sub-block:
+/// then it is applied at that sub-block's start, up to
+/// `min_subblock_samples - 1` frames early (truce-core 6.3.0,
+/// `chunked_process.rs`). ADR 0002 §3.5 documents this.
+fn as_applied(
+    changes: &[(usize, ParamId, f64)],
+    block: usize,
+    min_sub: usize,
+) -> Vec<(usize, ParamId, f64)> {
+    let mut out = Vec::with_capacity(changes.len());
+    let mut sub_start = 0;
+    for &(at, id, plain) in changes {
+        let host_block = at - at % block;
+        if host_block > sub_start {
+            sub_start = host_block;
+        }
+        if at >= sub_start + min_sub {
+            sub_start = at;
+        }
+        out.push((sub_start, id, plain));
+    }
+    out
+}
+
 #[test]
 fn plugin_output_equals_offline_render() {
+    // Changes on multiples of every block size: no coalescing, so the
+    // plugin must match the offline render exactly.
     let changes = busy_changes();
-    let frames = 32_768;
-    let input = test_signal(frames);
+    let input = test_signal(32_768);
     let expected = offline(&input, &changes);
-
     for block in [64usize, 256, 512, SCRATCH_FRAMES, 2048, 4096] {
-        let result = driver!(Plugin)
-            .sample_rate(SR)
-            .channels(2)
-            .block_size(block)
-            .duration(Duration::from_secs_f64(frames as f64 / SR))
-            .input(InputSource::Buffer(input.clone()))
-            .script(|s| {
-                let mut pos = 0;
-                for &(at, id, plain) in &changes {
-                    s.wait_samples(at - pos);
-                    pos = at;
-                    // truce-driver 6.3.0 documents `set_param` as
-                    // normalized, but the value is applied with
-                    // `set_plain` (see chunked_process.rs). Pass plain.
-                    s.set_param(id.spec().host_id, plain);
+        let err = max_error(&run_plugin(&input, block, &changes), &expected);
+        // Normalized <-> plain conversion is the only extra step.
+        assert!(err <= 1e-6, "block {block}: max error {err}");
+    }
+}
+
+/// Changes off the block grid. The plugin applies each one where
+/// truce's chunker puts it (`as_applied`), and matches the offline
+/// render of that schedule; against the exact schedule it differs.
+#[test]
+fn unaligned_changes_follow_the_documented_schedule() {
+    let changes: Vec<(usize, ParamId, f64)> = busy_changes()
+        .into_iter()
+        .map(|(at, id, v)| match at {
+            0 => (0, id, v),
+            8192 => (5001, id, v),
+            16384 => (9999, id, v),
+            _ => (13_333, id, v),
+        })
+        .collect();
+    let min_sub = Plugin::info().automation.min_subblock_samples as usize;
+    assert_eq!(min_sub, 32, "ADR 0002 §3.5 documents truce's default");
+    let input = test_signal(24_576);
+    let exact = offline(&input, &changes);
+    let mut some_block_moved = false;
+    for block in [64usize, 256, 512, SCRATCH_FRAMES, 2048, 4096] {
+        let got = run_plugin(&input, block, &changes);
+        let schedule = as_applied(&changes, block, min_sub);
+        let err = max_error(&got, &offline(&input, &schedule));
+        assert!(err <= 1e-6, "block {block}: max error {err}");
+        for (&(at, ..), &(applied, ..)) in changes.iter().zip(&schedule) {
+            assert!(applied <= at && at - applied < min_sub, "block {block}");
+        }
+        some_block_moved |= schedule != changes && max_error(&got, &exact) > 1e-4;
+    }
+    assert!(some_block_moved, "the test must exercise coalescing");
+}
+
+/// Mono in, stereo out is not a declared layout, but if a host hands
+/// it over, both outputs carry the processed mono signal, and every
+/// output is written for the other widths too.
+#[test]
+fn every_output_channel_is_written() {
+    use mastering_plugin::{Sonder, SonderDsp, SonderParams};
+    use truce::prelude::{AudioConfig, EventList, PluginLogic, ProcessContext, TransportInfo};
+    use truce_core::buffer::AudioBuffer;
+
+    let n = 3_000; // more than one scratch pass
+    let mono: Vec<f32> = test_signal(n).swap_remove(0);
+    for (ins, outs) in [(1usize, 1usize), (1, 2), (2, 2), (2, 1)] {
+        let params = SonderParams::default();
+        params.set_plain(ParamId::OUTPUT_GAIN.spec().host_id, -6.0);
+        let mut dsp = SonderDsp::default();
+        Sonder::reset(&mut dsp, &params, &AudioConfig::new(SR, 512));
+
+        let inputs: Vec<&[f32]> = (0..ins).map(|_| mono.as_slice()).collect();
+        let mut out_store = vec![vec![f32::NAN; n]; outs];
+        let mut outputs: Vec<&mut [f32]> = out_store.iter_mut().map(Vec::as_mut_slice).collect();
+        let mut buffer = AudioBuffer::from_slices_checked(&inputs, &mut outputs, n);
+        let transport = TransportInfo::default();
+        let mut out_events = EventList::default();
+        let mut ctx = ProcessContext::new(&transport, SR, n, &mut out_events);
+        Sonder::process(
+            &mut dsp,
+            &params,
+            &mut buffer,
+            &EventList::default(),
+            &mut ctx,
+        );
+
+        let gain = 10f32.powf(-6.0 / 20.0);
+        for (ch, out) in out_store.iter().enumerate() {
+            for (i, (&y, &x)) in out.iter().zip(&mono).enumerate() {
+                assert!(
+                    (y - x * gain).abs() < 1e-5,
+                    "{ins} in / {outs} out, ch {ch}, frame {i}: {y} vs {}",
+                    x * gain
+                );
+            }
+        }
+    }
+}
+
+/// Gain in dB of a steady sine at `freq` through the plugin, with the
+/// first band set by the host. `normalized` picks the host path: the
+/// normalized value (CLAP/VST3 style, `set_normalized`) or the plain
+/// value in a timed event (AU style, `set_plain`).
+fn band1_gain_db(kind: FilterType, slope: Slope, cutoff: f64, freq: f64, normalized: bool) -> f64 {
+    let n = 24_000;
+    let sig: Vec<f32> = (0..n)
+        .map(|i| (0.5 * (std::f64::consts::TAU * freq * i as f64 / SR).sin()) as f32)
+        .collect();
+    let settings = [
+        (ParamId::eq(0, EqField::Enabled), 1.0),
+        (ParamId::eq(0, EqField::Type), kind as u32 as f64),
+        (ParamId::eq(0, EqField::Freq), cutoff),
+        (ParamId::eq(0, EqField::Slope), slope as u32 as f64),
+    ];
+    let mut d = driver!(Plugin)
+        .sample_rate(SR)
+        .channels(2)
+        .block_size(512)
+        .duration(Duration::from_secs_f64(n as f64 / SR))
+        .input(InputSource::Buffer(vec![sig.clone(), sig]));
+    if normalized {
+        for (id, plain) in settings {
+            d = d.set_param(id.spec().host_id, id.spec().kind.normalize(plain));
+        }
+    } else {
+        d = d.script(|s| {
+            for (id, plain) in settings {
+                s.set_param(id.spec().host_id, plain);
+            }
+        });
+    }
+    let out = &d.run().output[0][n / 2..n];
+    let rms = (out.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / out.len() as f64).sqrt();
+    20.0 * (rms * std::f64::consts::SQRT_2 / 0.5).log10()
+}
+
+/// End to end, from the host value to the output: a cut filter set by
+/// the host is -3 dB at the frequency the host shows, on both host
+/// paths, and passes / stops an octave away as its slope says.
+#[test]
+fn host_cutoff_is_the_audible_cutoff() {
+    for normalized in [true, false] {
+        for cutoff in [100.0, 1_000.0, 3_000.0, 8_000.0] {
+            for (kind, pass, stop) in [
+                (FilterType::HighPass, cutoff * 4.0, cutoff / 2.0),
+                (FilterType::LowPass, cutoff / 4.0, cutoff * 2.0),
+            ] {
+                let at = band1_gain_db(kind, Slope::Db24, cutoff, cutoff, normalized);
+                assert!(
+                    (at + 3.01).abs() < 0.1,
+                    "{kind:?} {cutoff} Hz (normalized: {normalized}): {at:.2} dB at cutoff"
+                );
+                let passed = band1_gain_db(kind, Slope::Db24, cutoff, pass, normalized);
+                assert!(
+                    passed > -0.2,
+                    "{kind:?} {cutoff} Hz: {passed:.2} dB in the passband"
+                );
+                if cutoff > 3_000.0 {
+                    // Near Nyquist the bilinear transform steepens the
+                    // stopband; the cutoff check above still holds.
+                    continue;
                 }
-            })
-            .run();
-        assert_eq!(result.output.len(), 2);
-        for (ch, want) in [&expected.left, &expected.right].into_iter().enumerate() {
-            let got = &result.output[ch][..frames];
-            let max_err = got
-                .iter()
-                .zip(want)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f32, f32::max);
-            // Normalized <-> plain conversion is the only extra step.
-            assert!(
-                max_err <= 1e-6,
-                "block {block} ch {ch}: max error {max_err}"
-            );
+                let stopped = band1_gain_db(kind, Slope::Db24, cutoff, stop, normalized);
+                assert!(
+                    (-26.0..-22.0).contains(&stopped),
+                    "{kind:?} {cutoff} Hz: {stopped:.2} dB an octave into the stopband"
+                );
+            }
         }
     }
 }
