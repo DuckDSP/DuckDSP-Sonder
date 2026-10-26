@@ -6,31 +6,66 @@
 //! Smoothing stays in the DSP (`smooth = "none"`), so the plugin and the
 //! offline renderer produce the same numbers.
 
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use mastering_protocol::{EngineState, EqField, PARAM_SCHEMA_VERSION, ParamId, ids};
-use truce::core::custom_state::{StateCursor, StateField};
+use mastering_protocol::{
+    CompField, EngineState, EqField, LimiterField, PARAM_SCHEMA_VERSION, ParamId, ids,
+};
+use truce::core::custom_state::{PersistField, StateCursor, StateField};
 use truce::params::FloatParamReadF64;
 use truce::prelude::*;
 
-/// Protocol version of the saved parameter set. A new instance carries
-/// the current version; loading an older project overwrites it with the
-/// version that wrote it, which a future migration reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SchemaVersion(pub u32);
+/// Protocol version of the parameter values the instance holds, saved
+/// with the host state (persist key `schema_version`, a `u32` as in
+/// phase 1).
+///
+/// A new instance holds the current version. Loading an older project
+/// overwrites it with the version that wrote it; the audio thread then
+/// resets the parameters that version did not have and marks the
+/// instance current ([`SonderParams::migrate_loaded_state`], ADR 0004
+/// §3.1). An atomic rather than a lock, so the audio thread can check it
+/// every block without blocking.
+#[derive(Debug)]
+pub struct SchemaVersionCell(AtomicU32);
 
-impl Default for SchemaVersion {
+impl Default for SchemaVersionCell {
     fn default() -> Self {
-        Self(PARAM_SCHEMA_VERSION)
+        Self(AtomicU32::new(PARAM_SCHEMA_VERSION))
     }
 }
 
-impl StateField for SchemaVersion {
-    fn write_field(&self, buf: &mut Vec<u8>) {
-        self.0.write_field(buf);
+impl SchemaVersionCell {
+    #[must_use]
+    pub fn get(&self) -> u32 {
+        self.0.load(Ordering::Acquire)
     }
-    fn read_field(cursor: &mut StateCursor) -> Option<Self> {
-        u32::read_field(cursor).map(Self)
+
+    pub fn set(&self, version: u32) {
+        self.0.store(version, Ordering::Release);
+    }
+
+    /// Mark the instance current if it still holds `loaded`. `false` if
+    /// another load changed the version in between.
+    fn claim(&self, loaded: u32) -> bool {
+        self.0
+            .compare_exchange(
+                loaded,
+                PARAM_SCHEMA_VERSION,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+}
+
+impl PersistField for SchemaVersionCell {
+    fn persist_write(&self, buf: &mut Vec<u8>) {
+        self.get().write_field(buf);
+    }
+    fn persist_read(&self, cursor: &mut StateCursor) {
+        if let Some(v) = u32::read_field(cursor) {
+            self.set(v);
+        }
     }
 }
 
@@ -64,6 +99,197 @@ pub enum SlopeParam {
     Db36,
     #[name = "48 dB/Oct"]
     Db48,
+}
+
+/// EQ / compressor order, in protocol order.
+#[derive(ParamEnum)]
+pub enum ChainOrderParam {
+    #[name = "EQ > Comp"]
+    EqThenComp,
+    #[name = "Comp > EQ"]
+    CompThenEq,
+}
+
+/// Compressor detector, in protocol order.
+#[derive(ParamEnum)]
+pub enum DetectionParam {
+    #[name = "Peak"]
+    Peak,
+    #[name = "RMS"]
+    Rms,
+}
+
+/// Limiter true-peak detection oversampling, in protocol order.
+#[derive(ParamEnum)]
+pub enum TpOversamplingParam {
+    #[name = "4x"]
+    X4,
+    #[name = "8x"]
+    X8,
+}
+
+/// Chain order (ADR 0004 §3.1), host id 3.
+#[derive(Params)]
+pub struct ChainParams {
+    /// Not automatable: reordering is an edit, and it dips the level
+    /// while it happens. truce's derive has no "not automatable" flag
+    /// on its own (no flag means automatable), so the parameter is
+    /// hidden from the host's lists: Sonder's own UI sets it, the host
+    /// still saves it with the project.
+    #[param(id = 0, name = "Chain Order", default = 0, flags = "hidden")]
+    pub order: EnumParam<ChainOrderParam>,
+}
+
+/// Compressor (ADR 0004 §3.1). Local ids are the protocol's field
+/// offsets (`CompField`), host id `2000 + local`.
+#[derive(Params)]
+pub struct CompressorParams {
+    #[param(id = 0, name = "Comp Bypass", default = true, flags = "automatable")]
+    pub bypass: BoolParam,
+
+    #[param(
+        id = 1,
+        name = "Comp Threshold",
+        range = "linear(-60, 0)",
+        default = -18.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub threshold: FloatParam,
+
+    #[param(
+        id = 2,
+        name = "Comp Ratio",
+        range = "log(1, 20)",
+        default = 2.0,
+        smooth = "none"
+    )]
+    pub ratio: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "Comp Attack",
+        range = "log(0.1, 100)",
+        default = 10.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub attack: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "Comp Release",
+        range = "log(10, 2000)",
+        default = 150.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub release: FloatParam,
+
+    #[param(
+        id = 5,
+        name = "Comp Knee",
+        range = "linear(0, 24)",
+        default = 6.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub knee: FloatParam,
+
+    #[param(
+        id = 6,
+        name = "Comp Makeup",
+        range = "linear(0, 24)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub makeup: FloatParam,
+
+    #[param(id = 7, name = "Comp Detection", default = 1)]
+    pub detection: EnumParam<DetectionParam>,
+
+    #[param(
+        id = 8,
+        name = "Comp Stereo Link",
+        range = "linear(0, 100)",
+        default = 100.0,
+        unit = "%",
+        smooth = "none"
+    )]
+    pub stereo_link: FloatParam,
+
+    #[param(id = 9, name = "Comp SC HPF On", flags = "automatable")]
+    pub sc_hpf_on: BoolParam,
+
+    #[param(
+        id = 10,
+        name = "Comp SC HPF Freq",
+        range = "log(20, 500)",
+        default = 100.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub sc_hpf_freq: FloatParam,
+
+    #[param(
+        id = 11,
+        name = "Comp Mix",
+        range = "linear(0, 100)",
+        default = 100.0,
+        unit = "%",
+        smooth = "none"
+    )]
+    pub mix: FloatParam,
+}
+
+/// True-peak limiter (ADR 0004 §3.1). Local ids are the protocol's
+/// field offsets (`LimiterField`), host id `3000 + local`.
+#[derive(Params)]
+pub struct LimiterParams {
+    #[param(id = 0, name = "Limiter Bypass", default = true, flags = "automatable")]
+    pub bypass: BoolParam,
+
+    #[param(
+        id = 1,
+        name = "Limiter Input",
+        range = "linear(0, 24)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub input: FloatParam,
+
+    #[param(
+        id = 2,
+        name = "Limiter Ceiling",
+        range = "linear(-12, 0)",
+        default = -1.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub ceiling: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "Limiter Release",
+        range = "log(1, 1000)",
+        default = 100.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub release: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "Limiter Auto Release",
+        default = true,
+        flags = "automatable"
+    )]
+    pub auto_release: BoolParam,
+
+    #[param(id = 5, name = "Limiter TP Oversampling", default = 0)]
+    pub tp_oversampling: EnumParam<TpOversamplingParam>,
 }
 
 /// One EQ band. Local ids are the protocol's field offsets, so the host
@@ -436,12 +662,20 @@ pub struct SonderParams {
     #[nested(base = 1112)]
     pub band8: EqBand8,
 
-    /// Saved with the host state so a future protocol version can
-    /// migrate projects written by this one.
-    /// Only read and written when the host saves or loads state, never
-    /// on the audio thread.
+    /// Phase 2 (ADR 0004). Nested so it is listed after the phase 1
+    /// parameters, in protocol order (truce lists a struct's own
+    /// parameters before its nested ones).
+    #[nested(base = 3)]
+    pub chain: ChainParams,
+    #[nested(base = 2000)]
+    pub comp: CompressorParams,
+    #[nested(base = 3000)]
+    pub limiter: LimiterParams,
+
+    /// Saved with the host state so a later protocol version can
+    /// migrate projects written by this one (see [`SchemaVersionCell`]).
     #[persist = "schema_version"]
-    pub schema_version: RwLock<SchemaVersion>,
+    pub schema_version: SchemaVersionCell,
 
     /// Output peaks.
     #[meter]
@@ -462,6 +696,21 @@ pub(crate) use SonderParamsParamId as P;
 const _: () = assert!(ids::OUTPUT_GAIN == 1 && ids::GLOBAL_BYPASS == 2);
 const _: () = assert!(ids::EQ_BYPASS == 100);
 const _: () = {
+    assert!(ids::CHAIN_ORDER == 3);
+    assert!(ids::COMP_BASE == 2000 && ids::LIMITER_BASE == 3000);
+    // Local ids inside the compressor and limiter structs are the
+    // protocol's field offsets.
+    assert!(CompField::Bypass as u32 == 0 && CompField::Threshold as u32 == 1);
+    assert!(CompField::Ratio as u32 == 2 && CompField::Attack as u32 == 3);
+    assert!(CompField::Release as u32 == 4 && CompField::Knee as u32 == 5);
+    assert!(CompField::Makeup as u32 == 6 && CompField::Detection as u32 == 7);
+    assert!(CompField::StereoLink as u32 == 8 && CompField::ScHpfOn as u32 == 9);
+    assert!(CompField::ScHpfFreq as u32 == 10 && CompField::Mix as u32 == 11);
+    assert!(LimiterField::Bypass as u32 == 0 && LimiterField::Input as u32 == 1);
+    assert!(LimiterField::Ceiling as u32 == 2 && LimiterField::Release as u32 == 3);
+    assert!(LimiterField::AutoRelease as u32 == 4 && LimiterField::TpOversampling as u32 == 5);
+};
+const _: () = {
     assert!(ids::EQ_BAND_BASE == 1000 && ids::EQ_BAND_STRIDE == 16);
     // Field order inside a band must match the protocol's offsets.
     assert!(EqField::Enabled as u32 == 0 && EqField::Type as u32 == 1);
@@ -477,6 +726,50 @@ fn plain(p: &FloatParam) -> f64 {
 }
 
 impl SonderParams {
+    /// Finish loading a state written by an older protocol version.
+    ///
+    /// truce restores only the ids present in a saved state; the others
+    /// keep their *current* value, not their default. A phase 1 project
+    /// loaded into an instance whose compressor is on would otherwise
+    /// keep it on. When the loaded version is older than this build,
+    /// every parameter it did not have goes back to its default, then the
+    /// instance is marked current. Returns whether anything was reset.
+    ///
+    /// Called at the top of every `process`: one atomic load when
+    /// nothing is pending. Real-time safe (atomic operations, no
+    /// allocation, no lock). The host's state load writes values first
+    /// and the version last, so the reset always follows the values it
+    /// fixes. The version is claimed with a compare-exchange before the
+    /// reset, so a reset runs once per load, and a load that lands during
+    /// the reset leaves its own older version for the next block.
+    ///
+    /// truce applies the parameter events of a sub-block before calling
+    /// `process`, so `events` (the sub-block's events) are replayed after
+    /// the reset: host automation received in the first block after the
+    /// load wins over the defaults, as it would have without a reset.
+    /// A state without a version at all (phase 0) is marked current and
+    /// not reset.
+    pub fn migrate_loaded_state(&self, events: &EventList) -> bool {
+        let v = self.schema_version.get();
+        if v >= PARAM_SCHEMA_VERSION || !self.schema_version.claim(v) {
+            return false;
+        }
+        if v == 0 {
+            // Not a version any build wrote: keep the values as loaded.
+            return false;
+        }
+        for id in ParamId::added_after(v) {
+            let spec = id.spec();
+            self.set_plain(spec.host_id, spec.kind.default_plain());
+        }
+        for ev in events.iter() {
+            if let EventBody::ParamChange { id, value } = ev.body {
+                self.set_plain(id, value);
+            }
+        }
+        true
+    }
+
     /// Current host values as an [`EngineState`]. Real-time safe: reads
     /// atomics into a fixed array, no allocation, no lock.
     #[must_use]
@@ -512,6 +805,41 @@ impl SonderParams {
             0 => band1, 1 => band2, 2 => band3, 3 => band4,
             4 => band5, 5 => band6, 6 => band7, 7 => band8,
         );
+        s.set(ParamId::CHAIN_ORDER, f64::from(self.chain.order.index()));
+        let c = &self.comp;
+        for (field, value) in [
+            (CompField::Bypass, f64::from(u8::from(c.bypass.value()))),
+            (CompField::Threshold, plain(&c.threshold)),
+            (CompField::Ratio, plain(&c.ratio)),
+            (CompField::Attack, plain(&c.attack)),
+            (CompField::Release, plain(&c.release)),
+            (CompField::Knee, plain(&c.knee)),
+            (CompField::Makeup, plain(&c.makeup)),
+            (CompField::Detection, f64::from(c.detection.index())),
+            (CompField::StereoLink, plain(&c.stereo_link)),
+            (CompField::ScHpfOn, f64::from(u8::from(c.sc_hpf_on.value()))),
+            (CompField::ScHpfFreq, plain(&c.sc_hpf_freq)),
+            (CompField::Mix, plain(&c.mix)),
+        ] {
+            s.set(ParamId::comp(field), value);
+        }
+        let l = &self.limiter;
+        for (field, value) in [
+            (LimiterField::Bypass, f64::from(u8::from(l.bypass.value()))),
+            (LimiterField::Input, plain(&l.input)),
+            (LimiterField::Ceiling, plain(&l.ceiling)),
+            (LimiterField::Release, plain(&l.release)),
+            (
+                LimiterField::AutoRelease,
+                f64::from(u8::from(l.auto_release.value())),
+            ),
+            (
+                LimiterField::TpOversampling,
+                f64::from(l.tp_oversampling.index()),
+            ),
+        ] {
+            s.set(ParamId::limiter(field), value);
+        }
         s
     }
 }

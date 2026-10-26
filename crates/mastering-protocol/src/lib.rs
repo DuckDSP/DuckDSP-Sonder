@@ -5,22 +5,29 @@
 //! the MCP agent all read parameter metadata from here; adapter tests
 //! check that the framework-side declarations match these specs.
 //!
-//! Design: `docs/decisions/0002-phase1-decoupage-et-interfaces.md`, §3.1.
+//! Design: `docs/decisions/0002-phase1-decoupage-et-interfaces.md`, §3.1,
+//! and `docs/decisions/0004-phase2-decoupage-et-interfaces.md`, §3.1.
 
+pub mod dynamics;
 pub mod eq;
 pub mod state;
 
+pub use dynamics::{
+    COMP_PARAMS, ChainOrder, CompField, CompressorSettings, Detection, LIMITER_PARAMS,
+    LimiterField, LimiterSettings, TpOversampling,
+};
 pub use eq::{EQ_BAND_COUNT, EQ_BAND_PARAMS, EqBand, EqField, FilterType, Slope};
 pub use state::EngineState;
 #[cfg(feature = "serde")]
-pub use state::{LoadedState, StateError};
+pub use state::{LoadedPreset, LoadedState, Preset, StateError};
 
 /// Version of the parameter set. Bump on any change to ids, ranges or
 /// semantics, and add a migration step in [`state`].
 ///
 /// - 1: phase 0 (output gain, global bypass).
 /// - 2: phase 1 (EQ bypass, 8 EQ bands).
-pub const PARAM_SCHEMA_VERSION: u32 = 2;
+/// - 3: phase 2 (chain order, compressor, limiter).
+pub const PARAM_SCHEMA_VERSION: u32 = 3;
 
 /// Unit of a parameter's plain value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +155,8 @@ pub enum ModuleId {
     Global,
     Eq,
     Output,
+    Compressor,
+    Limiter,
 }
 
 /// Complete description of one automatable parameter.
@@ -166,6 +175,13 @@ pub struct ParamSpec {
     /// Smoothing (or crossfade) time applied by the DSP when the value
     /// changes.
     pub smoothing_ms: f64,
+    /// Whether the host may automate it. Off for edit-time choices
+    /// (chain order).
+    pub automatable: bool,
+    /// Schema version that introduced the parameter. A state written by
+    /// an older version does not carry it: loading such a state resets it
+    /// to its default (ADR 0004 §3.1).
+    pub since: u32,
     pub description: &'static str,
 }
 
@@ -174,10 +190,14 @@ pub mod ids {
     //!
     //! Numbering (ADR 0002 §3.1), permanent once shipped:
     //! 1–99 global and output, 100–199 EQ header, EQ band `n` (0-based)
-    //! at `1000 + 16·n + field`, later modules in blocks of 1000.
+    //! at `1000 + 16·n + field`, later modules in blocks of 1000
+    //! (compressor 2000…, limiter 3000…, ADR 0004 §3.1).
 
     pub const OUTPUT_GAIN: u32 = 1;
     pub const GLOBAL_BYPASS: u32 = 2;
+    pub const CHAIN_ORDER: u32 = 3;
+    pub const COMP_BASE: u32 = 2000;
+    pub const LIMITER_BASE: u32 = 3000;
     pub const EQ_BYPASS: u32 = 100;
     pub const EQ_BAND_BASE: u32 = 1000;
     pub const EQ_BAND_STRIDE: u32 = 16;
@@ -202,6 +222,8 @@ pub const OUTPUT_GAIN: ParamSpec = ParamSpec {
         taper: Taper::Linear,
     },
     smoothing_ms: 20.0,
+    automatable: true,
+    since: 1,
     description: "Broadband gain applied at the output, in dB.",
 };
 
@@ -213,6 +235,8 @@ pub const GLOBAL_BYPASS: ParamSpec = ParamSpec {
     unit: Unit::None,
     kind: ParamKind::Bool { default: false },
     smoothing_ms: 10.0,
+    automatable: true,
+    since: 1,
     description: "Bypass the whole chain with a click-free crossfade. Latency is kept constant.",
 };
 
@@ -224,15 +248,22 @@ pub const EQ_BYPASS: ParamSpec = ParamSpec {
     unit: Unit::None,
     kind: ParamKind::Bool { default: false },
     smoothing_ms: 10.0,
+    automatable: true,
+    since: 2,
     description: "Bypass the equalizer with a click-free crossfade. Latency is kept constant.",
 };
 
 /// Parameters before the EQ bands, in host order.
 const HEADER: [ParamSpec; 3] = [OUTPUT_GAIN, GLOBAL_BYPASS, EQ_BYPASS];
 const EQ_FIRST: usize = HEADER.len();
+/// Phase 2 parameters follow the EQ bands, so phase 1 dense indices do
+/// not move (they are internal, but tests and tools read them).
+const CHAIN_ORDER_INDEX: usize = EQ_FIRST + EQ_BAND_COUNT * EQ_BAND_PARAMS;
+const COMP_FIRST: usize = CHAIN_ORDER_INDEX + 1;
+const LIMITER_FIRST: usize = COMP_FIRST + COMP_PARAMS;
 
 /// Number of parameters.
-pub const PARAM_COUNT: usize = EQ_FIRST + EQ_BAND_COUNT * EQ_BAND_PARAMS;
+pub const PARAM_COUNT: usize = LIMITER_FIRST + LIMITER_PARAMS;
 
 const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     let mut out = [OUTPUT_GAIN; PARAM_COUNT];
@@ -250,6 +281,17 @@ const fn build_all() -> [ParamSpec; PARAM_COUNT] {
         }
         b += 1;
     }
+    out[CHAIN_ORDER_INDEX] = dynamics::CHAIN_ORDER;
+    let mut f = 0;
+    while f < COMP_PARAMS {
+        out[COMP_FIRST + f] = dynamics::COMP[f];
+        f += 1;
+    }
+    let mut f = 0;
+    while f < LIMITER_PARAMS {
+        out[LIMITER_FIRST + f] = dynamics::LIMITER[f];
+        f += 1;
+    }
     out
 }
 
@@ -266,6 +308,8 @@ impl ParamId {
     pub const OUTPUT_GAIN: Self = Self(0);
     pub const GLOBAL_BYPASS: Self = Self(1);
     pub const EQ_BYPASS: Self = Self(2);
+    #[allow(clippy::cast_possible_truncation)]
+    pub const CHAIN_ORDER: Self = Self(CHAIN_ORDER_INDEX as u16);
 
     /// Parameter `field` of 0-based EQ band `band`.
     ///
@@ -276,6 +320,20 @@ impl ParamId {
         assert!(band < EQ_BAND_COUNT, "EQ band out of range");
         #[allow(clippy::cast_possible_truncation)]
         Self((EQ_FIRST + band * EQ_BAND_PARAMS + field as usize) as u16)
+    }
+
+    /// Compressor parameter `field`.
+    #[must_use]
+    pub const fn comp(field: CompField) -> Self {
+        #[allow(clippy::cast_possible_truncation)]
+        Self((COMP_FIRST + field as usize) as u16)
+    }
+
+    /// Limiter parameter `field`.
+    #[must_use]
+    pub const fn limiter(field: LimiterField) -> Self {
+        #[allow(clippy::cast_possible_truncation)]
+        Self((LIMITER_FIRST + field as usize) as u16)
     }
 
     #[must_use]
@@ -317,6 +375,13 @@ impl ParamId {
     /// All parameters in host order.
     pub fn all() -> impl Iterator<Item = Self> {
         (0..PARAM_COUNT).filter_map(Self::from_index)
+    }
+
+    /// Parameters a state written at schema `version` does not carry
+    /// (introduced later). Loading such a state resets them to their
+    /// defaults (ADR 0004 §3.1).
+    pub fn added_after(version: u32) -> impl Iterator<Item = Self> {
+        Self::all().filter(move |id| id.spec().since > version)
     }
 }
 

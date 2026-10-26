@@ -45,7 +45,7 @@ impl EngineState {
 }
 
 #[cfg(feature = "serde")]
-pub use json::{LoadedState, StateError};
+pub use json::{LoadedPreset, LoadedState, Preset, StateError};
 
 #[cfg(feature = "serde")]
 mod json {
@@ -107,11 +107,133 @@ mod json {
     /// rewrites a version `v` map into version `v + 1`. Pure functions,
     /// each covered by a test.
     type Migration = fn(&mut BTreeMap<String, f64>);
-    const MIGRATIONS: [Migration; (PARAM_SCHEMA_VERSION - 1) as usize] = [v1_to_v2];
+    const MIGRATIONS: [Migration; (PARAM_SCHEMA_VERSION - 1) as usize] = [v1_to_v2, v2_to_v3];
 
     /// v1 → v2: EQ added. v1 keys keep their meaning; new keys take
     /// their defaults by being absent.
     fn v1_to_v2(_params: &mut BTreeMap<String, f64>) {}
+
+    /// v2 → v3: chain order, compressor and limiter added, neutral by
+    /// default (both modules bypassed). v2 keys keep their meaning; new
+    /// keys take their defaults by being absent.
+    fn v2_to_v3(_params: &mut BTreeMap<String, f64>) {}
+
+    /// Check the version, migrate, and build a state from a key map.
+    fn load_params(
+        from_version: u32,
+        mut params: BTreeMap<String, f64>,
+    ) -> Result<LoadedState, StateError> {
+        if from_version > PARAM_SCHEMA_VERSION {
+            return Err(StateError::FutureVersion {
+                found: from_version,
+                supported: PARAM_SCHEMA_VERSION,
+            });
+        }
+        if from_version == 0 {
+            return Err(StateError::UnsupportedVersion(from_version));
+        }
+        for step in &MIGRATIONS[(from_version - 1) as usize..] {
+            step(&mut params);
+        }
+
+        let mut state = EngineState::default();
+        let mut unknown_keys = Vec::new();
+        let mut adjusted_keys = Vec::new();
+        for (key, value) in params {
+            match ParamId::from_key(&key) {
+                Some(id) => {
+                    state.set(id, value);
+                    if state.get(id) != value {
+                        adjusted_keys.push(key);
+                    }
+                }
+                None => unknown_keys.push(key),
+            }
+        }
+        Ok(LoadedState {
+            state,
+            from_version,
+            unknown_keys,
+            adjusted_keys,
+        })
+    }
+
+    fn params_of(state: &EngineState) -> BTreeMap<String, f64> {
+        ParamId::all()
+            .map(|id| (id.spec().key.to_owned(), state.get(id)))
+            .collect()
+    }
+
+    /// A named state (ADR 0004 §3.6). One format for the plugin, the
+    /// offline renderer and the agent; migrated like [`EngineState`].
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Preset {
+        pub name: String,
+        pub author: String,
+        pub description: String,
+        pub state: EngineState,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct PresetFile {
+        schema_version: u32,
+        name: String,
+        #[serde(default)]
+        author: String,
+        #[serde(default)]
+        description: String,
+        params: BTreeMap<String, f64>,
+    }
+
+    /// Result of a successful preset load, with what had to be adjusted.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct LoadedPreset {
+        pub preset: Preset,
+        pub from_version: u32,
+        pub unknown_keys: Vec<String>,
+        pub adjusted_keys: Vec<String>,
+    }
+
+    impl Preset {
+        /// Serialize to pretty JSON: metadata, schema version, every
+        /// parameter by key.
+        ///
+        /// # Panics
+        /// Never in practice: the layout is plain strings and finite numbers.
+        #[must_use]
+        pub fn to_json(&self) -> String {
+            let file = PresetFile {
+                schema_version: PARAM_SCHEMA_VERSION,
+                name: self.name.clone(),
+                author: self.author.clone(),
+                description: self.description.clone(),
+                params: params_of(&self.state),
+            };
+            serde_json::to_string_pretty(&file).expect("preset serializes")
+        }
+
+        /// Parse a preset written by this or an earlier version, with the
+        /// same rules as [`EngineState::from_json`].
+        ///
+        /// # Errors
+        /// Malformed JSON, or a schema version this build cannot read.
+        pub fn from_json(json: &str) -> Result<LoadedPreset, StateError> {
+            let file: PresetFile =
+                serde_json::from_str(json).map_err(|e| StateError::Parse(e.to_string()))?;
+            let loaded = load_params(file.schema_version, file.params)?;
+            Ok(LoadedPreset {
+                preset: Self {
+                    name: file.name,
+                    author: file.author,
+                    description: file.description,
+                    state: loaded.state,
+                },
+                from_version: loaded.from_version,
+                unknown_keys: loaded.unknown_keys,
+                adjusted_keys: loaded.adjusted_keys,
+            })
+        }
+    }
 
     impl EngineState {
         /// Serialize to pretty JSON keyed by parameter key.
@@ -122,9 +244,7 @@ mod json {
         pub fn to_json(&self) -> String {
             let file = StateFile {
                 schema_version: PARAM_SCHEMA_VERSION,
-                params: ParamId::all()
-                    .map(|id| (id.spec().key.to_owned(), self.get(id)))
-                    .collect(),
+                params: params_of(self),
             };
             serde_json::to_string_pretty(&file).expect("state serializes")
         }
@@ -136,42 +256,9 @@ mod json {
         /// # Errors
         /// Malformed JSON, or a schema version this build cannot read.
         pub fn from_json(json: &str) -> Result<LoadedState, StateError> {
-            let mut file: StateFile =
+            let file: StateFile =
                 serde_json::from_str(json).map_err(|e| StateError::Parse(e.to_string()))?;
-            let from_version = file.schema_version;
-            if from_version > PARAM_SCHEMA_VERSION {
-                return Err(StateError::FutureVersion {
-                    found: from_version,
-                    supported: PARAM_SCHEMA_VERSION,
-                });
-            }
-            if from_version == 0 {
-                return Err(StateError::UnsupportedVersion(from_version));
-            }
-            for step in &MIGRATIONS[(from_version - 1) as usize..] {
-                step(&mut file.params);
-            }
-
-            let mut state = Self::default();
-            let mut unknown_keys = Vec::new();
-            let mut adjusted_keys = Vec::new();
-            for (key, value) in file.params {
-                match ParamId::from_key(&key) {
-                    Some(id) => {
-                        state.set(id, value);
-                        if state.get(id) != value {
-                            adjusted_keys.push(key);
-                        }
-                    }
-                    None => unknown_keys.push(key),
-                }
-            }
-            Ok(LoadedState {
-                state,
-                from_version,
-                unknown_keys,
-                adjusted_keys,
-            })
+            load_params(file.schema_version, file.params)
         }
     }
 }
@@ -212,7 +299,10 @@ mod tests {
     #[cfg(feature = "serde")]
     mod json {
         use super::*;
-        use crate::{PARAM_COUNT, PARAM_SCHEMA_VERSION, Slope, StateError};
+        use crate::{
+            CompField, CompressorSettings, EQ_BAND_COUNT, EQ_BAND_PARAMS, LimiterField,
+            LimiterSettings, PARAM_COUNT, PARAM_SCHEMA_VERSION, Preset, Slope, StateError,
+        };
 
         fn sample() -> EngineState {
             let mut s = EngineState::default();
@@ -240,7 +330,12 @@ mod tests {
             assert!(loaded.unknown_keys.is_empty());
             assert!(loaded.adjusted_keys.is_empty());
             // Every parameter is written, by key.
-            assert_eq!(json.matches("\"eq.band").count(), PARAM_COUNT - 3);
+            assert_eq!(
+                json.matches("\"eq.band").count(),
+                EQ_BAND_COUNT * EQ_BAND_PARAMS
+            );
+            // schema_version, params, then one line per parameter.
+            assert_eq!(json.matches("\": ").count(), PARAM_COUNT + 2);
             assert!(json.contains("\"output.gain_db\": -7.5"));
         }
 
@@ -257,14 +352,68 @@ mod tests {
             assert_eq!(loaded.state, expected);
         }
 
+        /// A phase 1 state (schema 2) loads with every phase 2 module
+        /// neutral, whatever the phase 2 values would otherwise be.
+        #[test]
+        fn v2_state_migrates_with_new_modules_off() {
+            let v2 = r#"{"schema_version":2,"params":{"output.gain_db":-3,"eq.band1.enabled":1,"eq.band1.freq_hz":80}}"#;
+            let loaded = EngineState::from_json(v2).unwrap();
+            assert_eq!(loaded.from_version, 2);
+            assert!(loaded.unknown_keys.is_empty() && loaded.adjusted_keys.is_empty());
+            let s = loaded.state;
+            assert_eq!(s.get(ParamId::OUTPUT_GAIN), -3.0);
+            assert_eq!(s.get(ParamId::eq(0, EqField::Freq)), 80.0);
+            assert!(CompressorSettings::from_state(&s).bypass);
+            assert!(LimiterSettings::from_state(&s).bypass);
+            for id in ParamId::all().filter(|id| id.spec().since == 3) {
+                assert_eq!(
+                    s.get(id),
+                    id.spec().kind.default_plain(),
+                    "{}",
+                    id.spec().key
+                );
+            }
+        }
+
+        #[test]
+        fn preset_round_trips_with_metadata() {
+            let mut state = sample();
+            state.set(ParamId::comp(CompField::Bypass), 0.0);
+            state.set(ParamId::comp(CompField::Ratio), 3.5);
+            state.set(ParamId::limiter(LimiterField::Ceiling), -0.3);
+            let p = Preset {
+                name: "Gentle glue".into(),
+                author: "DuckDSP".into(),
+                description: "2 dB of compression, -0.3 dBTP".into(),
+                state,
+            };
+            let json = p.to_json();
+            let loaded = Preset::from_json(&json).unwrap();
+            assert_eq!(loaded.preset, p);
+            assert_eq!(loaded.from_version, PARAM_SCHEMA_VERSION);
+            // The state part reads as a plain state file too.
+            assert_eq!(EngineState::from_json(&json).unwrap().state, state);
+            // Author and description are optional; a v2 preset migrates.
+            let v2 = r#"{"schema_version":2,"name":"Old","params":{"output.gain_db":-1}}"#;
+            let old = Preset::from_json(v2).unwrap();
+            assert_eq!(old.preset.name, "Old");
+            assert_eq!(old.preset.author, "");
+            assert_eq!(old.from_version, 2);
+            assert_eq!(old.preset.state.get(ParamId::OUTPUT_GAIN), -1.0);
+            assert!(matches!(
+                Preset::from_json(r#"{"schema_version":3,"params":{}}"#),
+                Err(StateError::Parse(_))
+            ));
+        }
+
         #[test]
         fn unknown_and_out_of_range_keys_are_reported() {
             let json = r#"{"schema_version":2,"params":{
-                "output.gain_db":40,"eq.band2.slope":2.6,"eq.band9.freq_hz":100,"comp.ratio":4}}"#;
+                "output.gain_db":40,"eq.band2.slope":2.6,"eq.band9.freq_hz":100,"exciter.drive":4}}"#;
             let loaded = EngineState::from_json(json).unwrap();
             assert_eq!(loaded.state.get(ParamId::OUTPUT_GAIN), 24.0);
             assert_eq!(loaded.state.get(ParamId::eq(1, EqField::Slope)), 3.0);
-            assert_eq!(loaded.unknown_keys, ["comp.ratio", "eq.band9.freq_hz"]);
+            assert_eq!(loaded.unknown_keys, ["eq.band9.freq_hz", "exciter.drive"]);
             assert_eq!(loaded.adjusted_keys, ["eq.band2.slope", "output.gain_db"]);
         }
 

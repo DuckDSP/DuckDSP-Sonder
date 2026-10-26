@@ -175,6 +175,8 @@ macro_rules! band {
                 unit: Unit::None,
                 kind: ParamKind::Bool { default: false },
                 smoothing_ms: 10.0,
+                automatable: true,
+                since: 2,
                 description: "Band on/off, with a click-free crossfade.",
             },
             ParamSpec {
@@ -188,6 +190,8 @@ macro_rules! band {
                     default: FilterType::Bell as u32,
                 },
                 smoothing_ms: 10.0,
+                automatable: true,
+                since: 2,
                 description: "Filter shape: bell, low/high shelf, low/high pass. Changes crossfade.",
             },
             ParamSpec {
@@ -203,6 +207,8 @@ macro_rules! band {
                     taper: Taper::Log,
                 },
                 smoothing_ms: 20.0,
+                automatable: true,
+                since: 2,
                 description: "Centre (bell), corner (shelf) or cutoff (pass) frequency, in Hz.",
             },
             ParamSpec {
@@ -218,6 +224,8 @@ macro_rules! band {
                     taper: Taper::Linear,
                 },
                 smoothing_ms: 20.0,
+                automatable: true,
+                since: 2,
                 description: "Boost or cut in dB (bell and shelves; ignored by low/high pass).",
             },
             ParamSpec {
@@ -233,6 +241,8 @@ macro_rules! band {
                     taper: Taper::Log,
                 },
                 smoothing_ms: 20.0,
+                automatable: true,
+                since: 2,
                 description: "Bandwidth (bell), shelf slope, or resonance of low/high pass (0.707 = Butterworth).",
             },
             ParamSpec {
@@ -246,6 +256,8 @@ macro_rules! band {
                     default: Slope::Db12 as u32,
                 },
                 smoothing_ms: 10.0,
+                automatable: true,
+                since: 2,
                 description: "Low/high-pass slope, 6 to 48 dB/oct. Ignored by other shapes. Changes crossfade.",
             },
         ]

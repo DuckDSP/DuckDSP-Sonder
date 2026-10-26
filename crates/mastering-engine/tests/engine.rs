@@ -238,3 +238,37 @@ fn reset_keeps_parameters() {
     e.reset();
     assert!(render(&mut e, &input, 128, &vec![]) == render(&mut f, &input, 128, &vec![]));
 }
+
+/// ADR 0004, É2: the phase 2 parameters exist but no module processes
+/// them yet. Whatever their values (set at once or changed while
+/// running), the output is the phase 1 output, bit for bit.
+#[test]
+fn phase2_parameters_are_inert_until_their_modules_exist() {
+    use mastering_protocol::{CompField, LimiterField};
+
+    let input = signal(20_000);
+    let phase1 = busy_state();
+    let mut phase2 = phase1;
+    for (id, v) in [
+        (ParamId::CHAIN_ORDER, 1.0),
+        (ParamId::comp(CompField::Bypass), 0.0),
+        (ParamId::comp(CompField::Threshold), -40.0),
+        (ParamId::comp(CompField::Ratio), 10.0),
+        (ParamId::comp(CompField::Makeup), 12.0),
+        (ParamId::limiter(LimiterField::Bypass), 0.0),
+        (ParamId::limiter(LimiterField::Input), 18.0),
+        (ParamId::limiter(LimiterField::Ceiling), -6.0),
+    ] {
+        phase2.set(id, v);
+    }
+    let events = automation();
+    let want = render(&mut engine_with(&phase1, 512), &input, 512, &events);
+    let mut moving = events.clone();
+    moving.push((7_000, ParamId::comp(CompField::Ratio), 2.0));
+    moving.push((9_000, ParamId::limiter(LimiterField::Bypass), 1.0));
+    moving.sort_by_key(|e| e.0);
+    let mut e = engine_with(&phase2, 512);
+    assert_eq!(render(&mut e, &input, 512, &moving), want);
+    assert_eq!(e.latency_samples(), 0);
+    assert_eq!(e.state().get(ParamId::comp(CompField::Ratio)), 2.0);
+}

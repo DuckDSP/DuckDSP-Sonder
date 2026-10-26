@@ -50,3 +50,18 @@ Preuves : Mac, `validate-macos.sh` OK (112 tests, auval) au commit
 identique au bit près à `sonder-render --set 216000:eq.band2.enabled=0`
 (avant le patch : écart à partir de la trame 215 040, crête -23 dBFS).
 À proposer en amont avec les deux autres correctifs.
+
+## Avenant (phase 2, É1, 26/10) : flou après redimensionnement sous macOS
+
+`vendor/truce-egui`, `PATCHES.md` patch 2 : `RESIZE_SETTLE` (délai avant
+le premier rendu net après un redimensionnement) passe de 300 ms à 50 ms
+sous macOS ; les autres systèmes gardent 300 ms (réglage amont motivé par
+des blocages mesurés sous Windows). Même occasion : le commentaire périmé
+de `vendor/truce-au/src/lib.rs` (~l. 741) sur `param_events` est corrigé
+(le shim v2 transmet bien l'automatisation du bloc avec ses décalages,
+patch 2 de truce-au) ; aucun changement de code dans truce-au.
+
+Preuves : Mac, `validate-macos.sh` OK (112 tests, auval 5/5) ; Logic
+(Vincent, 26/10) : « il y a toujours un petit flash mais qui apparaît
+beaucoup plus rapidement, pas gênant ». PR #15. À proposer en amont avec
+les autres correctifs.
