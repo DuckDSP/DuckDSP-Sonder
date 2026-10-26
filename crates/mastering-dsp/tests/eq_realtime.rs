@@ -1,8 +1,10 @@
 //! The EQ audio path never allocates. Own test binary: the counting
-//! allocator is global, and this file holds a single test so nothing
-//! else runs concurrently.
+//! allocator is global. Only allocations made by the test thread while
+//! measuring are counted: the test harness's own threads may allocate at
+//! any time (seen on GitHub runners) and are not the code under test.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mastering_dsp::{ParametricEq, StereoProcessor};
@@ -11,14 +13,24 @@ use mastering_protocol::{EngineState, EqBand, FilterType, Slope};
 struct Counting;
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
 
+thread_local! {
+    static MEASURING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn count() {
+    if MEASURING.try_with(Cell::get).unwrap_or(false) {
+        ALLOCS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 // SAFETY: forwards to the system allocator, only counting calls.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        count();
         unsafe { System.alloc(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        count();
         unsafe { System.dealloc(p, l) }
     }
 }
@@ -35,7 +47,7 @@ fn process_set_band_snap_and_reset_never_allocate() {
     let mut l = vec![0.25f32; 512];
     let mut r = vec![-0.25f32; 512];
 
-    let before = ALLOCS.load(Ordering::Relaxed);
+    MEASURING.with(|m| m.set(true));
     for i in 0..200usize {
         let b = EqBand {
             enabled: i % 7 != 0,
@@ -53,5 +65,6 @@ fn process_set_band_snap_and_reset_never_allocate() {
             eq.reset();
         }
     }
-    assert_eq!(ALLOCS.load(Ordering::Relaxed) - before, 0);
+    MEASURING.with(|m| m.set(false));
+    assert_eq!(ALLOCS.load(Ordering::Relaxed), 0);
 }
