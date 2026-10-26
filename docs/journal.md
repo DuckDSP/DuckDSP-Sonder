@@ -27,3 +27,4 @@
   DuckDSP), sous-type `Sndr` pour Sonder. Règles Apple : 4 caractères, pas
   tout en minuscules (réservé Apple), pas `Demo`/`DEMO`. Apple ne tient plus
   de registre : unicité vérifiée par recherche et sur les AU installés.
+- 2026-10-26 — Décision (Vincent) : Truce retenu ; redimensionnement AUv2 traité en phase 1 (branche phase1/egui-resize, non testée).
