@@ -87,6 +87,22 @@ pub fn format_hz(freq: f64) -> String {
     }
 }
 
+/// A parameter value, precise enough to show any offset a drag can
+/// leave: "80 Hz", "80.3 Hz", "1.003 kHz", "12.35 kHz". `format_hz` would
+/// show 80.3 Hz as "80 Hz", which hid a mistyped value during the É8
+/// null test.
+#[must_use]
+pub fn format_hz_value(freq: f64) -> String {
+    let trim = |s: String| s.trim_end_matches('0').trim_end_matches('.').to_owned();
+    if freq >= 9_995.0 {
+        format!("{} kHz", trim(format!("{:.2}", freq / 1000.0)))
+    } else if freq >= 999.95 {
+        format!("{} kHz", trim(format!("{:.3}", freq / 1000.0)))
+    } else {
+        format!("{} Hz", trim(format!("{freq:.1}")))
+    }
+}
+
 /// Short axis label: "20", "500", "1k", "20k".
 #[must_use]
 pub fn axis_label(freq: f64) -> String {
