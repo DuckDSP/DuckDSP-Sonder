@@ -86,12 +86,14 @@ impl PluginLogic for Sonder {
         state: &mut SonderDsp,
         params: &SonderParams,
         buffer: &mut AudioBuffer,
-        _events: &EventList,
+        events: &EventList,
         context: &mut ProcessContext,
     ) -> ProcessStatus {
         // Read the host values once per (sub-)block: truce splits blocks
         // at sample-accurate parameter events where the format provides
         // them, and the engine ramps per sample from here.
+        // A project from an older version may have just been loaded.
+        params.migrate_loaded_state(events);
         let target = params.to_state();
         if state.needs_snap {
             state.engine.apply_state(&target, true);

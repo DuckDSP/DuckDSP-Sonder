@@ -98,3 +98,24 @@
   Gain de sortie placé après le limiteur et plafonné à 0 dB tant que le
   limiteur est actif. Presets d'usine dans Logic : mécanisme à trancher
   avant É11.
+- 2026-10-26 — Phase 2, É1 (PR #15) : flou après redimensionnement
+  raccourci sous macOS (`RESIZE_SETTLE` 50 ms, patch 2 de truce-egui,
+  ADR 0003 avenant) et commentaire périmé de truce-au corrigé. Mac :
+  112 tests, auval 5/5 ; Logic (Vincent) : petit flash restant, beaucoup
+  plus court, pas gênant.
+- 2026-10-26 — Phase 2, É2 : protocole v3 (schéma 3, 70 paramètres) :
+  ordre de chaîne (id 3), compresseur (2000–2011) et limiteur (3000–3005),
+  inactifs par défaut ; `ParamSpec` gagne `automatable` et `since` ;
+  type `Preset` (JSON : métadonnées + paramètres, migré comme l'état).
+  Moteur : les nouveaux paramètres sont mémorisés mais ne traitent rien
+  (sortie de phase 1 au bit près). Plugin : paramètres déclarés à
+  l'hôte ; l'ordre de chaîne est « hidden » (seul moyen dans truce
+  6.3.0 de le rendre non automatisable). Chargement d'un projet de
+  phase 1 : la version persistée (2) déclenche, au bloc audio suivant,
+  la remise aux défauts des paramètres v3 (truce laisse les ids absents
+  à leur valeur courante). Limite : un état sans version persistée
+  (phase 0) n'est pas concerné. Revue du coordinateur : remise dans le
+  thread audio acceptée (ADR 0004 amendée, §3.1), réclamée par
+  `compare_exchange` (un seul passage) et suivie du rejeu des
+  événements du sous-bloc, pour qu'une automatisation reçue au premier
+  bloc ne soit pas écrasée.

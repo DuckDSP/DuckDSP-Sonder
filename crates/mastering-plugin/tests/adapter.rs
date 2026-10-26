@@ -9,6 +9,7 @@ use mastering_protocol::{
     ParamKind, Slope, Taper,
 };
 use mastering_renderer::{AutomationPoint, RenderOptions, StereoAudio, render};
+use truce_core::events::{Event, EventBody, EventList};
 use truce_core::export::PluginExport;
 use truce_core::plugin::PluginRuntime;
 use truce_params::{ParamFlags, ParamRange, Params};
@@ -72,7 +73,19 @@ fn host_params_match_protocol() {
                 ref other => panic!("{}: expected enum, got {other:?}", spec.key),
             },
         }
-        assert!(info.flags.contains(ParamFlags::AUTOMATABLE), "{}", spec.key);
+        assert_eq!(
+            info.flags.contains(ParamFlags::AUTOMATABLE),
+            spec.automatable,
+            "{}",
+            spec.key
+        );
+        // Non-automatable parameters are set by Sonder's own UI only.
+        assert_eq!(
+            info.flags.contains(ParamFlags::HIDDEN),
+            !spec.automatable,
+            "{}",
+            spec.key
+        );
     }
 
     let bypass = infos
@@ -126,8 +139,8 @@ fn state_save_restore() {
     truce_test::assert_empty_state_no_crash::<Plugin>();
     assert_eq!(STATE_SCHEMA_VERSION, PARAM_SCHEMA_VERSION);
     assert_eq!(
-        *Plugin::create().params().schema_version.read().unwrap(),
-        mastering_plugin::params::SchemaVersion::default(),
+        Plugin::create().params().schema_version.get(),
+        PARAM_SCHEMA_VERSION,
         "a new instance carries the current schema version"
     );
 }
@@ -167,6 +180,214 @@ fn phase0_project_reopens_unchanged() {
     for id in ParamId::all().filter(|id| id.spec().module == mastering_protocol::ModuleId::Eq) {
         assert_eq!(state.get(id), defaults.get(id), "{}", id.spec().key);
     }
+}
+
+/// Host-side state of a phase 1 project: the 51 phase 1 ids and the
+/// persisted schema version 2, exactly as phase 1 wrote it.
+fn phase1_state(output_gain: f64) -> Vec<u8> {
+    let ids: Vec<u32> = ParamId::all()
+        .map(|id| id.spec())
+        .filter(|s| s.since <= 2)
+        .map(|s| s.host_id)
+        .collect();
+    assert_eq!(ids.len(), 51);
+    let values: Vec<f64> = ids
+        .iter()
+        .map(|&id| {
+            if id == mastering_protocol::OUTPUT_GAIN.host_id {
+                output_gain
+            } else {
+                mastering_protocol::find_by_host_id(id)
+                    .unwrap()
+                    .kind
+                    .default_plain()
+            }
+        })
+        .collect();
+    // Persist blob: entry count, then key / length / value (phase 1
+    // wrote `schema_version` as a u32).
+    let mut persist = Vec::new();
+    persist.extend_from_slice(&1u32.to_le_bytes());
+    let key = b"schema_version";
+    persist.extend_from_slice(&(key.len() as u32).to_le_bytes());
+    persist.extend_from_slice(key);
+    persist.extend_from_slice(&4u32.to_le_bytes());
+    persist.extend_from_slice(&2u32.to_le_bytes());
+    truce_core::state::serialize_state(
+        truce_core::state::hash_plugin_id(Plugin::info().clap_id),
+        &ids,
+        &values,
+        &[],
+        &persist,
+    )
+}
+
+/// ADR 0004 §3.1 (B1): truce leaves ids absent from a loaded state at
+/// their current value. A phase 1 project loaded into an instance whose
+/// compressor and limiter are on must turn them off, and every other
+/// phase 2 parameter must go back to its default.
+#[test]
+fn phase1_state_turns_new_modules_off() {
+    use mastering_protocol::{CompField, LimiterField};
+
+    let mut plugin = Plugin::create();
+    let params = plugin.params();
+    // A user setting on the instance before the load.
+    for (id, v) in [
+        (ParamId::comp(CompField::Bypass), 0.0),
+        (ParamId::comp(CompField::Ratio), 6.0),
+        (ParamId::limiter(LimiterField::Bypass), 0.0),
+        (ParamId::limiter(LimiterField::Ceiling), -3.0),
+        (ParamId::CHAIN_ORDER, 1.0),
+    ] {
+        params.set_plain(id.spec().host_id, v);
+    }
+
+    truce_core::state::restore_plugin(&mut plugin, &phase1_state(-4.0))
+        .expect("phase 1 state loads");
+    let params = plugin.params();
+    // Values are restored, the version is the one phase 1 wrote, and the
+    // reset is still pending (it runs on the next audio block).
+    assert_eq!(params.schema_version.get(), 2);
+    assert!((params.to_state().get(ParamId::OUTPUT_GAIN) + 4.0).abs() < 1e-6);
+
+    assert!(params.migrate_loaded_state(&EventList::default()));
+    assert_eq!(params.schema_version.get(), PARAM_SCHEMA_VERSION);
+    let state = params.to_state();
+    for id in ParamId::added_after(2) {
+        assert_eq!(
+            state.get(id),
+            id.spec().kind.default_plain(),
+            "{}",
+            id.spec().key
+        );
+    }
+    assert!((state.get(ParamId::OUTPUT_GAIN) + 4.0).abs() < 1e-6);
+    // Only once.
+    assert!(!params.migrate_loaded_state(&EventList::default()));
+
+    // A current-version state keeps its phase 2 values.
+    params.set_plain(ParamId::comp(CompField::Bypass).spec().host_id, 0.0);
+    let saved = truce_core::state::snapshot_plugin(&plugin);
+    let mut other = Plugin::create();
+    truce_core::state::restore_plugin(&mut other, &saved).unwrap();
+    assert!(!other.params().migrate_loaded_state(&EventList::default()));
+    assert_eq!(
+        other
+            .params()
+            .to_state()
+            .get(ParamId::comp(CompField::Bypass)),
+        0.0
+    );
+}
+
+/// The reset happens in `process`, before the block is rendered: a
+/// phase 1 project sounds like phase 1 from its first block.
+#[test]
+fn process_applies_the_pending_reset() {
+    use mastering_protocol::LimiterField;
+
+    let input = test_signal(8192);
+    let limiter = ParamId::limiter(LimiterField::Bypass).spec().host_id;
+    let result = driver!(Plugin)
+        .sample_rate(SR)
+        .channels(2)
+        .block_size(512)
+        .duration(Duration::from_secs_f64(8192.0 / SR))
+        .input(InputSource::Buffer(input.clone()))
+        .state_blob(phase1_state(-6.0))
+        // Runs after the load, before the first block: the limiter is on
+        // and the loaded version (2) is still pending.
+        .setup(move |p, _| p.params().set_plain(limiter, 0.0))
+        .run();
+    let params = result.plugin.params();
+    assert_eq!(params.schema_version.get(), PARAM_SCHEMA_VERSION);
+    assert_eq!(
+        params
+            .to_state()
+            .get(ParamId::limiter(LimiterField::Bypass)),
+        1.0
+    );
+    let want = offline(&input, &[(0, ParamId::OUTPUT_GAIN, -6.0)]);
+    let got: Vec<Vec<f32>> = result.output.iter().map(|c| c[..8192].to_vec()).collect();
+    assert!(max_error(&got, &want) < 1e-6);
+}
+
+/// Host automation delivered in the first block after the load wins
+/// over the reset: truce applies a sub-block's events before `process`,
+/// so the reset replays them (coordinator review of É2, condition b).
+#[test]
+fn automation_in_the_first_block_survives_the_reset() {
+    use mastering_protocol::{CompField, LimiterField};
+
+    let comp = ParamId::comp(CompField::Bypass).spec().host_id;
+    let ratio = ParamId::comp(CompField::Ratio).spec().host_id;
+    let result = driver!(Plugin)
+        .sample_rate(SR)
+        .channels(2)
+        .block_size(512)
+        .duration(Duration::from_secs_f64(2048.0 / SR))
+        .input(InputSource::Buffer(test_signal(2048)))
+        .state_blob(phase1_state(0.0))
+        .script(|s| {
+            // Offsets 0 and 10: both land in the first sub-block
+            // (min_subblock_samples = 32), applied before the reset runs.
+            s.set_param(comp, 0.0);
+            s.wait_samples(10);
+            s.set_param(ratio, 8.0);
+        })
+        .run();
+    let state = result.plugin.params().to_state();
+    assert_eq!(state.get(ParamId::comp(CompField::Bypass)), 0.0);
+    assert_eq!(state.get(ParamId::comp(CompField::Ratio)), 8.0);
+    // Parameters without automation were reset.
+    assert_eq!(state.get(ParamId::limiter(LimiterField::Bypass)), 1.0);
+    assert_eq!(
+        result.plugin.params().schema_version.get(),
+        PARAM_SCHEMA_VERSION
+    );
+}
+
+/// The reset replays the events it is given, in order, after the
+/// defaults; and runs once per load (compare-exchange on the version).
+#[test]
+fn reset_replays_events_and_runs_once() {
+    use mastering_protocol::CompField;
+
+    let plugin = Plugin::create();
+    let params = plugin.params();
+    let ratio = ParamId::comp(CompField::Ratio).spec().host_id;
+    let mut events = EventList::with_capacity(4);
+    events.push(Event::new(
+        0,
+        EventBody::ParamChange {
+            id: ratio,
+            value: 4.0,
+        },
+    ));
+    events.push(Event::new(
+        3,
+        EventBody::ParamChange {
+            id: ratio,
+            value: 5.0,
+        },
+    ));
+
+    params.schema_version.set(2);
+    params.set_plain(ratio, 9.0);
+    assert!(params.migrate_loaded_state(&events));
+    assert_eq!(params.to_state().get(ParamId::comp(CompField::Ratio)), 5.0);
+    // Claimed: the next block does nothing, even with events.
+    params.set_plain(ratio, 7.0);
+    assert!(!params.migrate_loaded_state(&events));
+    assert_eq!(params.to_state().get(ParamId::comp(CompField::Ratio)), 7.0);
+    // A new load of an old project resets again.
+    params.schema_version.set(1);
+    assert!(params.migrate_loaded_state(&EventList::default()));
+    assert_eq!(
+        params.to_state().get(ParamId::comp(CompField::Ratio)),
+        ParamId::comp(CompField::Ratio).spec().kind.default_plain()
+    );
 }
 
 fn test_signal(n: usize) -> Vec<Vec<f32>> {

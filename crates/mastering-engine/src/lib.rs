@@ -98,7 +98,14 @@ impl Engine {
         let v = self.current.get(id);
         let spec = id.spec();
         match spec.module {
+            // Recorded in `current` only until the compressor exists
+            // (ADR 0004, É6): one module cannot be reordered.
+            ModuleId::Global if spec.host_id == ids::CHAIN_ORDER => {}
             ModuleId::Global => self.wet.set_target(wet_for(v)),
+            // Phase 2 modules not built yet (É6, É7): values are kept in
+            // `current`, nothing is processed, so the output is the
+            // phase 1 output whatever they are set to.
+            ModuleId::Compressor | ModuleId::Limiter => {}
             ModuleId::Output => self.output.set_gain_db(v),
             ModuleId::Eq if spec.host_id == ids::EQ_BYPASS => self.eq.set_bypass(v >= 0.5),
             ModuleId::Eq => {
@@ -203,7 +210,7 @@ impl Engine {
             match m {
                 ModuleId::Eq => self.eq.process(left, right),
                 ModuleId::Output => self.output.process(left, right),
-                ModuleId::Global => {}
+                ModuleId::Global | ModuleId::Compressor | ModuleId::Limiter => {}
             }
         }
     }
