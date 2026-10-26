@@ -32,7 +32,8 @@ Date : 2026-10-26. Contexte : cahier des charges v1.0, §2.2 et §12.
 | Truce : mainteneur unique, API instable (6 versions majeures en 3 semaines) | Élevée | Version épinglée `=6.3.0` ; DSP, protocole et moteur sans dépendance à truce ; l'adaptateur est la seule couche à réécrire en cas de changement |
 | Licence truce modifiée en mai 2026 (ajout du Rider) | Moyenne | Licence relue, compatible pour un plugin ; à revérifier à chaque mise à jour |
 | Automatisation AU alignée sur les blocs | Moyenne | À mesurer dans Logic (test 7 de la checklist) ; sinon contribution amont ou option B |
-| Logic Pro pas encore testé | Bloquant pour la décision | `docs/phase0-logic-checklist.md` (auval -strict déjà réussi, 5/5) |
+| AUv2 : pas de redimensionnement par l'hôte (vue figée par truce, constaté dans Logic le 26/10) | Moyenne (exigence §2.3) | Redimensionnement piloté par le plugin (poignée / zoom via `request_resize`) à prototyper et vérifier dans Logic en phase 1 ; sinon patch amont de truce ou AUv3 |
+| Logic Pro : checklist faite le 26/10, tout OK sauf redimensionnement | — | `docs/phase0-logic-checklist.md` (auval -strict déjà réussi, 5/5) |
 
 ## 4. Décision proposée
 

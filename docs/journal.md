@@ -17,3 +17,13 @@
   Out). Renommage : plugin « Sonder », éditeur « DuckDSP », AU
   `aufx Sndr Duck` (ancien `aufx MsP0 Vncn` désinstallé). Codes définitifs
   dès la première distribution.
+- 2026-10-26 — Vincent : checklist Logic OK sauf redimensionnement
+  impossible. Cause (lue dans truce-au/shim/au_v2_view.m) : en AUv2, truce
+  fige volontairement la vue à la taille naturelle de l'éditeur et ignore
+  tout redimensionnement par l'hôte. Un redimensionnement déclenché par le
+  plugin (`request_resize`, ex. poignée ou zoom dans l'UI) est prévu par
+  truce mais pas encore vérifié dans Logic.
+- 2026-10-26 — Codes AU provisoires : fabricant `DKDS` (commun à la gamme
+  DuckDSP), sous-type `Sndr` pour Sonder. Règles Apple : 4 caractères, pas
+  tout en minuscules (réservé Apple), pas `Demo`/`DEMO`. Apple ne tient plus
+  de registre : unicité vérifiée par recherche et sur les AU installés.

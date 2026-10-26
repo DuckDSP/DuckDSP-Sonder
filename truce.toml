@@ -1,11 +1,13 @@
 # truce project configuration.
-# AU codes are permanent once shipped: changing them makes Logic treat
-# the plugin as a different one and breaks saved projects.
+# AU codes (provisional until first release): manufacturer DKDS is shared by
+# every DuckDSP plugin, each plugin gets its own subtype. Once shipped they
+# are permanent: changing them makes Logic treat the plugin as a different
+# one and breaks saved projects.
 [vendor]
 name = "DuckDSP"
 id = "com.duckdsp"
 url = "https://example.invalid/"
-au_manufacturer = "Duck"
+au_manufacturer = "DKDS"
 
 [[plugin]]
 name = "Sonder"

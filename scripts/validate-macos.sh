@@ -35,9 +35,9 @@ step arch-check bash -c "file \"$COMPONENT\"/Contents/MacOS/* && lipo -archs \"$
 step codesign-check codesign -dv --verbose=2 "$COMPONENT"
 # Force a rescan of the AU registry before validating.
 killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
-step auval-list bash -c "auval -a | grep -i 'Duck'"
-step auval auval -strict -v aufx Sndr Duck
-step auval-repeat bash -c 'for i in 1 2 3 4 5; do auval -q -v aufx Sndr Duck || exit 1; done'
+step auval-list bash -c "auval -a | grep -i 'DKDS'"
+step auval auval -strict -v aufx Sndr DKDS
+step auval-repeat bash -c 'for i in 1 2 3 4 5; do auval -q -v aufx Sndr DKDS || exit 1; done'
 
 grep -E "AU VALIDATION SUCCEEDED|FAILED" "$LOG/auval.log" || true
 echo "Logs: $LOG"

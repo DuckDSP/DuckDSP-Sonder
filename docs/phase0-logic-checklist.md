@@ -1,6 +1,6 @@
 # Phase 0 : protocole de validation dans Logic Pro
 
-Plugin : **Sonder** (DuckDSP, AU `aufx Sndr Duck`), installé par
+Plugin : **Sonder** (DuckDSP, AU `aufx Sndr DKDS`), installé par
 `scripts/validate-macos.sh`. Noter pour chaque ligne : OK / KO, version de
 Logic, macOS, taille de buffer, et toute anomalie (clic, CPU, crash).
 
