@@ -1,6 +1,6 @@
 # ADR 0002 : phase 1, découpage et interfaces des modules
 
-Statut : **accepté le 2026-10-26 par Vincent**, avec un amendement : coupe-bas et coupe-haut en 6, 12, 18, 24, 36 et 48 dB/oct (§3.1, §3.2). Les autres points du §5 sont acceptés tels que proposés.
+Statut : **accepté le 2026-10-26 par Vincent**, avec un amendement : coupe-bas et coupe-haut en 6, 12, 18, 24, 36 et 48 dB/oct (§3.1, §3.2). Les autres points du §5 sont acceptés tels que proposés. §3.2 aligné le 26/10 sur le code d'É3 (vérification indépendante) : `design` prend la pente et renvoie un `BandDesign` en cascade, les bandes sont des `EqBand` du protocole, `set_band` ignore un index hors plage.
 Contexte : cahier des charges v1.0, §2.3, §2.4, §3, §4.1, §7, §10 (phase 1) ; ADR 0001 (Truce 6.3.0 retenu).
 
 Livrable de phase 1 (cahier §10) : **plugin AU avec gain et EQ paramétrique**, même moteur dans Logic et en rendu hors ligne, tests de base.
@@ -96,19 +96,22 @@ impl Biquad {
     pub fn process_sample(&mut self, l: f64, r: f64) -> (f64, f64); // TR
     pub fn reset(&mut self);
 }
-pub fn design(kind: FilterType, sr: f64, freq: f64, gain_db: f64, q: f64) -> BiquadCoefs; // pure, TR
+/// Jusqu'à MAX_SECTIONS (4) sections en cascade : une pour cloche et plateaux,
+/// 1 à 4 pour LP/HP selon la pente (amendement 26/10, voir ci-dessous).
+pub struct BandDesign { pub sections: [BiquadCoefs; MAX_SECTIONS], pub len: usize }
+pub fn design(kind: FilterType, sr: f64, freq: f64, gain_db: f64, q: f64, slope: Slope) -> BandDesign; // pure, TR
 
 pub struct ParametricEq { /* 8 bandes préallouées */ }
 impl ParametricEq {
-    pub fn set_band(&mut self, band: usize, p: BandParams); // TR, cible lissée
+    pub fn set_band(&mut self, band: usize, p: &EqBand);   // TR, cible lissée ; band >= 8 ignoré (jamais de panique)
     pub fn set_bypass(&mut self, bypass: bool);            // TR, fondu sans clic
-    pub fn snap(&mut self, bands: &[BandParams; 8], bypass: bool);
+    pub fn snap(&mut self, bands: &[EqBand; 8], bypass: bool);
 }
 impl StereoProcessor for ParametricEq { /* latence 0 */ }
 
 /// Réponse en dB de la configuration donnée, pour l'interface et les tests.
 /// Fonction pure, sans état : l'UI ne lit jamais l'objet DSP.
-pub fn eq_magnitude_db(bands: &[BandParams; 8], sr: f64, freq: f64) -> f64;
+pub fn eq_magnitude_db(bands: &[EqBand; 8], sr: f64, freq: f64) -> f64;
 ```
 
 Choix techniques à valider :
