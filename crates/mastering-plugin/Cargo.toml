@@ -1,0 +1,39 @@
+[package]
+name = "mastering-plugin"
+description = "Plugin adapter: maps host formats (AUv2 first) onto mastering-dsp. No DSP lives here."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+# AUv2 is opt-in (`--features au`) because truce-au only builds on macOS.
+default = ["clap", "vst3"]
+clap = ["dep:truce-clap", "dep:clap-sys", "truce/clap"]
+vst3 = ["dep:truce-vst3", "truce/vst3"]
+au = ["dep:truce-au"]
+# Counts allocations on the audio thread in tests.
+rt-paranoid = ["truce/rt-paranoid"]
+
+[dependencies]
+mastering-protocol = { workspace = true }
+mastering-dsp = { workspace = true }
+truce = { workspace = true }
+truce-core = { workspace = true }
+truce-params = { workspace = true }
+truce-gui = { workspace = true, features = ["cpu"] }
+truce-gui-types = { workspace = true }
+truce-loader = { workspace = true }
+truce-clap = { workspace = true, optional = true }
+clap-sys = { workspace = true, optional = true }
+truce-vst3 = { workspace = true, optional = true }
+
+truce-au = { workspace = true, optional = true }
+
+[dev-dependencies]
+truce-test = { workspace = true }
+truce-driver = { workspace = true }

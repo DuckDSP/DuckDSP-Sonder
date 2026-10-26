@@ -1,0 +1,8 @@
+[package]
+name = "mastering-protocol"
+description = "Shared parameter definitions: single source of truth for DSP, plugin adapter, UI and agent."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

@@ -1,0 +1,16 @@
+# truce project configuration (phase 0 prototype).
+[vendor]
+name = "Vincent"
+id = "fr.vincent.mastering"
+url = "https://example.invalid/"
+au_manufacturer = "Vncn"
+
+[[plugin]]
+name = "Mastering Proto"
+bundle_id = "mastering-proto"
+crate = "mastering-plugin"
+category = "effect"
+fourcc = "MsP0"
+au3_subtype = "MsP3"
+au_tag = "Effects"
+vst3_subcategory = "Mastering"

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Phase 0 validation on the target Mac (Apple Silicon).
+# Builds the AUv2, installs it for the current user, runs auval and the
+# test suite. Every step's output goes to validation-logs/<timestamp>/.
+# Logic Pro checks are manual: see docs/phase0-logic-checklist.md.
+set -uo pipefail
+
+cd "$(dirname "$0")/.."
+LOG="validation-logs/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$LOG"
+status=0
+
+step() {
+    local name="$1"; shift
+    echo "== $name"
+    if "$@" >"$LOG/$name.log" 2>&1; then
+        echo "   OK"
+    else
+        echo "   FAILED (see $LOG/$name.log)"
+        status=1
+    fi
+}
+
+{
+    sw_vers; uname -m; xcodebuild -version; rustc --version; cargo --version
+} >"$LOG/environment.log" 2>&1
+cat "$LOG/environment.log"
+
+step install-cargo-truce cargo install cargo-truce --version =6.3.0 --locked
+step unit-tests cargo test --workspace --features mastering-plugin/rt-paranoid,mastering-plugin/au
+step build-au2 cargo truce install --au2 --user
+COMPONENT="$(ls -d "$HOME/Library/Audio/Plug-Ins/Components/"*Mastering*Proto*.component 2>/dev/null | head -1)"
+echo "Component: ${COMPONENT:-not found}"
+step arch-check bash -c "file \"$COMPONENT\"/Contents/MacOS/* && lipo -archs \"$COMPONENT\"/Contents/MacOS/*"
+step codesign-check codesign -dv --verbose=2 "$COMPONENT"
+# Force a rescan of the AU registry before validating.
+killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
+step auval-list bash -c "auval -a | grep -i 'Vncn'"
+step auval auval -strict -v aufx MsP0 Vncn
+step auval-repeat bash -c 'for i in 1 2 3 4 5; do auval -q -v aufx MsP0 Vncn || exit 1; done'
+
+grep -E "AU VALIDATION SUCCEEDED|FAILED" "$LOG/auval.log" || true
+echo "Logs: $LOG"
+exit $status

@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/mastering-protocol",
+    "crates/mastering-dsp",
+    "crates/mastering-plugin",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.92"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+mastering-protocol = { path = "crates/mastering-protocol" }
+mastering-dsp = { path = "crates/mastering-dsp" }
+# Framework candidate under evaluation (phase 0). Pinned exactly:
+# truce shipped 6 major versions between June and July 2026.
+truce = { version = "=6.3.0", default-features = false }
+truce-core = "=6.3.0"
+truce-params = "=6.3.0"
+truce-clap = "=6.3.0"
+truce-vst3 = "=6.3.0"
+truce-au = "=6.3.0"
+truce-gui = { version = "=6.3.0", default-features = false }
+truce-gui-types = "=6.3.0"
+truce-loader = "=6.3.0"
+truce-test = "=6.3.0"
+truce-driver = "=6.3.0"
+clap-sys = "0.5"
+
+[profile.release]
+debug = 1
+lto = "thin"
+codegen-units = 1
+
+[profile.test]
+opt-level = 1
