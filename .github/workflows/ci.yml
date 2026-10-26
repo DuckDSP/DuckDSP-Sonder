@@ -12,11 +12,17 @@ jobs:
   linux:
     name: fmt, clippy, tests (all features)
     runs-on: ubuntu-latest
+    # A stuck apt mirror once held a run for over 45 minutes; fail fast
+    # instead of waiting for GitHub's 6 hour default.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       # Toolchain and components come from rust-toolchain.toml.
       - run: rustup show
-      - run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libwayland-dev
+      - timeout-minutes: 5
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libwayland-dev
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       # --all-features: the protocol's serde tests are behind a feature.
