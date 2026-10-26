@@ -375,3 +375,17 @@ fn magnitude_function_sums_enabled_bands() {
     bands[5].enabled = false;
     assert!((eq_magnitude_db(&bands, sr, 1000.0) - 3.0).abs() < 1e-9);
 }
+
+#[test]
+fn out_of_range_band_index_is_ignored() {
+    let sr = 48_000.0;
+    let mut eq = eq_with(sr, &default_bands());
+    let loud = band(FilterType::Bell, 1000.0, 18.0, 1.0, Slope::Db12);
+    eq.set_band(EQ_BAND_COUNT, &loud);
+    eq.set_band(usize::MAX, &loud);
+    let x = noise(4096, 0.5, 7);
+    let (mut l, mut r) = (x.clone(), x.clone());
+    eq.process(&mut l, &mut r);
+    assert_eq!(l, x);
+    assert_eq!(r, x);
+}

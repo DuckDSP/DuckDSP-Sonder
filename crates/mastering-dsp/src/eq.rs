@@ -298,11 +298,13 @@ impl ParametricEq {
     }
 
     /// New target values for band `band` (0-based). Real-time safe.
-    ///
-    /// # Panics
-    /// If `band >= EQ_BAND_COUNT`.
+    /// An index `>= EQ_BAND_COUNT` is ignored: this runs on the audio
+    /// thread, where a panic would take the host down.
     #[inline]
     pub fn set_band(&mut self, band: usize, p: &EqBand) {
+        if band >= EQ_BAND_COUNT {
+            return;
+        }
         let p = sanitized(band, p);
         self.bands[band].set(&p, self.sample_rate);
     }
