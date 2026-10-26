@@ -48,3 +48,9 @@
 - 2026-10-26 — É1, contrôle final dans Logic (Vincent) : boutons de zoom OK,
   poignée fonctionnelle mais saccadée (délais de redimensionnement de
   truce-egui). Décision de Vincent : publier tel quel, fluidité reprise en É7.
+- 2026-10-26 — É2 : protocole v2 (schéma 2) : 51 paramètres (gain, bypass
+  global, bypass EQ, 8 bandes × {actif, type, fréquence, gain, Q, pente}),
+  `ParamId`, `EngineState` JSON par clé avec migration v1 → v2. L'adaptateur
+  n'expose encore que les 2 paramètres de la phase 0 (É6).
+- 2026-10-26 — Le Mac de Vincent n'a pas d'accès GitHub (dépôt privé) :
+  le code y est transmis par bundle git.
