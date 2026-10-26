@@ -1,18 +1,23 @@
 //! sonder-render IN.wav OUT.wav [--state STATE.json] [--block N]
-//!               [--set FRAME:KEY=VALUE]...
+//!               [--set FRAME:KEY=VALUE]... [--report REPORT.json]
 //!
 //! Renders IN through the Sonder engine and writes OUT as stereo float
 //! 32-bit WAV at the input sample rate. Without --state, the engine runs
 //! at its defaults (bit-exact pass-through). Each --set changes one
-//! parameter (plain value) at a frame, as host automation would.
+//! parameter (plain value) at a frame, as host automation would. With
+//! --report, also writes the measurements of the input and the output
+//! (`{"input": …, "output": …}`, the reports of sonder-measure --json;
+//! a mono input is measured as one channel, the output is stereo).
 
 use std::process::ExitCode;
 
 use mastering_protocol::{EngineState, ParamId};
-use mastering_renderer::{AutomationPoint, RenderOptions, read_wav, render, write_wav_f32};
+use mastering_renderer::{
+    AutomationPoint, RenderOptions, measure, measure_file, read_wav_channels, render, write_wav_f32,
+};
 
 const USAGE: &str = "usage: sonder-render IN.wav OUT.wav [--state STATE.json] [--block N] \
-                     [--set FRAME:KEY=VALUE]...";
+                     [--set FRAME:KEY=VALUE]... [--report REPORT.json]";
 
 struct Args {
     input: String,
@@ -20,6 +25,7 @@ struct Args {
     state: Option<String>,
     block: usize,
     automation: Vec<AutomationPoint>,
+    report: Option<String>,
 }
 
 /// `FRAME:KEY=VALUE`, e.g. `192000:eq.band2.enabled=0`.
@@ -42,6 +48,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut state = None;
     let mut block = RenderOptions::default().block_size;
     let mut automation = Vec::new();
+    let mut report = None;
     while let Some(a) = it.next() {
         match a.as_str() {
             "--state" => state = Some(it.next().ok_or("--state needs a file")?),
@@ -53,6 +60,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                     .filter(|&b| b > 0)
                     .ok_or_else(|| format!("invalid block size: {v}"))?;
             }
+            "--report" => report = Some(it.next().ok_or("--report needs a file")?),
             "--set" => automation.push(parse_set(&it.next().ok_or("--set needs a value")?)?),
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with('-') => return Err(format!("unknown option: {s}")),
@@ -67,12 +75,18 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "OUT is the same file as IN ({input}): refusing to overwrite the input"
         ));
     }
+    if let Some(r) = &report
+        && (same_file(r, &input) || same_file(r, &output))
+    {
+        return Err(format!("REPORT is the same file as IN or OUT ({r})"));
+    }
     Ok(Args {
         input,
         output,
         state,
         block,
         automation,
+        report,
     })
 }
 
@@ -103,7 +117,8 @@ fn run(args: &Args) -> Result<(), String> {
             loaded.state
         }
     };
-    let (input, sr) = read_wav(&args.input).map_err(|e| format!("{}: {e}", args.input))?;
+    let (input, sr, channels) =
+        read_wav_channels(&args.input).map_err(|e| format!("{}: {e}", args.input))?;
     let opts = RenderOptions {
         block_size: args.block,
         automation: args.automation.clone(),
@@ -111,6 +126,14 @@ fn run(args: &Args) -> Result<(), String> {
     let out = render(&input, sr, &state, &opts);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     write_wav_f32(&args.output, &out, sr as u32).map_err(|e| format!("{}: {e}", args.output))?;
+    if let Some(path) = &args.report {
+        let json = serde_json::json!({
+            "input": measure_file(&input, sr, channels, false),
+            "output": measure(&out, sr),
+        });
+        let text = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
+        std::fs::write(path, text + "\n").map_err(|e| format!("{path}: {e}"))?;
+    }
     Ok(())
 }
 

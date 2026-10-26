@@ -712,6 +712,37 @@ mod realtime {
         });
     }
 
+    /// The migration path (ADR 0004 §3.1, amendment É2): a phase 1
+    /// state loaded, its reset and the replay of automation received in
+    /// the first block all run on the audio thread without allocating
+    /// or locking.
+    #[test]
+    fn migration_with_first_block_automation_allocates_nothing() {
+        use mastering_protocol::CompField;
+
+        let comp = ParamId::comp(CompField::Bypass).spec().host_id;
+        let ratio = ParamId::comp(CompField::Ratio).spec().host_id;
+        let result = truce_test::assert_realtime_clean(|| {
+            driver!(Plugin)
+                .sample_rate(SR)
+                .channels(2)
+                .block_size(512)
+                .duration(Duration::from_secs_f64(2048.0 / SR))
+                .input(InputSource::Constant(0.25))
+                .state_blob(phase1_state(-3.0))
+                .script(|s| {
+                    s.set_param(comp, 0.0);
+                    s.wait_samples(10);
+                    s.set_param(ratio, 8.0);
+                })
+                .run()
+        });
+        // The path under audit did run: reset done, automation kept.
+        let params = result.plugin.params();
+        assert_eq!(params.schema_version.get(), PARAM_SCHEMA_VERSION);
+        assert_eq!(params.to_state().get(ParamId::comp(CompField::Ratio)), 8.0);
+    }
+
     fn glue(smoke: impl FnOnce() -> u32) -> u32 {
         let prev = truce::rt::check_dealloc();
         truce::rt::set_check_dealloc(true);

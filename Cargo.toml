@@ -5,6 +5,7 @@ exclude = ["vendor"]
 members = [
     "crates/mastering-protocol",
     "crates/mastering-dsp",
+    "crates/mastering-analysis",
     "crates/mastering-engine",
     "crates/mastering-renderer",
     "crates/mastering-plugin",
@@ -21,6 +22,7 @@ publish = false
 [workspace.dependencies]
 mastering-protocol = { path = "crates/mastering-protocol" }
 mastering-dsp = { path = "crates/mastering-dsp" }
+mastering-analysis = { path = "crates/mastering-analysis" }
 mastering-engine = { path = "crates/mastering-engine" }
 mastering-renderer = { path = "crates/mastering-renderer" }
 mastering-ui = { path = "crates/mastering-ui" }

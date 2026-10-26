@@ -49,8 +49,12 @@ allocation, NaN/Inf neutralisés, lissage interne par échantillon.
   rendu hors ligne et l'agent.
 
 ## mastering-analysis (phase 2, ADR 0004)
-- Mesures pures sur buffers : peak, true peak (BS.1770-4 annexe 2),
-  LUFS M/S/I, LRA (EBU Tech 3342), corrélation, spectre.
+- En place (É3) : `LoudnessMeter` (pondération K, LUFS M/S/I, LRA
+  EBU Tech 3342, histogrammes préalloués), `PeakMeter` (crête, true peak
+  4× de BS.1770-4 annexe 2 via `mastering_dsp::TruePeakDetector`,
+  écrêtages, RMS), `Report` / `measure` (rapport hors ligne, mêmes
+  mesureurs). Streaming, aucune allocation après `new`. Corrélation et
+  spectre : É4.
 - Côté plugin (ADR 0004) : les mesures (LUFS, true peak, réductions de
   gain) tournent dans le thread audio, sans allocation, avec le même code
   que le rendu hors ligne ; le thread audio publie relevés et échantillons
@@ -61,6 +65,8 @@ allocation, NaN/Inf neutralisés, lissage interne par échantillon.
 - `render(input_wav, &EngineState, block_size) -> output_wav`, avec
   `ScopedFlushToZero`. Test d'équivalence avec le plugin (déjà en place
   pour le gain).
+- `sonder-measure IN.wav [--json]` et `sonder-render --report` : rapport
+  de mesures de `mastering-analysis`.
 
 ## mastering-agent (phase 3)
 - Serveur MCP local ; ne parle qu'à engine + renderer + analysis

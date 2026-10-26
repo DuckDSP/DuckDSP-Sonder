@@ -119,3 +119,26 @@
   `compare_exchange` (un seul passage) et suivie du rejeu des
   événements du sous-bloc, pour qu'une automatisation reçue au premier
   bloc ne soit pas écrasée.
+- 2026-10-26 — Phase 2, É3 : crate `mastering-analysis` (pondération K à
+  toute fréquence d'échantillonnage, `LoudnessMeter` momentary /
+  short-term / intégré / LRA par histogrammes préalloués, `PeakMeter`
+  crête, true peak, écrêtages, RMS ; `Report` et `measure`) et
+  `mastering-dsp::TruePeakDetector` (4× filtre de l'annexe 2 de BS.1770,
+  8× sinc fenêtré Kaiser, pour le limiteur d'É7). CLI `sonder-measure
+  IN.wav [--json]` et `sonder-render --report OUT.json` (entrée et
+  sortie). Cas EBU Tech 3341 (1–5) et 3342 (1–4) régénérés et conformes
+  aux 6 fréquences d'échantillonnage, indépendance à la taille de bloc,
+  aucune allocation en traitement. Écarts mesurés : le filtre 4× de
+  l'annexe 2 lit jusqu'à +0,21 dB au-dessus du vrai pic (192 kHz,
+  15 kHz) : tolérance interne +0,25 / −0,4 dB hors 48 kHz (48 kHz :
+  +0,2 / −0,4, conforme EBU) ; le 8× est à ±0,01 dB. La pondération K
+  lit 0,02 LU de moins à 192 kHz qu'à 48 kHz (transformation
+  bilinéaire), dans la tolérance de ±0,1 LU. Les blocs plus forts que
+  +10 LUFS tombent dans la dernière case de l'histogramme au lieu d'être
+  perdus. Un fichier mono est mesuré selon BS.1770 (un canal) ;
+  `--dual-mono` le mesure comme il sonne sur un bus stéréo (+3 LU),
+  décision du coordinateur. Tolérance true peak hors 48 kHz acceptée par
+  le coordinateur comme exigence interne (Tech 3341 ne couvre que
+  48 kHz). Même étape, suite de la revue d'É2 : test rt-paranoid
+  permanent du chemin de migration (état v2 chargé + automatisation au
+  premier bloc), texte d'origine de B1 barré dans l'ADR 0004.

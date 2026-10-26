@@ -1,0 +1,21 @@
+[package]
+name = "mastering-analysis"
+description = "Audio measurements (loudness, true peak, levels): streaming, real-time safe, the same code in the plugin and offline."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Serialize measurement reports. Off by default so the real-time
+# crates only see plain data.
+serde = ["dep:serde"]
+
+[dependencies]
+mastering-protocol = { workspace = true }
+mastering-dsp = { workspace = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
