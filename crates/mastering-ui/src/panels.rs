@@ -225,7 +225,7 @@ pub(crate) fn band_panel(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut U
                     egui::DragValue::new(v)
                         .range(scale::FREQ_MIN..=scale::FREQ_MAX)
                         .speed(speed)
-                        .custom_formatter(|v, _| scale::format_hz(v))
+                        .custom_formatter(|v, _| scale::format_hz_value(v))
                         .custom_parser(scale::parse_hz)
                 });
                 ui.add_enabled_ui(band.kind.uses_gain(), |ui| {

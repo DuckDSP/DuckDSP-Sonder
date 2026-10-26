@@ -196,6 +196,21 @@ fn frequencies_read_and_parse_like_a_mixing_engineer_writes_them() {
     ] {
         assert_eq!(scale::format_hz(f), s);
     }
+    // Value fields show what a drag can leave behind.
+    for (f, s) in [
+        (80.0, "80 Hz"),
+        (80.3127, "80.3 Hz"),
+        (79.98, "80 Hz"),
+        (632.4, "632.4 Hz"),
+        (999.97, "1 kHz"),
+        (1_000.0, "1 kHz"),
+        (1_003.2, "1.003 kHz"),
+        (1_250.0, "1.25 kHz"),
+        (12_345.0, "12.35 kHz"),
+        (20_000.0, "20 kHz"),
+    ] {
+        assert_eq!(scale::format_hz_value(f), s, "{f}");
+    }
     for (s, f) in [
         ("1000", 1_000.0),
         ("1k", 1_000.0),

@@ -74,3 +74,15 @@
   fréquences sur un axe gradué. La poignée redimensionne au relâchement
   (plus de saccades). Vumètres d'entrée ajoutés (après ceux de sortie, ids
   inchangés).
+- 2026-10-26 — É8, validation de la phase 1 dans Logic (Vincent, Mac
+  Apple Silicon, macOS 15.7.4). Bounce hors ligne identique au bit près à
+  `sonder-render` avec les réglages de référence ; hors ligne, temps réel
+  et réouverture du projet identiques au bit près entre eux ; contrôles à
+  l'oreille (écriture et lecture d'automatisation, changement de type,
+  bypass, buffer, fréquence d'échantillonnage) OK ; 20 instances sans
+  surcharge. CPU du moteur : 0,055 % d'un cœur (référence, 48 kHz), moins
+  de 1 % avec 8 bandes automatisées en continu. Deux défauts trouvés et
+  corrigés : l'interface arrondissait la fréquence au hertz (un pixel de
+  glissement, 79,7 Hz, s'affichait « 80 Hz ») ; truce-au appliquait
+  l'automatisation planifiée au début du bloc hôte (patch 2, ADR 0003).
+  Rapport : `docs/validation/phase1-report.md`.

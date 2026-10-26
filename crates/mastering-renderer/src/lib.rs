@@ -8,6 +8,9 @@
 use std::fmt;
 use std::path::Path;
 
+pub mod compare;
+pub mod signal;
+
 use mastering_dsp::denormal::ScopedFlushToZero;
 use mastering_engine::Engine;
 use mastering_protocol::{EngineState, ParamId};
