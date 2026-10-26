@@ -1,0 +1,240 @@
+//! Engine behaviour: defaults, global bypass, block-size independence,
+//! state application, sanitizing.
+
+use mastering_dsp::db_to_gain;
+use mastering_engine::Engine;
+use mastering_protocol::{EngineState, EqField, FilterType, ParamId, Slope};
+
+const SR: f64 = 48_000.0;
+
+/// Deterministic test signal (two sines plus a little noise).
+fn signal(n: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut seed = 0x1234_5678u32;
+    let mut noise = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        f64::from(seed) / f64::from(u32::MAX) - 0.5
+    };
+    let mut l = Vec::with_capacity(n);
+    let mut r = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = i as f64 / SR;
+        let a = 0.3 * (2.0 * std::f64::consts::PI * 110.0 * t).sin();
+        let b = 0.2 * (2.0 * std::f64::consts::PI * 3_000.0 * t).sin();
+        l.push((a + b + 0.01 * noise()) as f32);
+        r.push((a - b + 0.01 * noise()) as f32);
+    }
+    (l, r)
+}
+
+/// A setting that touches every module.
+fn busy_state() -> EngineState {
+    let mut s = EngineState::default();
+    let set = |s: &mut EngineState, b, f, v: f64| s.set(ParamId::eq(b, f), v);
+    set(&mut s, 0, EqField::Enabled, 1.0);
+    set(&mut s, 0, EqField::Type, FilterType::HighPass as u32 as f64);
+    set(&mut s, 0, EqField::Freq, 40.0);
+    set(&mut s, 0, EqField::Slope, Slope::Db24 as u32 as f64);
+    set(&mut s, 3, EqField::Enabled, 1.0);
+    set(&mut s, 3, EqField::Gain, 4.5);
+    set(&mut s, 3, EqField::Q, 2.0);
+    set(&mut s, 7, EqField::Enabled, 1.0);
+    set(
+        &mut s,
+        7,
+        EqField::Type,
+        FilterType::HighShelf as u32 as f64,
+    );
+    set(&mut s, 7, EqField::Gain, -3.0);
+    s.set(ParamId::OUTPUT_GAIN, -2.0);
+    s
+}
+
+/// Parameter changes at fixed sample positions.
+type Events = Vec<(usize, ParamId, f64)>;
+
+fn automation() -> Events {
+    vec![
+        (1_000, ParamId::eq(3, EqField::Freq), 2_500.0),
+        (
+            5_000,
+            ParamId::eq(0, EqField::Slope),
+            Slope::Db48 as u32 as f64,
+        ),
+        (9_000, ParamId::EQ_BYPASS, 1.0),
+        (12_000, ParamId::OUTPUT_GAIN, 3.0),
+        (15_000, ParamId::GLOBAL_BYPASS, 1.0),
+        (17_000, ParamId::EQ_BYPASS, 0.0),
+        (20_000, ParamId::GLOBAL_BYPASS, 0.0),
+        (23_000, ParamId::eq(5, EqField::Enabled), 1.0),
+    ]
+}
+
+/// Render `input` with blocks of `block`, splitting at event positions
+/// as the plugin adapter and renderer do.
+fn render(e: &mut Engine, input: &(Vec<f32>, Vec<f32>), block: usize, events: &Events) -> Vec<f32> {
+    let (mut l, mut r) = input.clone();
+    let n = l.len();
+    let mut pos = 0;
+    let mut ev = events.iter().peekable();
+    while pos < n {
+        while let Some(&&(at, id, v)) = ev.peek() {
+            if at > pos {
+                break;
+            }
+            e.set_param(id, v);
+            ev.next();
+        }
+        let next_event = ev.peek().map_or(n, |&&(at, _, _)| at);
+        let end = (pos + block).min(n).min(next_event);
+        e.process(&mut l[pos..end], &mut r[pos..end]);
+        pos = end;
+    }
+    l.into_iter().chain(r).collect()
+}
+
+fn engine_with(state: &EngineState, max_block: usize) -> Engine {
+    let mut e = Engine::new();
+    e.prepare(SR, max_block);
+    e.apply_state(state, true);
+    e
+}
+
+#[test]
+fn defaults_pass_through_bit_exact() {
+    let input = signal(10_000);
+    let mut e = engine_with(&EngineState::default(), 512);
+    let out = render(&mut e, &input, 512, &vec![]);
+    let expected: Vec<f32> = input.0.iter().chain(&input.1).copied().collect();
+    assert_eq!(out, expected);
+    assert_eq!(e.latency_samples(), 0);
+}
+
+#[test]
+fn global_bypass_outputs_exact_input() {
+    let input = signal(20_000);
+    let mut s = busy_state();
+    s.set(ParamId::GLOBAL_BYPASS, 1.0);
+    let mut e = engine_with(&s, 256);
+    let out = render(&mut e, &input, 256, &vec![]);
+    let expected: Vec<f32> = input.0.iter().chain(&input.1).copied().collect();
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn output_is_independent_of_block_size() {
+    let input = signal(30_000);
+    let events = automation();
+    let reference = render(&mut engine_with(&busy_state(), 4096), &input, 4096, &events);
+    for block in [1, 2, 64, 127, 512, 1000] {
+        let out = render(
+            &mut engine_with(&busy_state(), 4096),
+            &input,
+            block,
+            &events,
+        );
+        assert!(out == reference, "block {block} differs");
+    }
+    // Blocks longer than max_block_size are chunked, not refused.
+    let out = render(&mut engine_with(&busy_state(), 64), &input, 4096, &events);
+    assert!(out == reference, "chunked processing differs");
+}
+
+#[test]
+fn global_bypass_toggle_is_click_free() {
+    // Steady 1 kHz sine, chain at +12 dB: toggling global bypass must
+    // ramp, never jump by more than the signal slope plus the ramp step.
+    let n = 20_000;
+    let x: Vec<f32> = (0..n)
+        .map(|i| (0.25 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / SR).sin()) as f32)
+        .collect();
+    let mut s = EngineState::default();
+    s.set(ParamId::OUTPUT_GAIN, 12.0);
+    let mut e = engine_with(&s, 512);
+    let events = vec![
+        (8_000, ParamId::GLOBAL_BYPASS, 1.0),
+        (14_000, ParamId::GLOBAL_BYPASS, 0.0),
+    ];
+    let out = render(&mut e, &(x.clone(), x), 512, &events);
+    let left = &out[..n];
+    let k = db_to_gain(12.0);
+    // Largest sample-to-sample step of the sine at the highest gain.
+    let max_step = 0.25 * k * 2.0 * std::f64::consts::PI * 1000.0 / SR;
+    for w in left.windows(2) {
+        let d = f64::from((w[1] - w[0]).abs());
+        assert!(d <= max_step * 1.05, "jump {d} > {max_step}");
+    }
+}
+
+#[test]
+fn set_param_and_apply_state_agree() {
+    let input = signal(12_000);
+    let target = busy_state();
+
+    let mut a = engine_with(&EngineState::default(), 512);
+    for id in ParamId::all() {
+        let v = target.get(id);
+        if v != EngineState::default().get(id) {
+            a.set_param(id, v);
+        }
+    }
+    let mut b = engine_with(&EngineState::default(), 512);
+    b.apply_state(&target, false);
+
+    assert_eq!(a.state(), b.state());
+    assert_eq!(b.state(), &target);
+    assert!(render(&mut a, &input, 512, &vec![]) == render(&mut b, &input, 512, &vec![]));
+}
+
+#[test]
+fn snapped_state_has_no_ramp() {
+    // Gain only: after a snap, the very first sample is already scaled.
+    let mut s = EngineState::default();
+    s.set(ParamId::OUTPUT_GAIN, 6.0);
+    let mut e = engine_with(&EngineState::default(), 64);
+    e.apply_state(&s, true);
+    let (mut l, mut r) = (vec![0.5f32; 4], vec![-0.5f32; 4]);
+    e.process(&mut l, &mut r);
+    let k = db_to_gain(6.0) as f32;
+    assert_eq!(l, vec![0.5 * k; 4]);
+    assert_eq!(r, vec![-0.5 * k; 4]);
+}
+
+#[test]
+fn invalid_values_are_sanitized() {
+    let mut e = Engine::new();
+    e.set_param(ParamId::OUTPUT_GAIN, f64::NAN);
+    assert_eq!(e.state().get(ParamId::OUTPUT_GAIN), 0.0);
+    e.set_param(ParamId::OUTPUT_GAIN, 1e9);
+    let (_, max) = ParamId::OUTPUT_GAIN.spec().kind.bounds();
+    assert_eq!(e.state().get(ParamId::OUTPUT_GAIN), max);
+    e.set_param(ParamId::eq(2, EqField::Freq), f64::INFINITY);
+    assert!(e.state().get(ParamId::eq(2, EqField::Freq)).is_finite());
+}
+
+#[test]
+fn non_finite_input_never_reaches_output() {
+    let mut e = engine_with(&busy_state(), 128);
+    let mut l = vec![0.1f32; 1000];
+    let mut r = vec![0.1f32; 1000];
+    l[10] = f32::NAN;
+    r[20] = f32::INFINITY;
+    l[500] = f32::NEG_INFINITY;
+    e.process(&mut l, &mut r);
+    assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+    assert_eq!(e.non_finite_samples(), 3);
+}
+
+#[test]
+fn reset_keeps_parameters() {
+    let mut e = engine_with(&busy_state(), 128);
+    e.reset();
+    assert_eq!(e.state(), &busy_state());
+    // A fresh engine with the same state gives the same output after reset.
+    let input = signal(4_000);
+    let mut f = engine_with(&busy_state(), 128);
+    let _ = render(&mut e, &signal(500), 128, &vec![]);
+    e.reset();
+    assert!(render(&mut e, &input, 128, &vec![]) == render(&mut f, &input, 128, &vec![]));
+}

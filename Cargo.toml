@@ -5,6 +5,7 @@ exclude = ["vendor"]
 members = [
     "crates/mastering-protocol",
     "crates/mastering-dsp",
+    "crates/mastering-engine",
     "crates/mastering-plugin",
 ]
 
@@ -18,6 +19,7 @@ publish = false
 [workspace.dependencies]
 mastering-protocol = { path = "crates/mastering-protocol" }
 mastering-dsp = { path = "crates/mastering-dsp" }
+mastering-engine = { path = "crates/mastering-engine" }
 # Framework candidate under evaluation (phase 0). Pinned exactly:
 # truce shipped 6 major versions between June and July 2026.
 truce = { version = "=6.3.0", default-features = false }
