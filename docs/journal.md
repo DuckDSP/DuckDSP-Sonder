@@ -28,3 +28,8 @@
   tout en minuscules (réservé Apple), pas `Demo`/`DEMO`. Apple ne tient plus
   de registre : unicité vérifiée par recherche et sur les AU installés.
 - 2026-10-26 — Décision (Vincent) : Truce retenu ; redimensionnement AUv2 traité en phase 1 (branche phase1/egui-resize, non testée).
+- 2026-10-26 — Phase 1 : découpage en 8 étapes et interfaces proposés dans
+  `docs/decisions/0002-phase1-decoupage-et-interfaces.md`, en attente de
+  validation par Vincent avant toute implémentation.
+- 2026-10-26 — ADR 0002 acceptée par Vincent, avec pentes LP/HP 6 à
+  48 dB/oct (paramètre « pente » par bande, id hôte 1000 + 16·n + 5).
