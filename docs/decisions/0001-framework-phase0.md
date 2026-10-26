@@ -1,6 +1,6 @@
 # ADR 0001 : framework de plugin (phase 0)
 
-Statut : **proposé. auval validé sur Mac le 2026-10-26 ; checklist Logic Pro en attente.**
+Statut : **accepté le 2026-10-26 par Vincent** : Truce 6.3.0 retenu. auval validé sur Mac, checklist Logic OK sauf redimensionnement, reporté en phase 1.
 Date : 2026-10-26. Contexte : cahier des charges v1.0, §2.2 et §12.
 
 ## 1. Ce qui a été vérifié (sources lues, pas seulement les README)
@@ -35,10 +35,10 @@ Date : 2026-10-26. Contexte : cahier des charges v1.0, §2.2 et §12.
 | AUv2 : pas de redimensionnement par l'hôte (vue figée par truce, constaté dans Logic le 26/10) | Moyenne (exigence §2.3) | Redimensionnement piloté par le plugin (poignée / zoom via `request_resize`) à prototyper et vérifier dans Logic en phase 1 ; sinon patch amont de truce ou AUv3 |
 | Logic Pro : checklist faite le 26/10, tout OK sauf redimensionnement | — | `docs/phase0-logic-checklist.md` (auval -strict déjà réussi, 5/5) |
 
-## 4. Décision proposée
+## 4. Décision
 
-- **Retenir Truce 6.3.0 pour l'adaptateur AUv2, sous condition** que le script Mac et la checklist Logic passent (auval strict, 14 tests manuels).
-- Si Truce échoue sur un point bloquant : **option B** = nice-plug (CLAP) + clap-wrapper (AUv2), même DSP, même protocole. Repli C++ (iPlug2 puis JUCE) seulement si A et B échouent.
+- **Truce 6.3.0 est retenu pour l'adaptateur AUv2** (auval strict 5/5, checklist Logic OK sauf redimensionnement). Le redimensionnement AUv2 est un chantier de phase 1 : redimensionnement piloté par le plugin (zoom + poignée, branche `phase1/egui-resize`, à vérifier dans Logic).
+- Si le redimensionnement piloté par le plugin échoue en phase 1 : patch amont de truce, sinon **option B** = nice-plug (CLAP) + clap-wrapper (AUv2), même DSP, même protocole. Repli C++ (iPlug2 puis JUCE) seulement si A et B échouent.
 - **AUv2 d'abord**, AUv3 plus tard (Logic charge très bien les AUv2, l'AUv3 impose une app conteneur et un sandbox).
 - **Rust stable 1.97.0**, toolchain épinglée, édition 2024. Build par Cargo + `cargo-truce` (pas de CMake : il n'est utile qu'avec l'option C++ ou clap-wrapper).
 - GUI : le prototype utilise le rendu intégré de truce ; le choix egui / iced / Slint se fera en phase 1 (les trois ont un backend truce).
