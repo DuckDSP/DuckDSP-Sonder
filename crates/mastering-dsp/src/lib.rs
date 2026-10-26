@@ -8,10 +8,13 @@
 //!   adapter and the offline renderer drive the same code.
 //! - Non-finite input never propagates to the output.
 
+pub mod biquad;
 pub mod denormal;
+pub mod eq;
 pub mod gain;
 pub mod smoother;
 
+pub use eq::{ParametricEq, eq_magnitude_db};
 pub use gain::GainStage;
 
 /// A stereo processing module.
