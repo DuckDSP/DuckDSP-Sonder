@@ -1,0 +1,242 @@
+//! Sonder's editor (ADR 0002 §3.6).
+//!
+//! The UI never touches truce or the audio object. It reads and writes
+//! parameters through [`ParamAccess`], which the plugin adapter
+//! implements over the host, so every gesture is a host edit
+//! (`begin_edit` / `set_plain` / `end_edit`) and Logic's automation stays
+//! consistent. The EQ curve is computed from the parameter values with
+//! the pure `mastering_dsp::eq_magnitude_db`.
+
+use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId, Slope};
+
+mod eq_view;
+mod panels;
+pub mod scale;
+
+pub use eq_view::{NodeHit, hit_test, node_position};
+
+/// Parameter access, implemented by the plugin adapter over the host.
+pub trait ParamAccess {
+    /// Current plain value (Hz, dB, enum index, 0/1).
+    fn get_plain(&self, id: ParamId) -> f64;
+    fn begin_edit(&self, id: ParamId);
+    /// Set a plain value; the adapter converts to the host's normalized
+    /// range.
+    fn set_plain(&self, id: ParamId, plain: f64);
+    fn end_edit(&self, id: ParamId);
+    /// Ask the host for a new window size, in logical points.
+    fn request_resize(&self, w: u32, h: u32) -> bool;
+}
+
+/// Peak levels (linear, 0 = silence, 1 = full scale) for the meters.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Meters {
+    pub in_peak: [f32; 2],
+    pub out_peak: [f32; 2],
+}
+
+/// Layout size at 100 % zoom, in logical points.
+pub const BASE_W: u32 = 760;
+pub const BASE_H: u32 = 460;
+pub const MIN_SCALE: f32 = 0.75;
+pub const MAX_SCALE: f32 = 2.0;
+pub const ZOOM_STEPS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+
+/// Window size for a zoom factor, aspect locked to the base layout.
+#[must_use]
+pub fn size_for_scale(scale: f32) -> (u32, u32) {
+    let s = scale.clamp(MIN_SCALE, MAX_SCALE);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    (
+        (BASE_W as f32 * s).round() as u32,
+        (BASE_H as f32 * s).round() as u32,
+    )
+}
+
+/// Editor state that is not a parameter. Lives with the editor, not the
+/// plugin, and is not saved.
+#[derive(Debug, Clone)]
+pub struct UiState {
+    pub scale: f32,
+    /// Band shown in the band panel (0-based).
+    pub selected_band: usize,
+    /// Node being dragged on the graph.
+    pub(crate) node_drag: Option<eq_view::NodeDrag>,
+    /// Resize grip: zoom at drag start and the zoom the drag points at.
+    /// The window is resized once, on release (see [`draw_grip`]).
+    pub(crate) grip: Option<(f32, f32)>,
+    /// Sample rate used to draw the curve. The UI does not know the
+    /// host's rate; 48 kHz only differs near Nyquist.
+    pub curve_sample_rate: f64,
+    /// Graph area of the last frame (for tests and tooling).
+    pub(crate) graph: Option<scale::GraphMap>,
+}
+
+impl UiState {
+    /// Graph area drawn in the last frame.
+    #[must_use]
+    pub fn graph_map(&self) -> Option<scale::GraphMap> {
+        self.graph
+    }
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            selected_band: 0,
+            node_drag: None,
+            grip: None,
+            curve_sample_rate: 48_000.0,
+            graph: None,
+        }
+    }
+}
+
+/// Read band `band` (0-based) from the parameters.
+#[must_use]
+pub fn read_band(params: &dyn ParamAccess, band: usize) -> EqBand {
+    let get = |f| params.get_plain(ParamId::eq(band, f));
+    EqBand {
+        enabled: get(EqField::Enabled) >= 0.5,
+        kind: FilterType::from_plain(get(EqField::Type)),
+        freq_hz: get(EqField::Freq),
+        gain_db: get(EqField::Gain),
+        q: get(EqField::Q),
+        slope: Slope::from_plain(get(EqField::Slope)),
+    }
+}
+
+#[must_use]
+pub fn read_bands(params: &dyn ParamAccess) -> [EqBand; EQ_BAND_COUNT] {
+    std::array::from_fn(|b| read_band(params, b))
+}
+
+/// One complete host edit: a click, a menu choice, a typed value.
+pub(crate) fn set_once(params: &dyn ParamAccess, id: ParamId, plain: f64) {
+    params.begin_edit(id);
+    params.set_plain(id, plain);
+    params.end_edit(id);
+}
+
+/// Draw the whole editor into `ui` (the window's root).
+pub fn draw(ui: &mut egui::Ui, params: &dyn ParamAccess, meters: &Meters, st: &mut UiState) {
+    follow_window_size(ui, st);
+    panels::header(ui, params, st);
+    panels::chain(ui, params, meters);
+    panels::band_panel(ui, params, st);
+    egui::CentralPanel::default().show_inside(ui, |ui| {
+        eq_view::graph(ui, params, st);
+    });
+    draw_grip(ui, params, st);
+}
+
+/// Follow the real window size, whoever changed it (host or us).
+fn follow_window_size(ui: &egui::Ui, st: &mut UiState) {
+    let rect = ui.ctx().content_rect();
+    let zoom = ui.ctx().zoom_factor();
+    let actual_w = rect.width() * zoom;
+    if actual_w > 0.0 {
+        st.scale = (actual_w / BASE_W as f32).clamp(MIN_SCALE, MAX_SCALE);
+    }
+    if (zoom - st.scale).abs() > 1e-3 {
+        ui.ctx().set_zoom_factor(st.scale);
+    }
+}
+
+pub(crate) fn set_scale(params: &dyn ParamAccess, st: &mut UiState, scale: f32) {
+    let scale = scale.clamp(MIN_SCALE, MAX_SCALE);
+    if (scale - st.scale).abs() < 1e-3 {
+        return;
+    }
+    let (w, h) = size_for_scale(scale);
+    if params.request_resize(w, h) {
+        st.scale = scale;
+    }
+}
+
+/// Zoom a grip drag points at: the drag distance, in window pixels,
+/// along the dominant axis, added to the zoom at drag start.
+#[must_use]
+pub fn grip_target(origin: f32, drag_px: egui::Vec2) -> f32 {
+    let along = drag_px.x.max(drag_px.y * BASE_W as f32 / BASE_H as f32);
+    (origin + along / BASE_W as f32).clamp(MIN_SCALE, MAX_SCALE)
+}
+
+/// Corner grip. Live resizing through the host stutters (truce-egui
+/// debounces swapchain reconfigures, ADR 0003), so the drag shows the
+/// target size and the window is resized once, on release.
+fn draw_grip(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut UiState) {
+    let full = ui.ctx().content_rect();
+    let grip = egui::Rect::from_min_size(
+        full.right_bottom() - egui::vec2(16.0, 16.0),
+        egui::vec2(16.0, 16.0),
+    );
+    let resp = ui.interact(
+        grip,
+        egui::Id::new("sonder-resize-grip"),
+        egui::Sense::drag(),
+    );
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new("sonder-grip-layer"),
+    ));
+    let stroke = egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color());
+    for i in 1..=3 {
+        let o = 4.0 * i as f32;
+        painter.line_segment(
+            [
+                grip.right_bottom() - egui::vec2(o, 0.0),
+                grip.right_bottom() - egui::vec2(0.0, o),
+            ],
+            stroke,
+        );
+    }
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+    }
+    if resp.drag_started() {
+        st.grip = Some((st.scale, st.scale));
+    }
+    if let (Some((origin, target)), Some(press), Some(now)) = (
+        st.grip.as_mut(),
+        ui.input(|i| i.pointer.press_origin()),
+        ui.input(|i| i.pointer.interact_pos()),
+    ) {
+        // Points to window pixels: the content is drawn at `scale`.
+        *target = grip_target(*origin, (now - press) * st.scale);
+        let (w, h) = size_for_scale(*target);
+        let label = format!("{:.0} %  ({w} × {h})", *target * 100.0);
+        let pos = full.right_bottom() - egui::vec2(24.0, 24.0);
+        let galley = painter.layout_no_wrap(
+            label,
+            egui::FontId::proportional(13.0),
+            ui.visuals().strong_text_color(),
+        );
+        let bg = egui::Rect::from_min_size(
+            pos - galley.size() - egui::vec2(8.0, 6.0),
+            galley.size() + egui::vec2(16.0, 12.0),
+        );
+        painter.rect_filled(bg, 4.0, ui.visuals().extreme_bg_color);
+        painter.galley(
+            bg.min + egui::vec2(8.0, 6.0),
+            galley,
+            ui.visuals().strong_text_color(),
+        );
+        // Outline of the new size when shrinking (it fits in the window).
+        if *target < *origin {
+            let r = egui::Rect::from_min_size(full.min, full.size() * (*target / *origin));
+            painter.rect_stroke(
+                r,
+                0.0,
+                egui::Stroke::new(1.5_f32, ui.visuals().selection.bg_fill),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    if resp.drag_stopped()
+        && let Some((_, target)) = st.grip.take()
+    {
+        set_scale(params, st, target);
+    }
+}

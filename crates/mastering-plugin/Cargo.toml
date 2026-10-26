@@ -23,6 +23,7 @@ rt-paranoid = ["truce/rt-paranoid"]
 mastering-protocol = { workspace = true }
 mastering-dsp = { workspace = true }
 mastering-engine = { workspace = true }
+mastering-ui = { workspace = true }
 truce = { workspace = true }
 truce-core = { workspace = true }
 truce-params = { workspace = true }
