@@ -41,6 +41,11 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let [input, output]: [String; 2] = positional
         .try_into()
         .map_err(|_| "expected IN and OUT".to_string())?;
+    if same_file(&input, &output) {
+        return Err(format!(
+            "OUT is the same file as IN ({input}): refusing to overwrite the input"
+        ));
+    }
     Ok(Args {
         input,
         output,
@@ -49,12 +54,24 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     })
 }
 
+/// Whether two paths name the same file: same text, or both exist and
+/// resolve to the same place (symlinks, `./`, `..`).
+fn same_file(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
 fn run(args: &Args) -> Result<(), String> {
     let state = match &args.state {
         None => EngineState::default(),
         Some(path) => {
             let json = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-            let loaded = EngineState::from_json(&json).map_err(|e| format!("{path}: {e:?}"))?;
+            let loaded = EngineState::from_json(&json).map_err(|e| format!("{path}: {e}"))?;
             for k in &loaded.unknown_keys {
                 eprintln!("warning: {path}: unknown parameter ignored: {k}");
             }
