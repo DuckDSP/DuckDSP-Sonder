@@ -32,6 +32,38 @@ pub(crate) struct NodeDrag {
     gain: bool,
 }
 
+/// Curves for one set of inputs. Recomputed only when the key changes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CurveCache {
+    key: Option<([EqBand; EQ_BAND_COUNT], usize, u64, egui::Rect)>,
+    total: Vec<Pos2>,
+    single: Vec<Pos2>,
+    pub(crate) computations: u64,
+}
+
+impl CurveCache {
+    fn update(
+        &mut self,
+        map: &GraphMap,
+        bands: &[EqBand; EQ_BAND_COUNT],
+        selected: usize,
+        sr: f64,
+    ) {
+        let key = (*bands, selected, sr.to_bits(), map.rect);
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        self.total = curve(map, bands, None, sr);
+        self.single = if bands[selected].enabled {
+            curve(map, bands, Some(selected), sr)
+        } else {
+            Vec::new()
+        };
+        self.computations += 1;
+    }
+}
+
 /// Where band `b`'s node sits: its frequency, and its gain (0 dB for
 /// low/high pass, whose gain does not apply).
 #[must_use]
@@ -184,23 +216,25 @@ pub(crate) fn graph(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut UiStat
         );
     }
 
-    let sr = st.curve_sample_rate;
+    st.curves
+        .update(&map, &bands, st.selected_band, st.curve_sample_rate);
     let clip = painter.with_clip_rect(map.rect);
     let sel = st.selected_band;
-    if bands[sel].enabled {
-        let pts = curve(&map, &bands, Some(sel), sr);
+    if !st.curves.single.is_empty() {
         clip.add(egui::Shape::line(
-            pts,
+            st.curves.single.clone(),
             Stroke::new(1.0_f32, BAND_COLORS[sel].gamma_multiply(0.7)),
         ));
     }
-    let total = curve(&map, &bands, None, sr);
     let total_color = if eq_on {
         v.strong_text_color()
     } else {
         v.weak_text_color()
     };
-    clip.add(egui::Shape::line(total, Stroke::new(2.0_f32, total_color)));
+    clip.add(egui::Shape::line(
+        st.curves.total.clone(),
+        Stroke::new(2.0_f32, total_color),
+    ));
 
     for (b, band) in bands.iter().enumerate() {
         let p = node_position(&map, band);
@@ -233,6 +267,22 @@ pub(crate) fn graph(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut UiStat
             egui::FontId::proportional(9.0),
             text,
         );
+    }
+
+    let now = ui.input(|i| i.time);
+    if let Some((msg, until)) = &st.notice {
+        if now < *until {
+            painter.text(
+                map.rect.center_top() + egui::vec2(0.0, 8.0),
+                egui::Align2::CENTER_TOP,
+                msg,
+                egui::FontId::proportional(12.0),
+                v.warn_fg_color,
+            );
+            ui.ctx().request_repaint();
+        } else {
+            st.notice = None;
+        }
     }
 
     // Hover read-out: frequency and gain under the pointer.
@@ -315,13 +365,21 @@ fn interact(
                 let id = ParamId::eq(b, EqField::Enabled);
                 set_once(params, id, if bands[b].enabled { 0.0 } else { 1.0 });
             }
-            Some(NodeHit::Background) => {
-                if let (Some(p), Some(b)) = (pointer, bands.iter().position(|x| !x.enabled)) {
+            Some(NodeHit::Background) => match (pointer, bands.iter().position(|x| !x.enabled)) {
+                (Some(p), Some(b)) => {
                     let gain = map.gain_at(p.y).clamp(-18.0, 18.0);
                     add_band(params, b, map.freq_at(p.x), gain);
                     st.selected_band = b;
                 }
-            }
+                (Some(_), None) => {
+                    let until = ui.input(|i| i.time) + 2.5;
+                    st.notice = Some((
+                            "Les 8 bandes sont actives : double-cliquez sur un point pour en couper une".into(),
+                            until,
+                        ));
+                }
+                (None, _) => {}
+            },
             None => {}
         }
     }
@@ -350,5 +408,7 @@ fn add_band(params: &dyn ParamAccess, b: usize, freq: f64, gain: f64) {
     );
     set_once(params, ParamId::eq(b, EqField::Freq), freq);
     set_once(params, ParamId::eq(b, EqField::Gain), gain);
+    let q = ParamId::eq(b, EqField::Q);
+    set_once(params, q, q.spec().kind.default_plain());
     set_once(params, ParamId::eq(b, EqField::Enabled), 1.0);
 }

@@ -206,6 +206,18 @@ fn frequencies_read_and_parse_like_a_mixing_engineer_writes_them() {
     ] {
         assert_eq!(scale::parse_hz(s), Some(f), "{s}");
     }
+    // A group of three digits after a separator is thousands, unless a
+    // "k" makes it a decimal.
+    for (s, f) in [
+        ("2,500", 2_500.0),
+        ("2.500", 2_500.0),
+        ("12,345 Hz", 12_345.0),
+        ("1,250k", 1_250.0),
+        ("2,5", 2.5),
+        ("2,50", 2.5),
+    ] {
+        assert_eq!(scale::parse_hz(s), Some(f), "{s}");
+    }
     assert_eq!(scale::parse_hz("abc"), None);
     assert_eq!(scale::parse_hz(""), None);
     assert_eq!(scale::axis_label(5_000.0), "5k");
@@ -345,11 +357,11 @@ fn double_clicks_switch_and_add_bands() {
     let calls = host.calls();
     assert_eq!(
         calls.iter().filter(|c| matches!(c, Call::Begin(_))).count(),
-        4
+        5
     );
     assert_eq!(
         calls.iter().filter(|c| matches!(c, Call::End(_))).count(),
-        4
+        5
     );
     assert_eq!(h.st.selected_band, 0);
 }
@@ -408,4 +420,57 @@ fn editor_survives_many_open_close_cycles() {
         h.idle(&host, 3);
     }
     assert!(host.calls().is_empty());
+}
+
+#[test]
+fn added_band_starts_from_a_default_q() {
+    let host = Host::new();
+    host.state
+        .borrow_mut()
+        .set(ParamId::eq(0, EqField::Q), 12.0);
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let at = h.map().pos(700.0, 3.0);
+    h.double_click(&host, at);
+    let q = host.state.borrow().get(ParamId::eq(0, EqField::Q));
+    assert!((q - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12, "q {q}");
+}
+
+#[test]
+fn double_click_with_all_bands_on_says_why_nothing_happens() {
+    let host = Host::new();
+    for b in 0..8 {
+        enable(&host, b);
+    }
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let at = h.map().pos(700.0, 15.0);
+    host.clear();
+    h.double_click(&host, at);
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+    assert!(h.st.notice().is_some_and(|m| m.contains("8 bandes")));
+    // The message goes away by itself.
+    h.time += 3.0;
+    h.idle(&host, 1);
+    assert_eq!(h.st.notice(), None);
+}
+
+#[test]
+fn curves_are_computed_only_when_something_changes() {
+    let host = Host::new();
+    enable(&host, 2);
+    let mut h = Harness::new();
+    h.idle(&host, 3);
+    let after_layout = h.st.curve_computations();
+    h.idle(&host, 20);
+    assert_eq!(
+        h.st.curve_computations(),
+        after_layout,
+        "idle frames reuse the curves"
+    );
+    host.state
+        .borrow_mut()
+        .set(ParamId::eq(2, EqField::Gain), 5.0);
+    h.idle(&host, 5);
+    assert_eq!(h.st.curve_computations(), after_layout + 1);
 }

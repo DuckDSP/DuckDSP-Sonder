@@ -70,6 +70,11 @@ pub struct UiState {
     pub curve_sample_rate: f64,
     /// Graph area of the last frame (for tests and tooling).
     pub(crate) graph: Option<scale::GraphMap>,
+    /// Curves of the last frame, recomputed only when bands, selection,
+    /// sample rate or graph size change.
+    pub(crate) curves: eq_view::CurveCache,
+    /// Short message shown on the graph, and the egui time it expires.
+    pub(crate) notice: Option<(String, f64)>,
 }
 
 impl UiState {
@@ -77,6 +82,19 @@ impl UiState {
     #[must_use]
     pub fn graph_map(&self) -> Option<scale::GraphMap> {
         self.graph
+    }
+
+    /// How many times the curves were computed (each costs one filter
+    /// design per band and point).
+    #[must_use]
+    pub fn curve_computations(&self) -> u64 {
+        self.curves.computations
+    }
+
+    /// Message currently shown on the graph, if any.
+    #[must_use]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_ref().map(|(m, _)| m.as_str())
     }
 }
 
@@ -89,6 +107,8 @@ impl Default for UiState {
             grip: None,
             curve_sample_rate: 48_000.0,
             graph: None,
+            curves: eq_view::CurveCache::default(),
+            notice: None,
         }
     }
 }
