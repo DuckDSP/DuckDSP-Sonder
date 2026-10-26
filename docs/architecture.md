@@ -48,11 +48,14 @@ allocation, NaN/Inf neutralisés, lissage interne par échantillon.
 - `apply(&EngineState)` est la seule porte d'entrée pour le plugin, le
   rendu hors ligne et l'agent.
 
-## mastering-analysis (à faire, phase 2)
+## mastering-analysis (phase 2, ADR 0004)
 - Mesures pures sur buffers : peak, true peak (BS.1770-4 annexe 2),
   LUFS M/S/I, LRA (EBU Tech 3342), corrélation, spectre.
-- Côté plugin : le thread audio pousse des blocs dans une file SPSC sans
-  verrou ; l'analyse tourne sur un autre thread.
+- Côté plugin (ADR 0004) : les mesures (LUFS, true peak, réductions de
+  gain) tournent dans le thread audio, sans allocation, avec le même code
+  que le rendu hors ligne ; le thread audio publie relevés et échantillons
+  par des atomiques (champ `#[skip]` de truce, anneau qui écrase le plus
+  ancien) et le spectre (FFT) est calculé dans le thread de l'interface.
 
 ## mastering-renderer (à faire, phase 1)
 - `render(input_wav, &EngineState, block_size) -> output_wav`, avec

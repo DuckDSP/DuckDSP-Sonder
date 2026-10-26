@@ -86,3 +86,15 @@
   glissement, 79,7 Hz, s'affichait « 80 Hz ») ; truce-au appliquait
   l'automatisation planifiée au début du bloc hôte (patch 2, ADR 0003).
   Rapport : `docs/validation/phase1-report.md`.
+- 2026-10-26 — Phase 2 : découpage en 12 étapes et interfaces proposés dans
+  `docs/decisions/0004-phase2-decoupage-et-interfaces.md` (compresseur,
+  limiteur true peak, mesures LUFS / true peak, analyseur de spectre,
+  presets, A/B, design, suivis de phase 1), en attente de validation par
+  Vincent avant toute implémentation. Transport audio → UI : champ
+  `#[skip]` de truce portant des atomiques (anneau d'échantillons qui
+  écrase le plus ancien, crêtes par `fetch_max`), sans verrou ni
+  allocation côté audio.
+- 2026-10-26 — ADR 0004 acceptée par Vincent, après revue du coordinateur.
+  Gain de sortie placé après le limiteur et plafonné à 0 dB tant que le
+  limiteur est actif. Presets d'usine dans Logic : mécanisme à trancher
+  avant É11.
