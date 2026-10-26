@@ -1,6 +1,6 @@
 # ADR 0002 : phase 1, découpage et interfaces des modules
 
-Statut : **proposé le 2026-10-26**, en attente de validation par Vincent. Aucune implémentation avant acceptation.
+Statut : **accepté le 2026-10-26 par Vincent**, avec un amendement : coupe-bas et coupe-haut en 6, 12, 18, 24, 36 et 48 dB/oct (§3.1, §3.2). Les autres points du §5 sont acceptés tels que proposés.
 Contexte : cahier des charges v1.0, §2.3, §2.4, §3, §4.1, §7, §10 (phase 1) ; ADR 0001 (Truce 6.3.0 retenu).
 
 Livrable de phase 1 (cahier §10) : **plugin AU avec gain et EQ paramétrique**, même moteur dans Logic et en rendu hors ligne, tests de base.
@@ -21,7 +21,7 @@ Chaque étape se termine par des preuves : `cargo test` complet, clippy sans ave
 |---|---|---|---|
 | É1 | Redimensionnement AUv2 (risque bloquant de l'ADR 0001) | Valider la branche `phase1/egui-resize` dans Logic : zoom 75–200 %, poignée, Retina, rouverture à la bonne taille. Corriger, puis fusionner. | **Mac** : auval 5/5, checklist resize dans Logic. Si échec : arbitrage (patch amont truce ou option B). |
 | É2 | Protocole v2 | Types `Enum` et loi `Log`, index dense `ParamId`, définitions EQ 8 bandes, `EngineState` sérialisable (JSON par clé), migration v1 → v2. | Tests unitaires : unicité clés/ids, défauts dans les plages, aller-retour JSON, migration v1, valeurs invalides. |
-| É3 | DSP : biquad + EQ paramétrique | `Biquad` (RBJ, f64 interne), `ParametricEq` 8 bandes, 5 types, minimum phase, lissage, réponse en fréquence calculée (`magnitude_db`). | Réponse mesurée = formule analytique (±0,01 dB) aux 6 fréquences d'échantillonnage ; stabilité aux limites ; pas de clic sur balayage ; NaN/Inf ; indépendance à la taille de bloc. |
+| É3 | DSP : biquad + EQ paramétrique | `Biquad` (RBJ, f64 interne), `ParametricEq` 8 bandes, 5 types, pentes LP/HP 6 à 48 dB/oct, minimum phase, lissage, réponse en fréquence calculée (`magnitude_db`). | Réponse mesurée = formule analytique (±0,01 dB) aux 6 fréquences d'échantillonnage ; stabilité aux limites ; pas de clic sur balayage ; NaN/Inf ; indépendance à la taille de bloc. |
 | É4 | `mastering-engine` | `Engine` : chaîne préallouée EQ → gain de sortie → bypass global, `set_param`, `apply_state`, latence. | Test sans allocation (allocateur compteur) ; bloc 1…4096 identiques ; bypass global = entrée exacte. |
 | É5 | `mastering-renderer` (premier rendu hors ligne) | Bibliothèque + CLI `sonder-render in.wav out.wav --state state.json [--block N]`, sortie WAV float 32 bits. | Test : rendu = `Engine` appelé directement (bit à bit) ; rendus à 64 et 4096 identiques ; WAV relu identique. |
 | É6 | Adaptateur plugin sur `Engine` | Paramètres truce (8 bandes `#[nested]`), lecture des atomiques par sous-bloc, état versionné, compatibilité des projets phase 0. | Test de conformité protocole ↔ truce ; équivalence plugin ↔ rendu hors ligne ±1e-6 (blocs 64…4096) ; `rt-paranoid` ; projet phase 0 relu. **Mac** : auval 5/5. |
@@ -62,6 +62,7 @@ pub const PARAM_COUNT: usize;
 pub enum ModuleId { Global, Eq, Output }
 
 pub enum FilterType { Bell, LowShelf, HighShelf, LowPass, HighPass } // ordre = valeur Enum, figé
+pub enum Slope { Db6, Db12, Db18, Db24, Db36, Db48 }                  // idem, LP/HP seulement
 
 /// Valeurs plaines de tous les paramètres + version. Seul format d'échange
 /// entre plugin, rendu hors ligne, presets et (phase 3) agent.
@@ -81,8 +82,8 @@ impl EngineState {
 
 Règles :
 - **Sérialisation par clé texte** (`{"schema_version":2,"params":{"eq.band1.freq_hz":120.0,…}}`) : une clé inconnue est ignorée et signalée, une clé absente prend sa valeur par défaut. Les migrations sont des fonctions pures `vN → vN+1`, testées.
-- **Numérotation des ids hôtes** (définitive dès la première distribution) : 1–99 global et sortie (1 = gain de sortie, 2 = bypass global, inchangés depuis la phase 0), 100–199 en-tête EQ (100 = bypass du module), bande *n* (0…7) : `1000 + 16·n + {0 actif, 1 type, 2 fréquence, 3 gain, 4 Q}`, le reste réservé. Les modules futurs prennent des blocs de 1000 (compresseur 2000…, limiteur 3000…).
-- Paramètres EQ par bande : actif (bool, défaut faux), type (enum, défaut Bell), fréquence 20 Hz–20 kHz log (défauts répartis 60, 150, 400, 1 k, 2,5 k, 5 k, 10 k, 16 kHz), gain ±18 dB (0), Q 0,1–18 log (0,707). Pour LP/HP, le gain est ignoré et Q règle la résonance (pente 12 dB/oct en phase 1). Bornes à confirmer à l'écoute ; les changer après distribution impose une migration.
+- **Numérotation des ids hôtes** (définitive dès la première distribution) : 1–99 global et sortie (1 = gain de sortie, 2 = bypass global, inchangés depuis la phase 0), 100–199 en-tête EQ (100 = bypass du module), bande *n* (0…7) : `1000 + 16·n + {0 actif, 1 type, 2 fréquence, 3 gain, 4 Q, 5 pente}`, le reste réservé. Les modules futurs prennent des blocs de 1000 (compresseur 2000…, limiteur 3000…).
+- Paramètres EQ par bande : actif (bool, défaut faux), type (enum, défaut Bell), fréquence 20 Hz–20 kHz log (défauts répartis 60, 150, 400, 1 k, 2,5 k, 5 k, 10 k, 16 kHz), gain ±18 dB (0), Q 0,1–18 log (0,707). pente (enum, défaut 12 dB/oct ; choix 6, 12, 18, 24, 36, 48 dB/oct, **décision de Vincent**). Pour LP/HP, le gain est ignoré ; la pente ne s'applique qu'à LP/HP. Bornes à confirmer à l'écoute ; les changer après distribution impose une migration.
 - Les tables sont générées par une `const fn` ou une macro locale dans le crate, pas recopiées à la main 8 fois. Un test vérifie que les ids suivent la règle ci-dessus.
 
 ### 3.2 `mastering-dsp`
@@ -114,7 +115,8 @@ pub fn eq_magnitude_db(bands: &[BandParams; 8], sr: f64, freq: f64) -> f64;
 Choix techniques à valider :
 - **Calcul interne en f64** pour les biquads (précision des filtres graves à 192 kHz), interface `&mut [f32]` inchangée.
 - **Lissage** : fréquence lissée en domaine logarithmique, gain en dB, Q en log ; coefficients recalculés **à chaque échantillon pendant une rampe uniquement**, aucun recalcul à l'état stable. C'est la solution la plus simple qui garde la sortie indépendante de la taille de bloc. Si la mesure CPU d'É8 l'exige, un recalcul tous les N échantillons sur une grille fixée par un compteur interne (et non par l'hôte) reste possible sans changer l'interface.
-- Changement de type de filtre ou activation d'une bande : fondu de 10 ms entre ancienne et nouvelle sortie de la bande (pas de saut de coefficients).
+- **Pentes LP/HP** : filtre de Butterworth d'ordre 1, 2, 3, 4, 6 ou 8 réalisé en cascade de sections (une section du 1er ordre pour 6 et 18 dB/oct, puis des biquads) ; 4 biquads préalloués par bande, aucun alloué en cours de traitement. Q = 0,707 donne la réponse de Butterworth (−3 dB à la coupure) ; un autre Q agit comme résonance sur la section la plus résonante, en multipliant son Q par Q/0,707 (sans effet à 6 dB/oct). Tests : pente mesurée ±0,5 dB/oct à 2 octaves de la coupure pour chaque choix, −3 dB à la coupure à Q 0,707.
+- Changement de type de filtre, de pente ou activation d'une bande : fondu de 10 ms entre ancienne et nouvelle sortie de la bande (pas de saut de coefficients).
 - Mid/Side et analyseur superposé : voir §5.
 
 ### 3.3 `mastering-engine` (nouveau)
@@ -201,7 +203,7 @@ Fonctions TR : `Engine::{reset, set_param, apply_state, process}`, tout `process
 2. **Analyseur spectral superposé** (§4.1) : il dépend de `mastering-analysis` (FFT, file SPSC entre threads). Je propose de l'ajouter en phase 2 avec les mesures LUFS/true peak ; la phase 1 affiche la courbe de réponse seule.
 3. **GUI egui** (§2.3) : choix proposé ci-dessus, sans prototype iced/Slint.
 4. **Numérotation des ids hôtes** (§3.1) : définitive dès la première distribution.
-5. **Bornes des paramètres EQ** (§3.1) : gain ±18 dB, Q 0,1–18, LP/HP 12 dB/oct en phase 1 (pentes plus raides plus tard, par cascade).
+5. **Bornes des paramètres EQ** (§3.1) : gain ±18 dB, Q 0,1–18. **Amendé par Vincent : pentes LP/HP 6, 12, 18, 24, 36, 48 dB/oct dès la phase 1.**
 6. **Recalcul des coefficients à chaque échantillon pendant les rampes** (§3.2), à revoir seulement si la mesure CPU le demande.
 
 ## 6. Hors périmètre de la phase 1

@@ -31,3 +31,5 @@
 - 2026-10-26 — Phase 1 : découpage en 8 étapes et interfaces proposés dans
   `docs/decisions/0002-phase1-decoupage-et-interfaces.md`, en attente de
   validation par Vincent avant toute implémentation.
+- 2026-10-26 — ADR 0002 acceptée par Vincent, avec pentes LP/HP 6 à
+  48 dB/oct (paramètre « pente » par bande, id hôte 1000 + 16·n + 5).
