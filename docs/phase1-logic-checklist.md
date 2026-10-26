@@ -14,6 +14,8 @@ Logic, macOS, taille de buffer, et toute anomalie (clic, CPU, crash).
 ## 1. Projet Logic
 
 - Nouveau projet vide, **48 kHz**, **120 BPM**, 4/4, buffer 256.
+- Réglages > Audio > Général : « Automatisation précise à l'échantillon »
+  sur **Volume, Pan, Envois, Paramètres de plug-in**.
 - Une piste audio **stéréo** ; importer `validation-logs/phase1/noise.wav`
   au début de la mesure 1. Fader de la piste et de la sortie stéréo à
   0 dB, balance au centre, aucun autre plug-in.
@@ -21,7 +23,9 @@ Logic, macOS, taille de buffer, et toute anomalie (clic, CPU, crash).
 
 ## 2. Réglages de référence (à saisir dans l'interface de Sonder)
 
-Sélectionner la bande par son numéro, puis cliquer (ou double-cliquer) sur une valeur pour la taper. Ces réglages sont ceux de
+Sélectionner la bande par son numéro, puis cliquer sur une valeur, taper
+le nombre et valider par Entrée. Ne pas glisser : un pixel de glissement
+décale la fréquence de 0,3 Hz (l'interface l'affiche au dixième de Hz). Ces réglages sont ceux de
 `docs/validation/phase1-reference.json`.
 
 | Bande | On | Type | Fréquence | Gain | Q | Pente |
@@ -45,7 +49,7 @@ Enregistrer dans `validation-logs/phase1/bounces/` sous le nom indiqué.
 | 1 | Null test | Bounce en mode **Hors ligne** | `logic-offline.wav` |
 | 2 | Hors ligne = temps réel | Même bounce en mode **Temps réel** | `logic-realtime.wav` |
 | 3 | Sauvegarde / restauration | Enregistrer le projet, quitter Logic, rouvrir le projet ; vérifier les valeurs dans l'interface (noter tout écart), puis bounce hors ligne | `logic-reopened.wav` |
-| 4 | Automatisation (lecture, granularité) | Afficher l'automatisation de la piste, paramètre **EQ 2 On** ; un point « On » à la mesure 1 et un point « Off » exactement au début de la **mesure 3**, mode **Read** ; bounce hors ligne. Ensuite supprimer cette automatisation. | `logic-automation.wav` |
+| 4 | Automatisation (lecture, granularité) | Afficher l'automatisation de la piste, paramètre **EQ 2 On** ; un point « On » à la mesure 1 et un point « Off » exactement en **3 2 1 1** (mesure 3, temps 2 : trame 216 000), mode **Read** ; bounce hors ligne. Ensuite supprimer cette automatisation. | `logic-automation.wav` |
 
 Puis dans le Terminal : `scripts/phase1-validation.sh check`.
 
@@ -53,10 +57,11 @@ Attendus :
 - null-test : résidu sous **-90 dBFS** (PASS), décalage 0.
 - offline-vs-realtime et save-restore : résidu sous -120 dBFS, en pratique
   identiques au bit près.
-- automation : mesure, pas un PASS/FAIL. Le changement devrait arriver à
-  l'échantillon 192 000 ; « above ... from frame N » donne N, à 1
-  échantillon près. N - 192 000 entre -31 et 0 correspond à la limite
-  documentée (ADR 0002 §3.5).
+- automation : résidu sous -90 dBFS, changement à la trame 216 000. En cas
+  d'échec, « above ... from frame N » donne la trame réelle, à 1
+  échantillon près. Avant le patch 2 de truce-au, N valait 215 040 (début
+  du bloc hôte) ; un écart de -31 à 0 reste possible quand le changement
+  tombe à moins de 32 échantillons d'un début de sous-bloc (ADR 0002 §3.5).
 
 ## 4. Contrôles manuels
 

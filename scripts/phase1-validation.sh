@@ -16,8 +16,10 @@ DIR="validation-logs/phase1"
 BOUNCES="$DIR/bounces"
 BIN="target/release"
 REFERENCE="docs/validation/phase1-reference.json"
-# Bar 3 at 120 BPM in 4/4 and 48 kHz: 2 bars x 2 s x 48000.
-AUTOMATION_FRAME=192000
+# Bar 3 beat 2 at 120 BPM in 4/4 and 48 kHz: 4.5 s x 48000. Not on a
+# 512 or 1024 boundary, so a change applied at the start of the host
+# block shows up (bar 3 itself, frame 192000, is 512-aligned and hid it).
+AUTOMATION_FRAME=216000
 
 build() {
     cargo build --release -p mastering-renderer --bins >"$DIR/build.log" 2>&1 || {
@@ -37,10 +39,10 @@ prepare() {
     echo "Put Logic's bounces in: $BOUNCES/"
 }
 
-# compare NAME A B THRESHOLD [info]: one comparison, logged. Missing
-# files are reported. With "info", a FAIL does not fail the check.
+# compare NAME A B THRESHOLD: one comparison, logged. Missing files are
+# reported.
 compare() {
-    local name="$1" a="$2" b="$3" threshold="$4" info="${5:-}"
+    local name="$1" a="$2" b="$3" threshold="$4"
     echo "== $name"
     for f in "$a" "$b"; do
         if [ ! -f "$f" ]; then
@@ -52,8 +54,6 @@ compare() {
     if "$BIN/sonder-compare" "$a" "$b" --threshold "$threshold" --max-lag 4096 \
         >"$DIR/$name.log" 2>&1; then
         echo "   PASS"
-    elif [ -n "$info" ]; then
-        echo "   MEASURED (differences expected around the change)"
     else
         echo "   FAIL"
         status=1
@@ -67,10 +67,9 @@ check() {
     compare null-test "$DIR/ref-static.wav" "$BOUNCES/logic-offline.wav" -90
     compare offline-vs-realtime "$BOUNCES/logic-offline.wav" "$BOUNCES/logic-realtime.wav" -120
     compare save-restore "$BOUNCES/logic-offline.wav" "$BOUNCES/logic-reopened.wav" -120
-    # A measurement, not a pass/fail: the log shows where Logic's change
-    # landed against frame $AUTOMATION_FRAME (ADR 0002 §3.5).
-    compare automation "$DIR/ref-automation.wav" "$BOUNCES/logic-automation.wav" -90 info
-    echo "Change expected at frame $AUTOMATION_FRAME; see 'above ... from' in the automation log."
+    # On a FAIL, "above ... from frame N" in the log shows where Logic's
+    # change landed against frame $AUTOMATION_FRAME (ADR 0002 §3.5).
+    compare automation "$DIR/ref-automation.wav" "$BOUNCES/logic-automation.wav" -90
     return $status
 }
 
