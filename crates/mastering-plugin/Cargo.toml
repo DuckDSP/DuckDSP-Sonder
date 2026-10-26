@@ -1,6 +1,6 @@
 [package]
 name = "mastering-plugin"
-description = "Plugin adapter: maps host formats (AUv2 first) onto mastering-dsp. No DSP lives here."
+description = "Plugin adapter: maps host formats (AUv2 first) onto mastering-engine. No DSP lives here."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,6 +22,7 @@ rt-paranoid = ["truce/rt-paranoid"]
 [dependencies]
 mastering-protocol = { workspace = true }
 mastering-dsp = { workspace = true }
+mastering-engine = { workspace = true }
 truce = { workspace = true }
 truce-core = { workspace = true }
 truce-params = { workspace = true }
@@ -37,4 +38,5 @@ truce-au = { workspace = true, optional = true }
 
 [dev-dependencies]
 truce-test = { workspace = true }
+mastering-renderer = { workspace = true }
 truce-driver = { workspace = true }

@@ -11,7 +11,7 @@ use truce_core::editor::PluginContext;
 use truce_egui::EguiEditor;
 use truce_egui::widgets::{level_meter, param_knob, param_toggle};
 
-use crate::{P, ProtoParams};
+use crate::{P, SonderParams};
 
 /// Layout size at 100 % zoom, in logical points.
 pub const BASE_W: u32 = 320;
@@ -42,7 +42,7 @@ struct UiState {
     drag_requested: Option<(u32, u32)>,
 }
 
-pub fn build(params: Arc<ProtoParams>) -> Box<dyn Editor> {
+pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
     let mut st = UiState {
         scale: 1.0,
         drag_origin: None,
@@ -64,7 +64,7 @@ pub fn build(params: Arc<ProtoParams>) -> Box<dyn Editor> {
     .into_editor()
 }
 
-fn set_scale(ctx: &PluginContext<ProtoParams>, st: &mut UiState, scale: f32) {
+fn set_scale(ctx: &PluginContext<SonderParams>, st: &mut UiState, scale: f32) {
     let scale = scale.clamp(MIN_SCALE, MAX_SCALE);
     if (scale - st.scale).abs() < 1e-3 {
         return;
@@ -75,7 +75,7 @@ fn set_scale(ctx: &PluginContext<ProtoParams>, st: &mut UiState, scale: f32) {
     }
 }
 
-fn draw(ui: &mut egui::Ui, ctx: &PluginContext<ProtoParams>, st: &mut UiState) {
+fn draw(ui: &mut egui::Ui, ctx: &PluginContext<SonderParams>, st: &mut UiState) {
     // Follow the real window size, whoever changed it (host or us).
     let rect = ui.ctx().content_rect();
     let zoom = ui.ctx().zoom_factor();
