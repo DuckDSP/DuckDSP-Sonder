@@ -142,7 +142,7 @@ impl PluginLogic for MasteringProto {
                 .at(2, 0)
                 .rows(2),
         ])])
-        .with_title("MASTERING PROTO")
+        .with_title("SONDER")
         .with_cols(3)
         .resizable(true)
         .into_editor(&params)

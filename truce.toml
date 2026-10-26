@@ -1,16 +1,18 @@
-# truce project configuration (phase 0 prototype).
+# truce project configuration.
+# AU codes are permanent once shipped: changing them makes Logic treat
+# the plugin as a different one and breaks saved projects.
 [vendor]
-name = "Vincent"
-id = "fr.vincent.mastering"
+name = "DuckDSP"
+id = "com.duckdsp"
 url = "https://example.invalid/"
-au_manufacturer = "Vncn"
+au_manufacturer = "Duck"
 
 [[plugin]]
-name = "Mastering Proto"
-bundle_id = "mastering-proto"
+name = "Sonder"
+bundle_id = "sonder"
 crate = "mastering-plugin"
 category = "effect"
-fourcc = "MsP0"
-au3_subtype = "MsP3"
+fourcc = "Sndr"
+au3_subtype = "Snd3"
 au_tag = "Effects"
 vst3_subcategory = "Mastering"

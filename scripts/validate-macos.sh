@@ -29,15 +29,15 @@ cat "$LOG/environment.log"
 step install-cargo-truce cargo install cargo-truce --version =6.3.0 --locked
 step unit-tests cargo test --workspace --features mastering-plugin/rt-paranoid,mastering-plugin/au
 step build-au2 cargo truce install --au2 --user
-COMPONENT="$(ls -d "$HOME/Library/Audio/Plug-Ins/Components/"*Mastering*Proto*.component 2>/dev/null | head -1)"
+COMPONENT="$(ls -d "$HOME/Library/Audio/Plug-Ins/Components/"Sonder.component 2>/dev/null | head -1)"
 echo "Component: ${COMPONENT:-not found}"
 step arch-check bash -c "file \"$COMPONENT\"/Contents/MacOS/* && lipo -archs \"$COMPONENT\"/Contents/MacOS/*"
 step codesign-check codesign -dv --verbose=2 "$COMPONENT"
 # Force a rescan of the AU registry before validating.
 killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
-step auval-list bash -c "auval -a | grep -i 'Vncn'"
-step auval auval -strict -v aufx MsP0 Vncn
-step auval-repeat bash -c 'for i in 1 2 3 4 5; do auval -q -v aufx MsP0 Vncn || exit 1; done'
+step auval-list bash -c "auval -a | grep -i 'Duck'"
+step auval auval -strict -v aufx Sndr Duck
+step auval-repeat bash -c 'for i in 1 2 3 4 5; do auval -q -v aufx Sndr Duck || exit 1; done'
 
 grep -E "AU VALIDATION SUCCEEDED|FAILED" "$LOG/auval.log" || true
 echo "Logs: $LOG"

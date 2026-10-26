@@ -1,4 +1,4 @@
-# Mastering — prototype phase 0
+# Sonder (DuckDSP) — prototype phase 0
 
 Plugin de mastering modulaire en Rust. Phase 0 : validation du framework
 (voir `docs/decisions/0001-framework-phase0.md`).

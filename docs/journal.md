@@ -13,3 +13,7 @@
   à prévoir.
 - 2026-10-26 — `assert_editor_lifecycle` instancie l'éditeur sans fenêtre
   réelle : l'ouverture/fermeture dans Logic reste à tester.
+- 2026-10-26 — Vincent : ouverture et fonctionnement dans Logic OK (Stereo
+  Out). Renommage : plugin « Sonder », éditeur « DuckDSP », AU
+  `aufx Sndr Duck` (ancien `aufx MsP0 Vncn` désinstallé). Codes définitifs
+  dès la première distribution.

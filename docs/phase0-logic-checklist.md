@@ -1,13 +1,13 @@
 # Phase 0 : protocole de validation dans Logic Pro
 
-Plugin : **Mastering Proto** (Vincent, AU `aufx MsP0 Vncn`), installé par
+Plugin : **Sonder** (DuckDSP, AU `aufx Sndr Duck`), installé par
 `scripts/validate-macos.sh`. Noter pour chaque ligne : OK / KO, version de
 Logic, macOS, taille de buffer, et toute anomalie (clic, CPU, crash).
 
 | # | Test | Méthode | Attendu |
 |---|------|---------|---------|
-| 1 | Détection | Logic > Réglages > Plug-in Manager, "Réinitialiser et réanalyser la sélection" | "Mastering Proto" présent, statut "réussi" |
-| 2 | Insertion stéréo | Piste audio stéréo, insert Audio Units > Vincent > Mastering Proto | Son inchangé à 0 dB (null test : inverser la phase d'une copie, résultat silencieux) |
+| 1 | Détection | Logic > Réglages > Plug-in Manager, "Réinitialiser et réanalyser la sélection" | "Sonder" présent, statut "réussi" |
+| 2 | Insertion stéréo | Piste audio stéréo, insert Audio Units > DuckDSP > Sonder | Son inchangé à 0 dB (null test : inverser la phase d'une copie, résultat silencieux) |
 | 3 | Traitement | Gain -6 dB puis +6 dB | Niveau de sortie -6 / +6 dB sur le VU de Logic |
 | 4 | GUI répétée | Ouvrir / fermer la fenêtre du plugin 30 fois, pendant la lecture | Aucun blocage, aucun crash, pas de fuite visible (Moniteur d'activité) |
 | 5 | Redimensionnement | Agrandir / réduire la fenêtre, écran Retina | Rendu net, pas d'artefact |
