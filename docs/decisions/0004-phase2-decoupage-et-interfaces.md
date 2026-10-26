@@ -73,7 +73,7 @@ Paramètres nouveaux (bornes à confirmer à l'écoute, même règle qu'en phase
 | `comp.sc_hpf_hz` | 2010 | 20…500 Hz, log | 100 |
 | `comp.mix` | 2011 | 0…100 % | 100 |
 | `limiter.bypass` | 3000 | bool | **vrai** |
-| `limiter.input_db` | 3001 | 0…24 dB | 0 (retiré si le point 4 retient l'option A) |
+| `limiter.input_db` | 3001 | 0…24 dB | 0 |
 | `limiter.ceiling_db` | 3002 | −12…0 dBTP | −1 |
 | `limiter.release_ms` | 3003 | 1…1000 ms, log | 100 |
 | `limiter.auto_release` | 3004 | bool | vrai |
@@ -213,7 +213,7 @@ impl TruePeakLimiter {
 ### 3.5 `mastering-engine`
 
 ```rust
-pub const CHAIN_LEN: usize = 4;   // EQ, compresseur (ordre réglable), gain de sortie et limiteur (ordre : point 4)
+pub const CHAIN_LEN: usize = 4;   // EQ, compresseur (ordre réglable), limiteur, gain de sortie
 
 impl Engine {
     // inchangé : new, prepare, reset, set_param, apply_state, state, process, latency_samples
@@ -221,7 +221,7 @@ impl Engine {
 }
 ```
 
-- Chaîne : `[EQ, Comp]` dans l'ordre de `chain.order`, puis gain de sortie et limiteur dans l'ordre retenu au point 4 (option A : gain puis limiteur ; option B : limiteur puis gain). Avec les nouveaux modules inactifs, la sortie est identique au bit près à la phase 1, à la latence près (compensée par Logic et par le renderer).
+- Chaîne : `[EQ, Comp]` dans l'ordre de `chain.order`, puis **limiteur, puis gain de sortie** (décision de Vincent, point 4). Tant que le limiteur est actif, le gain de sortie effectif est plafonné à 0 dB (la valeur du paramètre est conservée, l'UI signale le plafonnement) : le plafond du limiteur tient donc toujours. Avec les nouveaux modules inactifs, la sortie est identique au bit près à la phase 1, à la latence près (compensée par Logic et par le renderer).
 - Changement d'ordre : fondu de sortie (5 ms), permutation, fondu d'entrée (5 ms), appliqués **à la sortie de la paire EQ/compresseur, avant le gain de sortie et le limiteur** (N8) : le limiteur voit le creux comme un signal ordinaire et ne réagit pas à une discontinuité. Bref creux de niveau, documenté ; pas de double traitement.
 - **Bypass global** (N3) : aujourd'hui, le chemin sec est une copie du bloc courant (`dry_l` / `dry_r`). Avec une latence non nulle, il devient une **ligne à retard** de `round(0,002 · fs)` échantillons, allouée dans `prepare`, pour que le fondu mélange des signaux alignés (sans filtrage en peigne) et que la latence ne dépende pas du bypass.
 - Les mesures (crêtes d'entrée et de sortie, LUFS, true peak de sortie, réductions de gain) sont faites par le moteur, donc identiques dans le plugin et hors ligne.
@@ -252,7 +252,7 @@ ADR 0002 §4 inchangé et étendu : les fonctions TR incluent `Compressor`, `Tru
 1. **Périmètre** : cahier §10 (compresseur, limiteur TP, LUFS/TP, presets, A/B, rapport) + analyseur + design + suivis, soit 12 étapes. J'ajoute **annuler / rétablir** (cahier §6.1, peu coûteux une fois l'A/B fait). Je propose de **reporter l'écoute à niveau égal** (compensation de gain du bypass, cahier §3.1) : le rapport hors ligne compare déjà à niveau égal, et la version live mérite sa propre étude (elle rend la sortie dépendante de l'historique).
 2. **Où tournent les mesures** : LUFS, true peak et réductions de gain dans le thread audio (déterministes, identiques au hors ligne, continuent éditeur fermé) ; spectre dans le thread UI à partir d'un anneau d'échantillons (affichage seulement, coût audio quasi nul).
 3. **Modules nouveaux inactifs par défaut** (§3.1) : imposé par la compatibilité des projets de phase 1.
-4. **Position du gain de sortie** (à trancher par Vincent ; les deux options gardent les projets de phase 1 identiques) :
+4. **Position du gain de sortie** : **tranché par Vincent le 26/10 : option B.** Les deux options gardent les projets de phase 1 identiques.
    - **Option A, recommandée par l'architecte** : gain de sortie **avant** le limiteur. Le plafond est garanti dans tout bounce, quel que soit le réglage. Le paramètre `limiter.input_db` devient redondant et est retiré (le gain de sortie sert d'entrée du limiteur).
    - **Option B** : limiteur puis gain de sortie (trim final, comme Ozone), avec le gain de sortie **plafonné à 0 dB tant que le limiteur est actif**, pour que le plafond tienne quand même. `limiter.input_db` est conservé.
 5. **Limiteur** : lookahead fixe de 2 ms (pas de paramètre en phase 2), détection 4× par défaut (norme BS.1770), 8× en option, latence constante de 2 ms (96 échantillons à 48 kHz) même module contourné. Conséquence : un projet de phase 1 rouvert annonce cette latence (Logic la compense).
