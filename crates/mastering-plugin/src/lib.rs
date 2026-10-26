@@ -101,8 +101,12 @@ impl PluginLogic for Sonder {
             state.push_changes(&target);
         }
 
-        let channels = buffer.channels();
-        if channels == 0 {
+        // Declared layouts are mono and stereo (truce's default), but
+        // read and write by side rather than by `channels()` so any
+        // in/out width the host hands over gets a full output: mono in
+        // feeds both sides, and the second output is always written.
+        let (ins, outs) = (buffer.num_input_channels(), buffer.num_output_channels());
+        if ins == 0 || outs == 0 {
             return ProcessStatus::Normal;
         }
         let total = buffer.num_samples();
@@ -111,14 +115,14 @@ impl PluginLogic for Sonder {
             let n = (total - offset).min(SCRATCH_FRAMES);
             let (l, r) = (&mut state.left[..n], &mut state.right[..n]);
             l.copy_from_slice(&buffer.input(0)[offset..offset + n]);
-            if channels > 1 {
+            if ins > 1 {
                 r.copy_from_slice(&buffer.input(1)[offset..offset + n]);
             } else {
                 r.copy_from_slice(l);
             }
             state.engine.process(l, r);
             buffer.output(0)[offset..offset + n].copy_from_slice(l);
-            if channels > 1 {
+            if outs > 1 {
                 buffer.output(1)[offset..offset + n].copy_from_slice(r);
             }
             offset += n;
