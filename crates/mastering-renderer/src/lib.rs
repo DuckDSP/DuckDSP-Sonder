@@ -11,6 +11,7 @@ use std::path::Path;
 pub mod compare;
 pub mod signal;
 
+pub use mastering_analysis::report::Report;
 use mastering_dsp::denormal::ScopedFlushToZero;
 use mastering_engine::Engine;
 use mastering_protocol::{EngineState, ParamId};
@@ -95,6 +96,30 @@ pub fn render(
     out
 }
 
+/// Measurement report of `audio` (ADR 0004 §3.3): the plugin's meters,
+/// run over the whole signal.
+#[must_use]
+pub fn measure(audio: &StereoAudio, sample_rate: f64) -> Report {
+    mastering_analysis::measure(&audio.left, &audio.right, sample_rate)
+}
+
+/// Report of a file read with [`read_wav_channels`]: a mono file
+/// (`channels == 1`) is measured as one channel, as BS.1770 does, unless
+/// `dual_mono` asks for it as it plays on a stereo bus (3 LU louder).
+#[must_use]
+pub fn measure_file(
+    audio: &StereoAudio,
+    sample_rate: f64,
+    channels: u16,
+    dual_mono: bool,
+) -> Report {
+    if channels == 1 && !dual_mono {
+        mastering_analysis::measure_mono(&audio.left, sample_rate)
+    } else {
+        measure(audio, sample_rate)
+    }
+}
+
 #[derive(Debug)]
 pub enum RenderError {
     Wav(hound::Error),
@@ -133,6 +158,14 @@ impl From<hound::Error> for RenderError {
 /// # Errors
 /// I/O or format errors, more than two channels.
 pub fn read_wav(path: impl AsRef<Path>) -> Result<(StereoAudio, f64), RenderError> {
+    read_wav_channels(path).map(|(audio, sr, _)| (audio, sr))
+}
+
+/// [`read_wav`], plus the file's channel count (1 or 2).
+///
+/// # Errors
+/// As [`read_wav`].
+pub fn read_wav_channels(path: impl AsRef<Path>) -> Result<(StereoAudio, f64, u16), RenderError> {
     let mut reader = hound::WavReader::open(path)?;
     let spec = reader.spec();
     if spec.channels == 0 || spec.channels > 2 {
@@ -167,7 +200,7 @@ pub fn read_wav(path: impl AsRef<Path>) -> Result<(StereoAudio, f64), RenderErro
             right: samples.iter().skip(1).step_by(2).copied().collect(),
         }
     };
-    Ok((audio, f64::from(spec.sample_rate)))
+    Ok((audio, f64::from(spec.sample_rate), spec.channels))
 }
 
 /// Write a stereo float 32-bit WAV. No dithering (phase 1: float only).

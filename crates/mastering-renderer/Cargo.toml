@@ -11,7 +11,9 @@ publish.workspace = true
 mastering-protocol = { workspace = true, features = ["serde"] }
 mastering-dsp = { workspace = true }
 mastering-engine = { workspace = true }
+mastering-analysis = { workspace = true, features = ["serde"] }
 hound = { workspace = true }
+serde_json = { workspace = true }
 
 [[bin]]
 name = "sonder-render"
@@ -24,6 +26,10 @@ path = "src/bin/sonder-signal.rs"
 [[bin]]
 name = "sonder-compare"
 path = "src/bin/sonder-compare.rs"
+
+[[bin]]
+name = "sonder-measure"
+path = "src/bin/sonder-measure.rs"
 
 [[bin]]
 name = "sonder-bench"

@@ -785,6 +785,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mastering-analysis"
+version = "0.0.1"
+dependencies = [
+ "mastering-dsp",
+ "mastering-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mastering-dsp"
 version = "0.0.1"
 dependencies = [
@@ -836,9 +846,11 @@ name = "mastering-renderer"
 version = "0.0.1"
 dependencies = [
  "hound",
+ "mastering-analysis",
  "mastering-dsp",
  "mastering-engine",
  "mastering-protocol",
+ "serde_json",
 ]
 
 [[package]]
