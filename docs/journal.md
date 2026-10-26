@@ -33,6 +33,21 @@
   validation par Vincent avant toute implémentation.
 - 2026-10-26 — ADR 0002 acceptée par Vincent, avec pentes LP/HP 6 à
   48 dB/oct (paramètre « pente » par bande, id hôte 1000 + 16·n + 5).
+- 2026-10-26 — É1, test Logic (Vincent) sur 219f303 : zoom et poignée
+  agrandissent le contenu mais pas la fenêtre (contenu rogné), bords de
+  fenêtre inopérants. Cause : conteneur AUv2 figé dans truce-au
+  (`shim/au_v2_view.m`). Correctif conformément à l'ADR 0001 (« patch amont
+  de truce ») : truce-au copié dans `vendor/truce-au` et patché, voir
+  `vendor/truce-au/PATCHES.md`.
+- 2026-10-26 — Logic héberge les AUv2 hors processus (AUHostingServiceXPC) :
+  il faut redimensionner la fenêtre de service, pas seulement le conteneur.
+  truce-egui ignorait le `zoom_factor` (rognage, clics décalés) : patché
+  aussi (`vendor/truce-egui`). Validé dans Logic par Vincent, sauf les bords
+  de fenêtre (fenêtre de service non « resizable » côté Logic) : limitation
+  acceptée. Décision : ADR 0003.
+- 2026-10-26 — É1, contrôle final dans Logic (Vincent) : boutons de zoom OK,
+  poignée fonctionnelle mais saccadée (délais de redimensionnement de
+  truce-egui). Décision de Vincent : publier tel quel, fluidité reprise en É7.
 - 2026-10-26 — É2 : protocole v2 (schéma 2) : 51 paramètres (gain, bypass
   global, bypass EQ, 8 bandes × {actif, type, fréquence, gain, Q, pente}),
   `ParamId`, `EngineState` JSON par clé avec migration v1 → v2. L'adaptateur

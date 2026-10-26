@@ -15,8 +15,8 @@ use std::sync::Arc;
 use mastering_dsp::{GainStage, StereoProcessor};
 use mastering_protocol::{GLOBAL_BYPASS, OUTPUT_GAIN, ids};
 use truce::prelude::*;
-use truce_gui::IntoLayoutEditor;
-use truce_gui_types::layout::{GridLayout, knob, meter, toggle, widgets};
+
+mod editor;
 
 #[derive(Params)]
 pub struct ProtoParams {
@@ -44,7 +44,7 @@ pub struct ProtoParams {
 // fail the build if they drift from the protocol.
 const _: () = assert!(ids::OUTPUT_GAIN == 1 && ids::GLOBAL_BYPASS == 2);
 
-use ProtoParamsParamId as P;
+pub(crate) use ProtoParamsParamId as P;
 
 /// Fixed scratch size. Host blocks larger than this are processed in
 /// several passes, so no allocation is ever needed in `process`.
@@ -135,17 +135,7 @@ impl PluginLogic for MasteringProto {
     }
 
     fn editor(params: Arc<ProtoParams>) -> Box<dyn Editor> {
-        GridLayout::build(vec![widgets(vec![
-            knob(P::Gain, "Gain").at(0, 0),
-            toggle(P::Bypass, "Bypass").at(1, 0),
-            meter(&[P::MeterLeft, P::MeterRight], "Out")
-                .at(2, 0)
-                .rows(2),
-        ])])
-        .with_title("SONDER")
-        .with_cols(3)
-        .resizable(true)
-        .into_editor(&params)
+        editor::build(params)
     }
 }
 

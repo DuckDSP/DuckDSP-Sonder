@@ -25,8 +25,9 @@ mastering-dsp = { workspace = true }
 truce = { workspace = true }
 truce-core = { workspace = true }
 truce-params = { workspace = true }
-truce-gui = { workspace = true, features = ["cpu"] }
-truce-gui-types = { workspace = true }
+truce-egui = { workspace = true }
+truce-font = { workspace = true }
+egui = { workspace = true }
 truce-loader = { workspace = true }
 truce-clap = { workspace = true, optional = true }
 clap-sys = { workspace = true, optional = true }
