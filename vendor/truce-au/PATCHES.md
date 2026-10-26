@@ -69,3 +69,10 @@ Logic), les valeurs attendent le rendu suivant.
 À proposer en amont (truce-audio/truce).
 
 Voir aussi `vendor/truce-egui/PATCHES.md` (zoom egui).
+
+## Correction de commentaire (2026-10-26)
+
+Fichier : `src/lib.rs` (traitement des `param_events`). Le commentaire amont
+disait que le chemin AUv2 passait `param_events = NULL` ; le shim v2
+transmet en fait l'automatisation du bloc avec ses décalages (voir patch 2).
+Commentaire seul, aucun changement de code.

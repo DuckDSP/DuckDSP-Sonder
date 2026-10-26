@@ -738,9 +738,11 @@ unsafe extern "C" fn cb_process<P: PluginExport>(
         // automation point. Ramps are treated as a step at the
         // ramp's start - the plugin's own smoother handles the
         // actual interpolation, matching truce-vst3's treatment of
-        // VST3 parameter queues. The v2 path passes
-        // `param_events = NULL, num_param_events = 0` because AU v2
-        // has no per-sample automation API at the format boundary.
+        // VST3 parameter queues. The v2 shim fills the same array
+        // with the automation it collected for this block
+        // (`ScheduleParameters`, audio-thread `SetParameter`) and their
+        // buffer offsets (`au_v2_shim.c`, `enqueue_param_event`; see
+        // PATCHES.md, patch 2).
         if !param_events.is_null() && num_param_events > 0 {
             let pe_slice = slice::from_raw_parts(param_events, num_param_events as usize);
             for pe in pe_slice {
