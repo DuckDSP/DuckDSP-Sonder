@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use mastering_dsp::{GainStage, StereoProcessor};
 use mastering_plugin::{MIRRORED_SPECS, Plugin, SCRATCH_FRAMES};
-use mastering_protocol::{ALL_PARAMS, ParamKind};
+use mastering_protocol::{ParamKind, Taper};
 use truce_core::export::PluginExport;
 use truce_params::{ParamFlags, ParamRange, Params};
 use truce_test::{InputSource, driver};
@@ -16,9 +16,13 @@ const SR: f64 = 48_000.0;
 fn host_params_match_protocol() {
     let plugin = Plugin::create();
     let infos = plugin.params().param_infos();
-    assert_eq!(infos.len(), ALL_PARAMS.len());
-    assert_eq!(MIRRORED_SPECS.len(), ALL_PARAMS.len());
-    for (info, spec) in infos.iter().zip(ALL_PARAMS) {
+    // Until step 6 of ADR 0002 the adapter only exposes the phase 0
+    // parameters; they must stay first, with unchanged ids.
+    assert_eq!(infos.len(), MIRRORED_SPECS.len());
+    for (spec, proto) in MIRRORED_SPECS.iter().zip(mastering_protocol::ALL_PARAMS) {
+        assert_eq!(*spec, proto);
+    }
+    for (info, spec) in infos.iter().zip(MIRRORED_SPECS) {
         assert_eq!(info.id, spec.host_id, "{}", spec.key);
         assert_eq!(info.name, spec.name, "{}", spec.key);
         assert!(
@@ -27,13 +31,19 @@ fn host_params_match_protocol() {
             spec.key
         );
         match spec.kind {
-            ParamKind::Float { min, max, .. } => match info.range {
+            ParamKind::Float {
+                min,
+                max,
+                taper: Taper::Linear,
+                ..
+            } => match info.range {
                 ParamRange::Linear { min: a, max: b } => {
                     assert_eq!((a, b), (min, max), "{}", spec.key);
                 }
                 ref other => panic!("{}: unexpected range {other:?}", spec.key),
             },
             ParamKind::Bool { .. } => {}
+            ref other => panic!("{}: kind {other:?} not mirrored yet", spec.key),
         }
         assert!(info.flags.contains(ParamFlags::AUTOMATABLE), "{}", spec.key);
     }

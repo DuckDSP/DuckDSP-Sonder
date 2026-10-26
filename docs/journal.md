@@ -33,3 +33,9 @@
   validation par Vincent avant toute implémentation.
 - 2026-10-26 — ADR 0002 acceptée par Vincent, avec pentes LP/HP 6 à
   48 dB/oct (paramètre « pente » par bande, id hôte 1000 + 16·n + 5).
+- 2026-10-26 — É2 : protocole v2 (schéma 2) : 51 paramètres (gain, bypass
+  global, bypass EQ, 8 bandes × {actif, type, fréquence, gain, Q, pente}),
+  `ParamId`, `EngineState` JSON par clé avec migration v1 → v2. L'adaptateur
+  n'expose encore que les 2 paramètres de la phase 0 (É6).
+- 2026-10-26 — Le Mac de Vincent n'a pas d'accès GitHub (dépôt privé) :
+  le code y est transmis par bundle git.
