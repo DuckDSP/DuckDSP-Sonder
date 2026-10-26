@@ -1,0 +1,184 @@
+//! Offline rendering (ADR 0002 §3.4).
+//!
+//! The renderer drives the same `Engine` as the plugin, through the same
+//! entry point (`set_param`), and splits blocks at automation points the
+//! way the plugin adapter does. That is what makes an offline render and
+//! a host render of the same settings comparable sample for sample.
+
+use std::fmt;
+use std::path::Path;
+
+use mastering_dsp::denormal::ScopedFlushToZero;
+use mastering_engine::Engine;
+use mastering_protocol::{EngineState, ParamId};
+
+/// Two equal-length channels of f32 samples.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StereoAudio {
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+}
+
+impl StereoAudio {
+    #[must_use]
+    pub fn frames(&self) -> usize {
+        self.left.len().min(self.right.len())
+    }
+}
+
+/// A parameter change at a given frame (plain value).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutomationPoint {
+    pub frame: u64,
+    pub id: ParamId,
+    pub plain: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderOptions {
+    /// Largest block handed to the engine. Blocks are also cut at every
+    /// automation point. 0 is treated as 1.
+    pub block_size: usize,
+    /// Changes applied in frame order; points at the same frame apply in
+    /// the order given.
+    pub automation: Vec<AutomationPoint>,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            block_size: 512,
+            automation: Vec::new(),
+        }
+    }
+}
+
+/// Render `input` through a fresh engine set to `state` (snapped, no
+/// ramp), applying `opts.automation`.
+#[must_use]
+pub fn render(
+    input: &StereoAudio,
+    sample_rate: f64,
+    state: &EngineState,
+    opts: &RenderOptions,
+) -> StereoAudio {
+    let _ftz = ScopedFlushToZero::new();
+    let block = opts.block_size.max(1);
+    let mut engine = Engine::new();
+    engine.prepare(sample_rate, block);
+    engine.apply_state(state, true);
+
+    let n = input.frames();
+    let mut out = StereoAudio {
+        left: input.left[..n].to_vec(),
+        right: input.right[..n].to_vec(),
+    };
+    let mut points = opts.automation.clone();
+    points.sort_by_key(|p| p.frame); // stable: same-frame order kept
+    let mut next = points.iter().peekable();
+
+    let mut pos = 0usize;
+    while pos < n {
+        while let Some(p) = next.next_if(|p| p.frame <= pos as u64) {
+            engine.set_param(p.id, p.plain);
+        }
+        let until_point = next
+            .peek()
+            .map_or(n, |p| usize::try_from(p.frame).unwrap_or(usize::MAX));
+        let end = (pos + block).min(n).min(until_point);
+        engine.process(&mut out.left[pos..end], &mut out.right[pos..end]);
+        pos = end;
+    }
+    out
+}
+
+#[derive(Debug)]
+pub enum RenderError {
+    Wav(hound::Error),
+    TooManyChannels(u16),
+    UnsupportedFormat(String),
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Wav(e) => write!(f, "WAV: {e}"),
+            Self::TooManyChannels(c) => {
+                write!(f, "{c} channels: only mono and stereo are supported")
+            }
+            Self::UnsupportedFormat(s) => write!(f, "unsupported WAV format: {s}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+impl From<hound::Error> for RenderError {
+    fn from(e: hound::Error) -> Self {
+        Self::Wav(e)
+    }
+}
+
+/// Read a mono or stereo WAV (PCM 8–32 bits or float 32). Mono is
+/// duplicated to both channels. Returns the audio and its sample rate.
+///
+/// # Errors
+/// I/O or format errors, more than two channels.
+pub fn read_wav(path: impl AsRef<Path>) -> Result<(StereoAudio, f64), RenderError> {
+    let mut reader = hound::WavReader::open(path)?;
+    let spec = reader.spec();
+    if spec.channels == 0 || spec.channels > 2 {
+        return Err(RenderError::TooManyChannels(spec.channels));
+    }
+    let samples: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
+        (hound::SampleFormat::Float, 32) => reader.samples::<f32>().collect::<Result<_, _>>()?,
+        (hound::SampleFormat::Int, bits @ 8..=32) => {
+            let scale = 1.0 / f64::from(1u32 << (bits - 1));
+            reader
+                .samples::<i32>()
+                .map(|s| s.map(|v| (f64::from(v) * scale) as f32))
+                .collect::<Result<_, _>>()?
+        }
+        (fmt, bits) => {
+            return Err(RenderError::UnsupportedFormat(format!(
+                "{fmt:?} {bits} bits"
+            )));
+        }
+    };
+    let audio = if spec.channels == 1 {
+        StereoAudio {
+            left: samples.clone(),
+            right: samples,
+        }
+    } else {
+        StereoAudio {
+            left: samples.iter().step_by(2).copied().collect(),
+            right: samples.iter().skip(1).step_by(2).copied().collect(),
+        }
+    };
+    Ok((audio, f64::from(spec.sample_rate)))
+}
+
+/// Write a stereo float 32-bit WAV. No dithering (phase 1: float only).
+///
+/// # Errors
+/// I/O errors.
+pub fn write_wav_f32(
+    path: impl AsRef<Path>,
+    audio: &StereoAudio,
+    sample_rate: u32,
+) -> Result<(), RenderError> {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(path, spec)?;
+    for i in 0..audio.frames() {
+        w.write_sample(audio.left[i])?;
+        w.write_sample(audio.right[i])?;
+    }
+    w.finalize()?;
+    Ok(())
+}

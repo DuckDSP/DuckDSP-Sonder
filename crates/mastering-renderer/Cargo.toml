@@ -1,0 +1,18 @@
+[package]
+name = "mastering-renderer"
+description = "Offline rendering through the mastering engine: library and sonder-render CLI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mastering-protocol = { workspace = true, features = ["serde"] }
+mastering-dsp = { workspace = true }
+mastering-engine = { workspace = true }
+hound = { workspace = true }
+
+[[bin]]
+name = "sonder-render"
+path = "src/bin/sonder-render.rs"
