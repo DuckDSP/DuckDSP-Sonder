@@ -27,7 +27,9 @@ step() {
 cat "$LOG/environment.log"
 
 step install-cargo-truce cargo install cargo-truce --version =6.3.0 --locked
-step unit-tests cargo test --workspace --features mastering-plugin/rt-paranoid,mastering-plugin/au
+# --all-features: includes rt-paranoid, au and the protocol serde tests.
+step unit-tests cargo test --workspace --all-features
+step clippy cargo clippy --workspace --all-features --all-targets -- -D warnings
 step build-au2 cargo truce install --au2 --user
 COMPONENT="$(ls -d "$HOME/Library/Audio/Plug-Ins/Components/"Sonder.component 2>/dev/null | head -1)"
 echo "Component: ${COMPONENT:-not found}"
