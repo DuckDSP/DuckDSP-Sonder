@@ -390,6 +390,79 @@ fn every_output_channel_is_written() {
     }
 }
 
+/// Gain in dB of a steady sine at `freq` through the plugin, with the
+/// first band set by the host. `normalized` picks the host path: the
+/// normalized value (CLAP/VST3 style, `set_normalized`) or the plain
+/// value in a timed event (AU style, `set_plain`).
+fn band1_gain_db(kind: FilterType, slope: Slope, cutoff: f64, freq: f64, normalized: bool) -> f64 {
+    let n = 24_000;
+    let sig: Vec<f32> = (0..n)
+        .map(|i| (0.5 * (std::f64::consts::TAU * freq * i as f64 / SR).sin()) as f32)
+        .collect();
+    let settings = [
+        (ParamId::eq(0, EqField::Enabled), 1.0),
+        (ParamId::eq(0, EqField::Type), kind as u32 as f64),
+        (ParamId::eq(0, EqField::Freq), cutoff),
+        (ParamId::eq(0, EqField::Slope), slope as u32 as f64),
+    ];
+    let mut d = driver!(Plugin)
+        .sample_rate(SR)
+        .channels(2)
+        .block_size(512)
+        .duration(Duration::from_secs_f64(n as f64 / SR))
+        .input(InputSource::Buffer(vec![sig.clone(), sig]));
+    if normalized {
+        for (id, plain) in settings {
+            d = d.set_param(id.spec().host_id, id.spec().kind.normalize(plain));
+        }
+    } else {
+        d = d.script(|s| {
+            for (id, plain) in settings {
+                s.set_param(id.spec().host_id, plain);
+            }
+        });
+    }
+    let out = &d.run().output[0][n / 2..n];
+    let rms = (out.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / out.len() as f64).sqrt();
+    20.0 * (rms * std::f64::consts::SQRT_2 / 0.5).log10()
+}
+
+/// End to end, from the host value to the output: a cut filter set by
+/// the host is -3 dB at the frequency the host shows, on both host
+/// paths, and passes / stops an octave away as its slope says.
+#[test]
+fn host_cutoff_is_the_audible_cutoff() {
+    for normalized in [true, false] {
+        for cutoff in [100.0, 1_000.0, 3_000.0, 8_000.0] {
+            for (kind, pass, stop) in [
+                (FilterType::HighPass, cutoff * 4.0, cutoff / 2.0),
+                (FilterType::LowPass, cutoff / 4.0, cutoff * 2.0),
+            ] {
+                let at = band1_gain_db(kind, Slope::Db24, cutoff, cutoff, normalized);
+                assert!(
+                    (at + 3.01).abs() < 0.1,
+                    "{kind:?} {cutoff} Hz (normalized: {normalized}): {at:.2} dB at cutoff"
+                );
+                let passed = band1_gain_db(kind, Slope::Db24, cutoff, pass, normalized);
+                assert!(
+                    passed > -0.2,
+                    "{kind:?} {cutoff} Hz: {passed:.2} dB in the passband"
+                );
+                if cutoff > 3_000.0 {
+                    // Near Nyquist the bilinear transform steepens the
+                    // stopband; the cutoff check above still holds.
+                    continue;
+                }
+                let stopped = band1_gain_db(kind, Slope::Db24, cutoff, stop, normalized);
+                assert!(
+                    (-26.0..-22.0).contains(&stopped),
+                    "{kind:?} {cutoff} Hz: {stopped:.2} dB an octave into the stopband"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(feature = "rt-paranoid")]
 mod realtime {
     use super::*;
