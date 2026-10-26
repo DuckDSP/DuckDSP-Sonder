@@ -1,6 +1,6 @@
 # ADR 0001 : framework de plugin (phase 0)
 
-Statut : **proposé, en attente des preuves sur Mac** (auval + Logic Pro).
+Statut : **proposé. auval validé sur Mac le 2026-10-26 ; checklist Logic Pro en attente.**
 Date : 2026-10-26. Contexte : cahier des charges v1.0, §2.2 et §12.
 
 ## 1. Ce qui a été vérifié (sources lues, pas seulement les README)
@@ -32,7 +32,7 @@ Date : 2026-10-26. Contexte : cahier des charges v1.0, §2.2 et §12.
 | Truce : mainteneur unique, API instable (6 versions majeures en 3 semaines) | Élevée | Version épinglée `=6.3.0` ; DSP, protocole et moteur sans dépendance à truce ; l'adaptateur est la seule couche à réécrire en cas de changement |
 | Licence truce modifiée en mai 2026 (ajout du Rider) | Moyenne | Licence relue, compatible pour un plugin ; à revérifier à chaque mise à jour |
 | Automatisation AU alignée sur les blocs | Moyenne | À mesurer dans Logic (test 7 de la checklist) ; sinon contribution amont ou option B |
-| Rien n'est encore vérifié sur Mac | Bloquant pour la décision | `scripts/validate-macos.sh` + `docs/phase0-logic-checklist.md` |
+| Logic Pro pas encore testé | Bloquant pour la décision | `docs/phase0-logic-checklist.md` (auval -strict déjà réussi, 5/5) |
 
 ## 4. Décision proposée
 
@@ -44,8 +44,8 @@ Date : 2026-10-26. Contexte : cahier des charges v1.0, §2.2 et §12.
 
 ## 5. Critères de sélection finale
 
-1. `auval -strict` réussi, 5 passes consécutives.
+1. `auval -strict` réussi, 5 passes consécutives. **Fait (26/10, Mac de Vincent).**
 2. Les 14 tests de `docs/phase0-logic-checklist.md` OK, sans crash.
 3. Bounce offline Logic = bounce temps réel (null test).
-4. Aucune allocation dans le callback audio (déjà vérifié sous Linux, à refaire sur Mac avec la glue AU).
+4. Aucune allocation dans le callback audio. **Fait** (Linux + Mac, glue CLAP/VST3/AU).
 5. Restauration de projet exacte.
