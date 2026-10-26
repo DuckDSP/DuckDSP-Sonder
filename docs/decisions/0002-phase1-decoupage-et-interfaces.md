@@ -68,15 +68,14 @@ pub enum Slope { Db6, Db12, Db18, Db24, Db36, Db48 }                  // idem, L
 /// entre plugin, rendu hors ligne, presets et (phase 3) agent.
 #[derive(Clone, PartialEq)]
 pub struct EngineState {
-    pub schema_version: u32,
-    pub values: [f64; PARAM_COUNT],            // taille fixe, pas d'allocation
+    values: [f64; PARAM_COUNT],                // taille fixe, pas d'allocation ; en mémoire toujours à la version courante
 }
 impl EngineState {
     pub fn default() -> Self;
     pub fn get(&self, id: ParamId) -> f64;
     pub fn set(&mut self, id: ParamId, plain: f64);       // passe par sanitize
-    #[cfg(feature = "serde")] pub fn to_json(&self) -> String;
-    #[cfg(feature = "serde")] pub fn from_json(s: &str) -> Result<Self, StateError>; // migre si besoin
+    #[cfg(feature = "serde")] pub fn to_json(&self) -> String;   // porte schema_version
+    #[cfg(feature = "serde")] pub fn from_json(s: &str) -> Result<LoadedState, StateError>; // migre ; LoadedState liste clés inconnues et valeurs corrigées
 }
 ```
 

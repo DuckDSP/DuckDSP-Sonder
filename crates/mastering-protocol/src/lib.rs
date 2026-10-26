@@ -4,10 +4,23 @@
 //! or audio code. The plugin adapter, the offline renderer, the UI and
 //! the MCP agent all read parameter metadata from here; adapter tests
 //! check that the framework-side declarations match these specs.
+//!
+//! Design: `docs/decisions/0002-phase1-decoupage-et-interfaces.md`, §3.1.
+
+pub mod eq;
+pub mod state;
+
+pub use eq::{EQ_BAND_COUNT, EQ_BAND_PARAMS, EqBand, EqField, FilterType, Slope};
+pub use state::EngineState;
+#[cfg(feature = "serde")]
+pub use state::{LoadedState, StateError};
 
 /// Version of the parameter set. Bump on any change to ids, ranges or
-/// semantics, and add a state migration in the plugin adapter.
-pub const PARAM_SCHEMA_VERSION: u32 = 1;
+/// semantics, and add a migration step in [`state`].
+///
+/// - 1: phase 0 (output gain, global bypass).
+/// - 2: phase 1 (EQ bypass, 8 EQ bands).
+pub const PARAM_SCHEMA_VERSION: u32 = 2;
 
 /// Unit of a parameter's plain value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,33 +33,61 @@ pub enum Unit {
     None,
 }
 
+/// Mapping between plain value and the host's normalized `0..=1` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taper {
+    Linear,
+    /// Logarithmic: equal ratios take equal knob travel. Needs `min > 0`.
+    Log,
+}
+
 /// Value kind and range of a parameter, in plain units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ParamKind {
-    /// Continuous value, linear mapping between `min` and `max`.
-    Float { min: f64, max: f64, default: f64 },
-    /// Two-state switch.
+    /// Continuous value between `min` and `max`.
+    Float {
+        min: f64,
+        max: f64,
+        default: f64,
+        taper: Taper,
+    },
+    /// Two-state switch. Plain value 0 or 1.
     Bool { default: bool },
+    /// Choice among named variants. Plain value is the variant index;
+    /// variant order is part of the stable format.
+    Enum {
+        variants: &'static [&'static str],
+        default: u32,
+    },
 }
 
 impl ParamKind {
     #[must_use]
-    pub fn default_plain(&self) -> f64 {
+    pub const fn default_plain(&self) -> f64 {
         match *self {
             Self::Float { default, .. } => default,
-            Self::Bool { default } => f64::from(u8::from(default)),
+            Self::Bool { default } => {
+                if default {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::Enum { default, .. } => default as f64,
         }
     }
 
     #[must_use]
-    pub fn bounds(&self) -> (f64, f64) {
+    pub const fn bounds(&self) -> (f64, f64) {
         match *self {
             Self::Float { min, max, .. } => (min, max),
             Self::Bool { .. } => (0.0, 1.0),
+            Self::Enum { variants, .. } => (0.0, (variants.len() - 1) as f64),
         }
     }
 
-    /// Clamp a plain value into range. Non-finite input yields the default.
+    /// Clamp a plain value into range and snap discrete kinds to a
+    /// valid step. Non-finite input yields the default.
     #[must_use]
     pub fn sanitize(&self, value: f64) -> f64 {
         if !value.is_finite() {
@@ -62,8 +103,51 @@ impl ParamKind {
                     0.0
                 }
             }
+            Self::Enum { .. } => value.round().clamp(min, max),
         }
     }
+
+    /// Plain value to normalized `0..=1`. Matches truce's `linear`,
+    /// `log` and enum ranges, so the UI and the host agree.
+    #[must_use]
+    pub fn normalize(&self, plain: f64) -> f64 {
+        let v = self.sanitize(plain);
+        let (min, max) = self.bounds();
+        if max <= min {
+            return 0.0;
+        }
+        match self {
+            Self::Float {
+                taper: Taper::Log, ..
+            } => ((v.ln() - min.ln()) / (max.ln() - min.ln())).clamp(0.0, 1.0),
+            _ => ((v - min) / (max - min)).clamp(0.0, 1.0),
+        }
+    }
+
+    /// Normalized `0..=1` to plain value, sanitized.
+    #[must_use]
+    pub fn denormalize(&self, normalized: f64) -> f64 {
+        if !normalized.is_finite() {
+            return self.default_plain();
+        }
+        let n = normalized.clamp(0.0, 1.0);
+        let (min, max) = self.bounds();
+        let v = match self {
+            Self::Float {
+                taper: Taper::Log, ..
+            } => (min.ln() + n * (max.ln() - min.ln())).exp(),
+            _ => min + n * (max - min),
+        };
+        self.sanitize(v)
+    }
+}
+
+/// Module that owns a parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ModuleId {
+    Global,
+    Eq,
+    Output,
 }
 
 /// Complete description of one automatable parameter.
@@ -76,31 +160,46 @@ pub struct ParamSpec {
     /// ParamID, CLAP id). Never reuse or renumber once shipped.
     pub host_id: u32,
     pub name: &'static str,
-    /// Owning module, e.g. `"output"` or `"global"`.
-    pub module: &'static str,
+    pub module: ModuleId,
     pub unit: Unit,
     pub kind: ParamKind,
-    /// Smoothing time applied by the DSP when the value changes.
+    /// Smoothing (or crossfade) time applied by the DSP when the value
+    /// changes.
     pub smoothing_ms: f64,
     pub description: &'static str,
 }
 
 pub mod ids {
     //! Host ids. Kept in one place so collisions are visible in review.
+    //!
+    //! Numbering (ADR 0002 §3.1), permanent once shipped:
+    //! 1–99 global and output, 100–199 EQ header, EQ band `n` (0-based)
+    //! at `1000 + 16·n + field`, later modules in blocks of 1000.
+
     pub const OUTPUT_GAIN: u32 = 1;
     pub const GLOBAL_BYPASS: u32 = 2;
+    pub const EQ_BYPASS: u32 = 100;
+    pub const EQ_BAND_BASE: u32 = 1000;
+    pub const EQ_BAND_STRIDE: u32 = 16;
+
+    /// Host id of `field` (see [`crate::EqField`]) in 0-based EQ band `band`.
+    #[must_use]
+    pub const fn eq_band(band: u32, field: u32) -> u32 {
+        EQ_BAND_BASE + EQ_BAND_STRIDE * band + field
+    }
 }
 
 pub const OUTPUT_GAIN: ParamSpec = ParamSpec {
     key: "output.gain_db",
     host_id: ids::OUTPUT_GAIN,
     name: "Output Gain",
-    module: "output",
+    module: ModuleId::Output,
     unit: Unit::Decibels,
     kind: ParamKind::Float {
         min: -24.0,
         max: 24.0,
         default: 0.0,
+        taper: Taper::Linear,
     },
     smoothing_ms: 20.0,
     description: "Broadband gain applied at the output, in dB.",
@@ -110,24 +209,125 @@ pub const GLOBAL_BYPASS: ParamSpec = ParamSpec {
     key: "global.bypass",
     host_id: ids::GLOBAL_BYPASS,
     name: "Bypass",
-    module: "global",
+    module: ModuleId::Global,
     unit: Unit::None,
     kind: ParamKind::Bool { default: false },
     smoothing_ms: 10.0,
     description: "Bypass the whole chain with a click-free crossfade. Latency is kept constant.",
 };
 
-/// Every parameter, in host order.
-pub const ALL_PARAMS: &[ParamSpec] = &[OUTPUT_GAIN, GLOBAL_BYPASS];
+pub const EQ_BYPASS: ParamSpec = ParamSpec {
+    key: "eq.bypass",
+    host_id: ids::EQ_BYPASS,
+    name: "EQ Bypass",
+    module: ModuleId::Eq,
+    unit: Unit::None,
+    kind: ParamKind::Bool { default: false },
+    smoothing_ms: 10.0,
+    description: "Bypass the equalizer with a click-free crossfade. Latency is kept constant.",
+};
+
+/// Parameters before the EQ bands, in host order.
+const HEADER: [ParamSpec; 3] = [OUTPUT_GAIN, GLOBAL_BYPASS, EQ_BYPASS];
+const EQ_FIRST: usize = HEADER.len();
+
+/// Number of parameters.
+pub const PARAM_COUNT: usize = EQ_FIRST + EQ_BAND_COUNT * EQ_BAND_PARAMS;
+
+const fn build_all() -> [ParamSpec; PARAM_COUNT] {
+    let mut out = [OUTPUT_GAIN; PARAM_COUNT];
+    let mut i = 0;
+    while i < HEADER.len() {
+        out[i] = HEADER[i];
+        i += 1;
+    }
+    let mut b = 0;
+    while b < EQ_BAND_COUNT {
+        let mut f = 0;
+        while f < EQ_BAND_PARAMS {
+            out[EQ_FIRST + b * EQ_BAND_PARAMS + f] = eq::BANDS[b][f];
+            f += 1;
+        }
+        b += 1;
+    }
+    out
+}
+
+/// Every parameter, in host order. `ALL_PARAMS[id.index()]` is the spec
+/// of `id`.
+pub const ALL_PARAMS: &[ParamSpec; PARAM_COUNT] = &build_all();
+
+/// Dense index of a parameter in [`ALL_PARAMS`]. Internal to a build:
+/// persist `key`, expose `host_id` to hosts, never this index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ParamId(u16);
+
+impl ParamId {
+    pub const OUTPUT_GAIN: Self = Self(0);
+    pub const GLOBAL_BYPASS: Self = Self(1);
+    pub const EQ_BYPASS: Self = Self(2);
+
+    /// Parameter `field` of 0-based EQ band `band`.
+    ///
+    /// # Panics
+    /// If `band >= EQ_BAND_COUNT` (at compile time in const contexts).
+    #[must_use]
+    pub const fn eq(band: usize, field: EqField) -> Self {
+        assert!(band < EQ_BAND_COUNT, "EQ band out of range");
+        #[allow(clippy::cast_possible_truncation)]
+        Self((EQ_FIRST + band * EQ_BAND_PARAMS + field as usize) as u16)
+    }
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    #[must_use]
+    pub const fn from_index(index: usize) -> Option<Self> {
+        if index < PARAM_COUNT {
+            #[allow(clippy::cast_possible_truncation)]
+            Some(Self(index as u16))
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn spec(self) -> &'static ParamSpec {
+        &ALL_PARAMS[self.0 as usize]
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        ALL_PARAMS
+            .iter()
+            .position(|p| p.key == key)
+            .and_then(Self::from_index)
+    }
+
+    #[must_use]
+    pub fn from_host_id(host_id: u32) -> Option<Self> {
+        ALL_PARAMS
+            .iter()
+            .position(|p| p.host_id == host_id)
+            .and_then(Self::from_index)
+    }
+
+    /// All parameters in host order.
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..PARAM_COUNT).filter_map(Self::from_index)
+    }
+}
 
 #[must_use]
 pub fn find_by_key(key: &str) -> Option<&'static ParamSpec> {
-    ALL_PARAMS.iter().find(|p| p.key == key)
+    ParamId::from_key(key).map(ParamId::spec)
 }
 
 #[must_use]
 pub fn find_by_host_id(id: u32) -> Option<&'static ParamSpec> {
-    ALL_PARAMS.iter().find(|p| p.host_id == id)
+    ParamId::from_host_id(id).map(ParamId::spec)
 }
 
 #[cfg(test)]
@@ -140,8 +340,26 @@ mod tests {
             for b in &ALL_PARAMS[i + 1..] {
                 assert_ne!(a.key, b.key);
                 assert_ne!(a.host_id, b.host_id);
+                assert_ne!(a.name, b.name);
             }
         }
+    }
+
+    #[test]
+    fn host_ids_fit_below_truce_meter_range() {
+        // truce reserves ids from 1 << 24 for meters.
+        assert!(
+            ALL_PARAMS
+                .iter()
+                .all(|p| p.host_id > 0 && p.host_id < 1 << 24)
+        );
+    }
+
+    #[test]
+    fn phase0_host_ids_and_keys_are_unchanged() {
+        // Logic projects saved in phase 0 depend on these.
+        assert_eq!(find_by_host_id(1).unwrap().key, "output.gain_db");
+        assert_eq!(find_by_host_id(2).unwrap().key, "global.bypass");
     }
 
     #[test]
@@ -151,24 +369,84 @@ mod tests {
             let d = p.kind.default_plain();
             assert!(min < max, "{}", p.key);
             assert!((min..=max).contains(&d), "{}", p.key);
+            assert_eq!(p.kind.sanitize(d), d, "{}", p.key);
             assert!(p.smoothing_ms >= 0.0);
+            if let ParamKind::Float {
+                taper: Taper::Log, ..
+            } = p.kind
+            {
+                assert!(min > 0.0, "{}: log range needs min > 0", p.key);
+            }
         }
     }
 
     #[test]
-    fn sanitize_rejects_non_finite_and_clamps() {
+    fn sanitize_rejects_non_finite_clamps_and_snaps() {
         let k = OUTPUT_GAIN.kind;
         assert_eq!(k.sanitize(f64::NAN), 0.0);
         assert_eq!(k.sanitize(f64::INFINITY), 0.0);
         assert_eq!(k.sanitize(100.0), 24.0);
         assert_eq!(k.sanitize(-100.0), -24.0);
         assert_eq!(GLOBAL_BYPASS.kind.sanitize(0.7), 1.0);
+        let e = ParamId::eq(0, EqField::Slope).spec().kind;
+        assert_eq!(e.sanitize(2.4), 2.0);
+        assert_eq!(e.sanitize(99.0), 5.0);
+        assert_eq!(e.sanitize(-3.0), 0.0);
+        assert_eq!(e.sanitize(f64::NAN), e.default_plain());
+    }
+
+    #[test]
+    fn normalize_round_trips_and_follows_taper() {
+        for p in ALL_PARAMS {
+            let (min, max) = p.kind.bounds();
+            for i in 0..=20 {
+                let n = f64::from(i) / 20.0;
+                let plain = p.kind.denormalize(n);
+                assert!((min..=max).contains(&plain), "{}", p.key);
+                let back = p.kind.denormalize(p.kind.normalize(plain));
+                assert!(
+                    (back - plain).abs() <= 1e-9 * plain.abs().max(1.0),
+                    "{}: {plain} -> {back}",
+                    p.key
+                );
+            }
+            assert_eq!(
+                p.kind.normalize(f64::NAN),
+                p.kind.normalize(p.kind.default_plain())
+            );
+        }
+        // Log taper: the geometric mean sits at mid travel.
+        let f = ParamId::eq(0, EqField::Freq).spec().kind;
+        assert!((f.normalize((20.0f64 * 20_000.0).sqrt()) - 0.5).abs() < 1e-12);
+        assert!((f.denormalize(0.5) - (20.0f64 * 20_000.0).sqrt()).abs() < 1e-9);
+        // Enum: index / (count - 1).
+        let s = ParamId::eq(0, EqField::Slope).spec().kind;
+        assert_eq!(s.normalize(5.0), 1.0);
+        assert!((s.normalize(1.0) - 0.2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn param_ids_index_all_params() {
+        assert_eq!(ParamId::all().count(), PARAM_COUNT);
+        for id in ParamId::all() {
+            assert_eq!(ParamId::from_key(id.spec().key), Some(id));
+            assert_eq!(ParamId::from_host_id(id.spec().host_id), Some(id));
+        }
+        assert_eq!(ParamId::OUTPUT_GAIN.spec(), &OUTPUT_GAIN);
+        assert_eq!(ParamId::GLOBAL_BYPASS.spec(), &GLOBAL_BYPASS);
+        assert_eq!(ParamId::EQ_BYPASS.spec(), &EQ_BYPASS);
+        assert!(ParamId::from_index(PARAM_COUNT).is_none());
     }
 
     #[test]
     fn lookup() {
         assert_eq!(find_by_key("output.gain_db"), Some(&OUTPUT_GAIN));
         assert_eq!(find_by_host_id(2), Some(&GLOBAL_BYPASS));
+        assert_eq!(
+            find_by_key("eq.band3.freq_hz").map(|p| p.host_id),
+            Some(1000 + 16 * 2 + 2)
+        );
         assert!(find_by_key("nope").is_none());
+        assert!(find_by_host_id(9999).is_none());
     }
 }
