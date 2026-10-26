@@ -56,6 +56,15 @@
 /// - a host resize goes to the editor through `gui_set_size`, which
 ///   clamps to min/max/aspect, and the container adopts the clamped size;
 /// - editors that are not resizable keep the upstream fixed behaviour.
+///
+/// Logic hosts AUv2 plug-ins out of process (AUHostingServiceXPC) and
+/// relays the view: it only sees our superview inside the service window,
+/// not our own frame. So a plugin-driven resize resizes the service
+/// window once (`setContentSize:`) and lets the autoresizing chain bring
+/// the superview and us along (JUCE's AUv2 wrapper also resizes its
+/// superview). Logic's service window is not resizable (no
+/// `NSWindowStyleMaskResizable`), so its edges never reach us: host-driven
+/// resizing stays inactive in Logic.
 @interface TRUCE_AU_FIXED_CONTAINER_NAME : NSView
 @property(nonatomic, assign) void *rustCtx;
 @property(nonatomic, assign) const AuCallbacks *callbacks;
@@ -63,6 +72,9 @@
 /// with a plain `enter()`, so it must not be called from a frame
 /// notification that may fire while `gui_open` holds that cell.
 @property(nonatomic, assign) BOOL resizable;
+/// Set while we resize the window ourselves, so the autoresize it
+/// triggers on us is not taken for a host-driven resize.
+@property(nonatomic, assign) BOOL pluginResizing;
 @end
 
 @implementation TRUCE_AU_FIXED_CONTAINER_NAME
@@ -84,7 +96,8 @@
         [super setFrameSize:newSize];
         return;
     }
-    if ([self truceEditorResizable] && newSize.width >= 1.0 && newSize.height >= 1.0) {
+    if (!self.pluginResizing && [self truceEditorResizable] && newSize.width >= 1.0 &&
+        newSize.height >= 1.0) {
         // Host-driven resize: the editor clamps it, we adopt the result.
         self.callbacks->gui_set_size(self.rustCtx, (uint32_t)lround(newSize.width),
                                      (uint32_t)lround(newSize.height));
@@ -120,7 +133,28 @@
     if (s.width < 1.0 || s.height < 1.0 || NSEqualSizes(s, self.frame.size)) {
         return;
     }
-    [super setFrameSize:s];
+    NSSize old = self.frame.size;
+    NSView *host = self.superview;
+    self.pluginResizing = YES;
+    NSWindow *win = self.window;
+    if (win != nil && host != nil && NSEqualSizes(host.frame.size, old)) {
+        // One resize, from the top: the window takes the new content size
+        // and the autoresizing chain (content view -> superview -> us)
+        // follows by the same delta. Resizing the superview directly made
+        // Logic's service resize the window too, and the superview then
+        // got the delta twice (320 -> 160 -> 240).
+        NSSize cs = win.contentView.frame.size;
+        [win setContentSize:NSMakeSize(cs.width + s.width - old.width,
+                                       cs.height + s.height - old.height)];
+    } else if (host != nil) {
+        NSSize hs = host.frame.size;
+        [host setFrameSize:NSMakeSize(hs.width + s.width - old.width,
+                                      hs.height + s.height - old.height)];
+    }
+    if (!NSEqualSizes(self.frame.size, s)) {
+        [super setFrameSize:s];
+    }
+    self.pluginResizing = NO;
 }
 
 - (void)dealloc {

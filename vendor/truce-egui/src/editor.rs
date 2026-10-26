@@ -695,10 +695,16 @@ impl<P: Params + ?Sized> EguiWindowHandler<P> {
         // ratio, egui stays at the fitted size and the extra window area on
         // the right / bottom is the render pass's black clear (letterbox).
         // The surface always covers the whole window (see `apply_resize`).
+        // DuckDSP patch (vendor/truce-egui/PATCHES.md): egui's
+        // `zoom_factor` multiplies pixels-per-point, so the screen rect it
+        // lays out in is the window size divided by the zoom. Upstream
+        // passed the window size unscaled, so a zoomed UI overflowed (or
+        // underfilled) the window and pointer hits were offset.
+        let zoom = self.egui_ctx.zoom_factor();
         #[allow(clippy::cast_precision_loss)]
         let (lw, lh) = {
             let (fw, fh) = self.size;
-            (fw as f32, fh as f32)
+            (fw as f32 / zoom, fh as f32 / zoom)
         };
 
         let mut raw_input = egui::RawInput {
@@ -1011,7 +1017,9 @@ impl<P: Params + ?Sized + 'static> WindowHandler for EguiWindowHandler<P> {
                             // egui uses f32. Window dimensions never reach
                             // 2^23 - the narrowing is invisible.
                             #[allow(clippy::cast_possible_truncation)]
-                            let pos = egui::pos2(position.x as f32, position.y as f32);
+                            // DuckDSP patch: window points -> egui points.
+                            let zoom = self.egui_ctx.zoom_factor();
+                            let pos = egui::pos2(position.x as f32 / zoom, position.y as f32 / zoom);
                             self.last_cursor_pos = pos;
                             self.pending_events.push(egui::Event::PointerMoved(pos));
                             EventStatus::Captured
@@ -1057,9 +1065,10 @@ impl<P: Params + ?Sized + 'static> WindowHandler for EguiWindowHandler<P> {
                                 baseview::ScrollDelta::Lines { x, y } => (x * 20.0, y * 20.0),
                                 baseview::ScrollDelta::Pixels { x, y } => (x, y),
                             };
+                            let zoom = self.egui_ctx.zoom_factor();
                             self.pending_events.push(egui::Event::MouseWheel {
                                 unit: egui::MouseWheelUnit::Point,
-                                delta: egui::vec2(dx, dy),
+                                delta: egui::vec2(dx, dy) / zoom,
                                 // baseview doesn't tell us touch / inertial phase;
                                 // `Move` is egui's "unknown" recommendation.
                                 phase: egui::TouchPhase::Move,

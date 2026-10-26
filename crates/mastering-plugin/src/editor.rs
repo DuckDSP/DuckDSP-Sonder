@@ -35,12 +35,18 @@ struct UiState {
     scale: f32,
     /// Scale at the start of a grip drag, and accumulated drag distance.
     drag_origin: Option<(f32, egui::Vec2)>,
+    /// Window size last requested by the grip drag. The host's aspect
+    /// fit can round the height one pixel away from `size_for_scale`;
+    /// re-requesting only when the target size itself moves stops the
+    /// 1 px resize ping-pong seen in Logic while dragging.
+    drag_requested: Option<(u32, u32)>,
 }
 
 pub fn build(params: Arc<ProtoParams>) -> Box<dyn Editor> {
     let mut st = UiState {
         scale: 1.0,
         drag_origin: None,
+        drag_requested: None,
     };
     let (min_w, min_h) = size_for_scale(MIN_SCALE);
     let (max_w, max_h) = size_for_scale(MAX_SCALE);
@@ -131,14 +137,20 @@ fn draw(ui: &mut egui::Ui, ctx: &PluginContext<ProtoParams>, st: &mut UiState) {
         }
         if resp.drag_started() {
             st.drag_origin = Some((st.scale, egui::Vec2::ZERO));
+            st.drag_requested = None;
         }
         if let Some((origin, acc)) = st.drag_origin.as_mut() {
             *acc += resp.drag_delta() * st.scale;
             let target = *origin + acc.x.max(acc.y * BASE_W as f32 / BASE_H as f32) / BASE_W as f32;
-            set_scale(ctx, st, target);
+            let size = size_for_scale(target);
+            if st.drag_requested != Some(size) {
+                st.drag_requested = Some(size);
+                set_scale(ctx, st, target);
+            }
         }
         if resp.drag_stopped() {
             st.drag_origin = None;
+            st.drag_requested = None;
         }
     });
 }

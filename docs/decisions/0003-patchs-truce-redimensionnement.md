@@ -1,0 +1,35 @@
+# ADR 0003 : patchs locaux de truce pour le redimensionnement AUv2
+
+Statut : **accepté le 2026-10-26** (validation dans Logic par Vincent). Date : 2026-10-26.
+Contexte : ADR 0001 §4 (« si le redimensionnement piloté par le plugin échoue : patch amont de truce »), ADR 0002 étape É1.
+
+## Problème (constaté dans Logic Pro, Mac de Vincent)
+
+Avec truce 6.3.0, l'éditeur egui de Sonder (zoom 75–200 % et poignée) :
+1. agrandissait son contenu sans agrandir la fenêtre de Logic (contenu rogné) ;
+2. à zoom ≠ 100 %, débordait ou sous-remplissait la fenêtre et décalait les clics ;
+3. ne réagissait pas aux bords de la fenêtre de Logic.
+
+Causes, établies en lisant les sources et avec des journaux temporaires dans Logic :
+1. `truce-au/shim/au_v2_view.m` : le conteneur NSView remis à l'hôte est figé et ignore tout redimensionnement. De plus, Logic héberge les AUv2 hors processus (AUHostingServiceXPC) et ne voit que la vue parente du conteneur dans une fenêtre de service.
+2. `truce-egui/src/editor.rs` : la taille de fenêtre et le pointeur ne sont pas divisés par le `zoom_factor` d'egui.
+3. La fenêtre de service de Logic n'a pas le style « resizable » : tirer ses bords n'envoie aucun `setFrameSize:` au plugin.
+
+## Décision
+
+- Deux crates truce sont copiés **dans le dépôt** (`vendor/truce-au`, `vendor/truce-egui`) et branchés par `[patch.crates-io]`. Version épinglée 6.3.0, comme le reste de truce.
+- Chaque copie est commitée d'abord **intacte** (sources crates.io + licences amont), puis patchée dans un commit séparé : le diff exact reste lisible avec `git diff` entre les deux. Chaque dossier a un `PATCHES.md` (problème, correctif, validation).
+- Patchs minimaux : conteneur AUv2 qui suit la vue de l'éditeur et redimensionne une fois la fenêtre de service (comme le wrapper AUv2 de JUCE) ; zoom egui correctement pris en compte. Les éditeurs non redimensionnables gardent le comportement amont.
+- **Limitation acceptée par Vincent** : en AUv2 dans Logic, on redimensionne par les boutons de zoom et la poignée interne, pas par les bords de la fenêtre (refus côté Logic, pas côté plugin). L'AUv3 reste la piste si ce point devient nécessaire.
+
+## Conséquences
+
+- Mise à jour de truce : refaire la copie intacte à la nouvelle version, réappliquer les patchs (ou les abandonner s'ils sont intégrés en amont), revalider dans Logic.
+- Proposition à faire en amont (truce-audio/truce) pour les deux correctifs, afin de pouvoir supprimer `vendor/`.
+- Rien ne dépend d'un chemin hors du dépôt.
+
+## Preuves
+
+- Linux : `cargo test --workspace --all-features` 28/28, clippy `-D warnings` propre.
+- Mac (26/10, Remote Control) : `validate-macos.sh` OK, `auval -strict` + 5 passes réussis.
+- Logic (Vincent, 26/10) : zoom 75–200 % et poignée OK (fenêtre ajustée, pas de rognage), souris juste, rendu Retina net, taille conservée à la réouverture, gain et bypass OK, pas de clignotement ; bords de fenêtre inopérants (limitation ci-dessus).

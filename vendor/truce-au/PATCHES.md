@@ -24,8 +24,21 @@ Correctif, actif seulement si l'éditeur est redimensionnable
 - un `setFrameSize:` de l'hôte est transmis à `gui_set_size` (bornes
   min/max/ratio appliquées par truce), puis le conteneur adopte la taille
   retenue ;
-- `autoresizingMask` largeur/hauteur sur le conteneur.
+- `autoresizingMask` largeur/hauteur sur le conteneur ;
+- Logic héberge les AUv2 hors processus (AUHostingServiceXPC) et ne voit
+  que la vue parente du conteneur dans la fenêtre du service : un
+  redimensionnement voulu par le plugin redimensionne cette fenêtre une
+  seule fois (`setContentSize:`), la chaîne d'autoredimensionnement suit
+  (même principe que le wrapper AUv2 de JUCE).
 
 Éditeurs non redimensionnables : comportement amont inchangé.
 
-À proposer en amont (truce-audio/truce) une fois validé dans Logic.
+Validé dans Logic par Vincent le 26/10 (zoom 75–200 % et poignée : la
+fenêtre suit, pas de rognage). Limite : la fenêtre de service de Logic n'a
+pas le style « resizable » ; tirer ses bords n'envoie aucun
+`setFrameSize:` (journaux du 26/10), donc le redimensionnement par les
+bords reste impossible en AUv2 dans Logic.
+
+À proposer en amont (truce-audio/truce).
+
+Voir aussi `vendor/truce-egui/PATCHES.md` (zoom egui).

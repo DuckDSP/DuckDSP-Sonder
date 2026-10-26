@@ -32,4 +32,10 @@
   fenêtre inopérants. Cause : conteneur AUv2 figé dans truce-au
   (`shim/au_v2_view.m`). Correctif conformément à l'ADR 0001 (« patch amont
   de truce ») : truce-au copié dans `vendor/truce-au` et patché, voir
-  `vendor/truce-au/PATCHES.md`. À valider dans Logic.
+  `vendor/truce-au/PATCHES.md`.
+- 2026-10-26 — Logic héberge les AUv2 hors processus (AUHostingServiceXPC) :
+  il faut redimensionner la fenêtre de service, pas seulement le conteneur.
+  truce-egui ignorait le `zoom_factor` (rognage, clics décalés) : patché
+  aussi (`vendor/truce-egui`). Validé dans Logic par Vincent, sauf les bords
+  de fenêtre (fenêtre de service non « resizable » côté Logic) : limitation
+  acceptée. Décision : ADR 0003.
