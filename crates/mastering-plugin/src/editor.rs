@@ -1,62 +1,68 @@
-//! Phase 0 editor (egui). Its main job is to test plugin-driven
-//! resizing: truce pins the AUv2 view to the editor's own size and
-//! ignores host resizes, so the editor resizes itself through
-//! `request_resize` (zoom buttons and a corner grip), and egui's zoom
-//! factor scales the content to match.
+//! Editor glue: `mastering-ui` drawn in a truce-egui window, with
+//! [`ParamAccess`] implemented over the host (ADR 0002 §3.6).
+//!
+//! truce pins the AUv2 view to the editor's own size and ignores host
+//! resizes, so the UI resizes itself through `request_resize` (zoom
+//! buttons and the corner grip) and egui's zoom factor scales the
+//! content to match (ADR 0003).
 
 use std::sync::Arc;
 
+use mastering_protocol::ParamId;
+use mastering_ui::{BASE_H, BASE_W, MAX_SCALE, MIN_SCALE, Meters, ParamAccess, UiState};
 use truce::prelude::*;
-use truce_core::editor::PluginContext;
+use truce_core::editor::{PluginContext, PluginContextReadF64};
 use truce_egui::EguiEditor;
-use truce_egui::widgets::{level_meter, param_knob, param_toggle};
 
 use crate::{P, SonderParams};
 
-/// Layout size at 100 % zoom, in logical points.
-pub const BASE_W: u32 = 320;
-pub const BASE_H: u32 = 220;
-pub const MIN_SCALE: f32 = 0.75;
-pub const MAX_SCALE: f32 = 3.0;
-const ZOOM_STEPS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+/// Host-backed parameter access. Plain values cross the trait; the host
+/// speaks normalized, converted here with the protocol's own mapping.
+pub struct HostParams<'a>(pub &'a PluginContext<SonderParams>);
 
-/// Window size for a zoom factor, aspect locked to the base layout.
-#[must_use]
-pub fn size_for_scale(scale: f32) -> (u32, u32) {
-    let s = scale.clamp(MIN_SCALE, MAX_SCALE);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    (
-        (BASE_W as f32 * s).round() as u32,
-        (BASE_H as f32 * s).round() as u32,
-    )
-}
+impl ParamAccess for HostParams<'_> {
+    fn get_plain(&self, id: ParamId) -> f64 {
+        // Through the bridge, like truce's own widgets (host -> GUI sync).
+        PluginContextReadF64::get_param_plain(self.0, id.spec().host_id)
+    }
 
-struct UiState {
-    scale: f32,
-    /// Scale at the start of a grip drag, and accumulated drag distance.
-    drag_origin: Option<(f32, egui::Vec2)>,
-    /// Window size last requested by the grip drag. The host's aspect
-    /// fit can round the height one pixel away from `size_for_scale`;
-    /// re-requesting only when the target size itself moves stops the
-    /// 1 px resize ping-pong seen in Logic while dragging.
-    drag_requested: Option<(u32, u32)>,
+    fn begin_edit(&self, id: ParamId) {
+        self.0.begin_edit(id.spec().host_id);
+    }
+
+    fn set_plain(&self, id: ParamId, plain: f64) {
+        let spec = id.spec();
+        self.0
+            .set_param(spec.host_id, spec.kind.normalize(spec.kind.sanitize(plain)));
+    }
+
+    fn end_edit(&self, id: ParamId) {
+        self.0.end_edit(id.spec().host_id);
+    }
+
+    fn request_resize(&self, w: u32, h: u32) -> bool {
+        self.0.request_resize(w, h)
+    }
 }
 
 pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
-    let mut st = UiState {
-        scale: 1.0,
-        drag_origin: None,
-        drag_requested: None,
-    };
-    let (min_w, min_h) = size_for_scale(MIN_SCALE);
-    let (max_w, max_h) = size_for_scale(MAX_SCALE);
+    let mut st = UiState::default();
+    let (min_w, min_h) = mastering_ui::size_for_scale(MIN_SCALE);
+    let (max_w, max_h) = mastering_ui::size_for_scale(MAX_SCALE);
     EguiEditor::new(params, (BASE_W, BASE_H), move |ui, ctx| {
-        draw(ui, ctx, &mut st)
+        let meters = Meters {
+            in_peak: [
+                ctx.get_meter(P::MeterInLeft),
+                ctx.get_meter(P::MeterInRight),
+            ],
+            out_peak: [ctx.get_meter(P::MeterLeft), ctx.get_meter(P::MeterRight)],
+        };
+        mastering_ui::draw(ui, &HostParams(ctx), &meters, &mut st);
     })
     .with_visuals(truce_egui::theme::dark())
     .with_font(truce_font::JETBRAINS_MONO)
     // Honoured by CLAP / VST3 / AUv3 hosts; AUv2 relies on the
-    // in-plugin controls below.
+    // in-plugin controls.
     .resizable(true)
     .aspect_ratio(Some((BASE_W, BASE_H)))
     .min_size((min_w, min_h))
@@ -64,111 +70,82 @@ pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
     .into_editor()
 }
 
-fn set_scale(ctx: &PluginContext<SonderParams>, st: &mut UiState, scale: f32) {
-    let scale = scale.clamp(MIN_SCALE, MAX_SCALE);
-    if (scale - st.scale).abs() < 1e-3 {
-        return;
-    }
-    let (w, h) = size_for_scale(scale);
-    if ctx.request_resize(w, h) {
-        st.scale = scale;
-    }
-}
-
-fn draw(ui: &mut egui::Ui, ctx: &PluginContext<SonderParams>, st: &mut UiState) {
-    // Follow the real window size, whoever changed it (host or us).
-    let rect = ui.ctx().content_rect();
-    let zoom = ui.ctx().zoom_factor();
-    let actual_w = rect.width() * zoom;
-    if actual_w > 0.0 {
-        st.scale = (actual_w / BASE_W as f32).clamp(MIN_SCALE, MAX_SCALE);
-    }
-    if (zoom - st.scale).abs() > 1e-3 {
-        ui.ctx().set_zoom_factor(st.scale);
-    }
-
-    egui::Panel::top("header")
-        .exact_size(28.0)
-        .show_inside(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("SONDER").strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for &z in ZOOM_STEPS.iter().rev() {
-                        let label = format!("{:.0}%", z * 100.0);
-                        let selected = (st.scale - z).abs() < 0.02;
-                        if ui.selectable_label(selected, label).clicked() {
-                            set_scale(ctx, st, z);
-                        }
-                    }
-                });
-            });
-        });
-
-    egui::CentralPanel::default().show_inside(ui, |ui| {
-        ui.horizontal(|ui| {
-            param_knob(ui, ctx, P::Gain, "Gain");
-            ui.add_space(16.0);
-            param_toggle(ui, ctx, P::Bypass, "Bypass");
-            ui.add_space(16.0);
-            level_meter(ui, ctx, &[P::MeterLeft, P::MeterRight], 120.0);
-        });
-
-        // Resize grip in the bottom-right corner.
-        let grip = egui::Rect::from_min_size(
-            ui.max_rect().right_bottom() - egui::vec2(16.0, 16.0),
-            egui::vec2(16.0, 16.0),
-        );
-        let resp = ui.interact(grip, ui.id().with("resize-grip"), egui::Sense::drag());
-        let painter = ui.painter();
-        let stroke = egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color());
-        for i in 1..=3 {
-            let o = 4.0 * i as f32;
-            painter.line_segment(
-                [
-                    grip.right_bottom() - egui::vec2(o, 0.0),
-                    grip.right_bottom() - egui::vec2(0.0, o),
-                ],
-                stroke,
-            );
-        }
-        if resp.hovered() || resp.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-        }
-        if resp.drag_started() {
-            st.drag_origin = Some((st.scale, egui::Vec2::ZERO));
-            st.drag_requested = None;
-        }
-        if let Some((origin, acc)) = st.drag_origin.as_mut() {
-            *acc += resp.drag_delta() * st.scale;
-            let target = *origin + acc.x.max(acc.y * BASE_W as f32 / BASE_H as f32) / BASE_W as f32;
-            let size = size_for_scale(target);
-            if st.drag_requested != Some(size) {
-                st.drag_requested = Some(size);
-                set_scale(ctx, st, target);
-            }
-        }
-        if resp.drag_stopped() {
-            st.drag_origin = None;
-            st.drag_requested = None;
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use mastering_protocol::{EqField, ParamId};
+    use truce_core::editor::ClosureBridge;
+    use truce_params::Params;
+
     use super::*;
 
+    /// A bridge that writes into the plugin's own parameters and logs
+    /// the calls, as the format wrappers do.
+    fn context() -> (PluginContext<SonderParams>, Arc<Mutex<Vec<String>>>) {
+        let params = Arc::new(SonderParams::default());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (p_set, p_get, p_plain) = (params.clone(), params.clone(), params.clone());
+        let (l_begin, l_set, l_end) = (log.clone(), log.clone(), log.clone());
+        let bridge = ClosureBridge {
+            begin_edit: Box::new(move |id| l_begin.lock().unwrap().push(format!("begin {id}"))),
+            set_param: Box::new(move |id, n| {
+                l_set.lock().unwrap().push(format!("set {id} {n:.6}"));
+                p_set.set_normalized(id, n);
+            }),
+            end_edit: Box::new(move |id| l_end.lock().unwrap().push(format!("end {id}"))),
+            request_resize: Box::new(|_, _| true),
+            get_param: Box::new(move |id| p_get.get_normalized(id).unwrap_or(0.0)),
+            get_param_plain: Box::new(move |id| p_plain.get_plain(id).unwrap_or(0.0)),
+            format_param: Box::new(|_| String::new()),
+            get_meter: Box::new(|_| 0.0),
+            get_state: Box::new(Vec::new),
+            set_state: Box::new(|_| {}),
+            transport: Box::new(|| None),
+        };
+        (PluginContext::new(Arc::new(bridge), params), log)
+    }
+
+    /// Plain values from the UI reach the host as the protocol's
+    /// normalized value, and read back unchanged: the frequency shown is
+    /// the frequency the engine gets (log taper included).
     #[test]
-    fn zoom_sizes_keep_aspect_and_bounds() {
-        assert_eq!(size_for_scale(1.0), (BASE_W, BASE_H));
-        assert_eq!(size_for_scale(2.0), (2 * BASE_W, 2 * BASE_H));
-        assert_eq!(size_for_scale(10.0), size_for_scale(MAX_SCALE));
-        assert_eq!(size_for_scale(0.1), size_for_scale(MIN_SCALE));
-        for z in ZOOM_STEPS {
-            let (w, h) = size_for_scale(z);
-            let ratio = f64::from(w) / f64::from(h);
-            assert!((ratio - f64::from(BASE_W) / f64::from(BASE_H)).abs() < 0.01);
+    fn plain_values_round_trip_through_the_host() {
+        let (ctx, log) = context();
+        let host = HostParams(&ctx);
+        for (id, plain) in [
+            (ParamId::eq(0, EqField::Freq), 3_000.0),
+            (ParamId::eq(7, EqField::Freq), 47.5),
+            (ParamId::eq(2, EqField::Gain), -7.25),
+            (ParamId::eq(2, EqField::Q), 4.0),
+            (ParamId::eq(1, EqField::Type), 4.0),
+            (ParamId::eq(1, EqField::Slope), 5.0),
+            (ParamId::OUTPUT_GAIN, 3.5),
+            (ParamId::EQ_BYPASS, 1.0),
+        ] {
+            host.begin_edit(id);
+            host.set_plain(id, plain);
+            host.end_edit(id);
+            let got = host.get_plain(id);
+            assert!(
+                (got - plain).abs() < 1e-6 * plain.abs().max(1.0),
+                "{}: {got} vs {plain}",
+                id.spec().key
+            );
+            let spec = id.spec();
+            let n = spec.kind.normalize(plain);
+            let log = log.lock().unwrap();
+            assert_eq!(
+                log[log.len() - 3..],
+                [
+                    format!("begin {}", spec.host_id),
+                    format!("set {} {n:.6}", spec.host_id),
+                    format!("end {}", spec.host_id)
+                ]
+            );
         }
+        // Out-of-range input is clamped by the protocol, not the host.
+        host.set_plain(ParamId::eq(0, EqField::Freq), 1e9);
+        assert!((host.get_plain(ParamId::eq(0, EqField::Freq)) - 20_000.0).abs() < 1e-6);
     }
 }

@@ -67,3 +67,10 @@
   (ADR 0002 §3.5), test du calendrier effectif ajouté ; granularité AUv2
   réelle de Logic à mesurer en É8. Toutes les sorties sont maintenant
   écrites quelle que soit la largeur de bus reçue.
+- 2026-10-26 — É7 : interface de l'EQ (`mastering-ui`), sans truce ni
+  objet audio, branchée par `ParamAccess`. Retour de Vincent sur la fausse
+  impression d'un passe-haut trop fort : le curseur générique de Logic est
+  en échelle log (milieu ≈ 630 Hz) ; l'interface affiche maintenant les
+  fréquences sur un axe gradué. La poignée redimensionne au relâchement
+  (plus de saccades). Vumètres d'entrée ajoutés (après ceux de sortie, ids
+  inchangés).

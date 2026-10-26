@@ -809,6 +809,7 @@ dependencies = [
  "mastering-engine",
  "mastering-protocol",
  "mastering-renderer",
+ "mastering-ui",
  "truce",
  "truce-au",
  "truce-clap",
@@ -837,6 +838,15 @@ dependencies = [
  "hound",
  "mastering-dsp",
  "mastering-engine",
+ "mastering-protocol",
+]
+
+[[package]]
+name = "mastering-ui"
+version = "0.0.1"
+dependencies = [
+ "egui",
+ "mastering-dsp",
  "mastering-protocol",
 ]
 

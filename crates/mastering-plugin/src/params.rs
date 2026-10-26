@@ -443,10 +443,17 @@ pub struct SonderParams {
     #[persist = "schema_version"]
     pub schema_version: RwLock<SchemaVersion>,
 
+    /// Output peaks.
     #[meter]
     pub meter_left: MeterSlot,
     #[meter]
     pub meter_right: MeterSlot,
+    /// Input peaks (added in É7, after the output meters so their ids
+    /// do not move).
+    #[meter]
+    pub meter_in_left: MeterSlot,
+    #[meter]
+    pub meter_in_right: MeterSlot,
 }
 
 pub(crate) use SonderParamsParamId as P;

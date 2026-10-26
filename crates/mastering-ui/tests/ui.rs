@@ -1,0 +1,411 @@
+//! UI logic: axes, hit testing, and gestures driven through a headless
+//! egui context against a recording `ParamAccess`.
+
+use std::cell::RefCell;
+
+use egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+use mastering_protocol::{EngineState, EqField, FilterType, ParamId};
+use mastering_ui::scale::{self, GraphMap};
+use mastering_ui::{
+    BASE_H, BASE_W, Meters, NodeHit, ParamAccess, UiState, draw, grip_target, hit_test,
+    node_position, read_bands, size_for_scale,
+};
+
+#[derive(Debug, Clone, PartialEq)]
+enum Call {
+    Begin(ParamId),
+    Set(ParamId, f64),
+    End(ParamId),
+    Resize(u32, u32),
+}
+
+/// Host stand-in: holds plain values and records every call.
+struct Host {
+    state: RefCell<EngineState>,
+    calls: RefCell<Vec<Call>>,
+}
+
+impl Host {
+    fn new() -> Self {
+        Self {
+            state: RefCell::new(EngineState::default()),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+    fn calls(&self) -> Vec<Call> {
+        self.calls.borrow().clone()
+    }
+    fn clear(&self) {
+        self.calls.borrow_mut().clear();
+    }
+}
+
+impl ParamAccess for Host {
+    fn get_plain(&self, id: ParamId) -> f64 {
+        self.state.borrow().get(id)
+    }
+    fn begin_edit(&self, id: ParamId) {
+        self.calls.borrow_mut().push(Call::Begin(id));
+    }
+    fn set_plain(&self, id: ParamId, plain: f64) {
+        self.state.borrow_mut().set(id, plain);
+        self.calls.borrow_mut().push(Call::Set(id, plain));
+    }
+    fn end_edit(&self, id: ParamId) {
+        self.calls.borrow_mut().push(Call::End(id));
+    }
+    fn request_resize(&self, w: u32, h: u32) -> bool {
+        self.calls.borrow_mut().push(Call::Resize(w, h));
+        true
+    }
+}
+
+/// Headless editor: one egui context at 100 % zoom.
+struct Harness {
+    ctx: egui::Context,
+    st: UiState,
+    time: f64,
+}
+
+impl Harness {
+    fn new() -> Self {
+        Self {
+            ctx: egui::Context::default(),
+            st: UiState::default(),
+            time: 0.0,
+        }
+    }
+
+    fn frame(&mut self, host: &Host, events: Vec<Event>) {
+        self.time += 1.0 / 60.0;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                vec2(BASE_W as f32, BASE_H as f32),
+            )),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let st = &mut self.st;
+        let _ = self
+            .ctx
+            .run_ui(input, |ui| draw(ui, host, &Meters::default(), st));
+    }
+
+    fn idle(&mut self, host: &Host, n: usize) {
+        for _ in 0..n {
+            self.frame(host, vec![]);
+        }
+    }
+
+    fn map(&self) -> GraphMap {
+        self.st.graph_map().expect("graph drawn")
+    }
+
+    fn press(&mut self, host: &Host, at: Pos2) {
+        self.frame(host, vec![Event::PointerMoved(at)]);
+        self.frame(host, vec![button(at, true)]);
+    }
+
+    fn release(&mut self, host: &Host, at: Pos2) {
+        self.frame(host, vec![button(at, false)]);
+        self.idle(host, 1);
+    }
+
+    fn drag(&mut self, host: &Host, from: Pos2, to: Pos2) {
+        self.press(host, from);
+        for i in 1..=10 {
+            let p = from + (to - from) * (i as f32 / 10.0);
+            self.frame(host, vec![Event::PointerMoved(p)]);
+        }
+        self.release(host, to);
+    }
+
+    fn click(&mut self, host: &Host, at: Pos2) {
+        self.press(host, at);
+        self.release(host, at);
+    }
+
+    fn double_click(&mut self, host: &Host, at: Pos2) {
+        // Far from any earlier click, or egui counts a triple click.
+        self.time += 1.0;
+        self.frame(host, vec![Event::PointerMoved(at)]);
+        self.frame(host, vec![button(at, true), button(at, false)]);
+        self.frame(host, vec![button(at, true), button(at, false)]);
+        self.idle(host, 1);
+    }
+}
+
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    }
+}
+
+fn enable(host: &Host, band: usize) {
+    host.state
+        .borrow_mut()
+        .set(ParamId::eq(band, EqField::Enabled), 1.0);
+}
+
+#[test]
+fn frequency_axis_is_logarithmic() {
+    assert_eq!(scale::freq_to_unit(20.0), 0.0);
+    assert!((scale::freq_to_unit(20_000.0) - 1.0).abs() < 1e-12);
+    // Each decade takes a third of the width.
+    assert!((scale::freq_to_unit(200.0) - 1.0 / 3.0).abs() < 1e-12);
+    assert!((scale::freq_to_unit(2_000.0) - 2.0 / 3.0).abs() < 1e-12);
+    // What confused the generic slider: its middle is ~632 Hz.
+    assert!((scale::unit_to_freq(0.5) - 632.46).abs() < 0.01);
+    for f in [20.0, 63.0, 1_000.0, 3_000.0, 19_999.0] {
+        assert!((scale::unit_to_freq(scale::freq_to_unit(f)) - f).abs() < 1e-9 * f);
+    }
+    let map = GraphMap {
+        rect: Rect::from_min_size(pos2(30.0, 10.0), vec2(600.0, 300.0)),
+    };
+    for (f, g) in [(50.0, -12.0), (1_000.0, 0.0), (12_000.0, 18.0)] {
+        let p = map.pos(f, g);
+        assert!((map.freq_at(p.x) - f).abs() < 1e-3 * f);
+        assert!((map.gain_at(p.y) - g).abs() < 1e-4);
+    }
+    assert_eq!(map.y(0.0), map.rect.center().y);
+    // Labels: 1-2-5 per decade, inside the axis, increasing.
+    assert!(scale::FREQ_LABELS.windows(2).all(|w| w[0] < w[1]));
+    assert!(
+        scale::FREQ_GRID
+            .iter()
+            .all(|f| (scale::FREQ_MIN..=scale::FREQ_MAX).contains(f))
+    );
+}
+
+#[test]
+fn frequencies_read_and_parse_like_a_mixing_engineer_writes_them() {
+    for (f, s) in [
+        (60.0, "60 Hz"),
+        (632.4, "632 Hz"),
+        (1_000.0, "1 kHz"),
+        (1_250.0, "1.25 kHz"),
+        (2_500.0, "2.5 kHz"),
+        (10_000.0, "10 kHz"),
+        (12_500.0, "12.5 kHz"),
+        (20_000.0, "20 kHz"),
+    ] {
+        assert_eq!(scale::format_hz(f), s);
+    }
+    for (s, f) in [
+        ("1000", 1_000.0),
+        ("1k", 1_000.0),
+        ("1.5 kHz", 1_500.0),
+        ("2,5k", 2_500.0),
+        ("60 hz", 60.0),
+        (" 3K ", 3_000.0),
+    ] {
+        assert_eq!(scale::parse_hz(s), Some(f), "{s}");
+    }
+    assert_eq!(scale::parse_hz("abc"), None);
+    assert_eq!(scale::parse_hz(""), None);
+    assert_eq!(scale::axis_label(5_000.0), "5k");
+    assert_eq!(scale::axis_label(500.0), "500");
+}
+
+#[test]
+fn nodes_sit_at_their_frequency_and_gain() {
+    let host = Host::new();
+    let map = GraphMap {
+        rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 300.0)),
+    };
+    host.state
+        .borrow_mut()
+        .set(ParamId::eq(2, EqField::Gain), 6.0);
+    host.state.borrow_mut().set(
+        ParamId::eq(0, EqField::Type),
+        FilterType::HighPass as u32 as f64,
+    );
+    host.state
+        .borrow_mut()
+        .set(ParamId::eq(0, EqField::Gain), 9.0);
+    let bands = read_bands(&host);
+    assert_eq!(node_position(&map, &bands[2]), map.pos(400.0, 6.0));
+    // Low/high pass ignore gain: the node stays on 0 dB.
+    assert_eq!(node_position(&map, &bands[0]), map.pos(60.0, 0.0));
+}
+
+#[test]
+fn hit_test_picks_the_right_node() {
+    let host = Host::new();
+    let map = GraphMap {
+        rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 300.0)),
+    };
+    let mut bands = read_bands(&host);
+    let p3 = node_position(&map, &bands[3]);
+    assert_eq!(
+        hit_test(&map, &bands, 0, p3 + vec2(4.0, -3.0)),
+        NodeHit::Band(3)
+    );
+    assert_eq!(
+        hit_test(&map, &bands, 0, p3 + vec2(40.0, 40.0)),
+        NodeHit::Background
+    );
+    // Two nodes on top of each other: the selected one wins, then an
+    // enabled one.
+    bands[4].freq_hz = bands[3].freq_hz;
+    assert_eq!(hit_test(&map, &bands, 4, p3), NodeHit::Band(4));
+    bands[4].enabled = true;
+    assert_eq!(hit_test(&map, &bands, 0, p3), NodeHit::Band(4));
+}
+
+#[test]
+fn dragging_a_node_is_one_host_gesture_on_freq_and_gain() {
+    let host = Host::new();
+    enable(&host, 3);
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let map = h.map();
+    let bands = read_bands(&host);
+    let from = node_position(&map, &bands[3]);
+    let to = map.pos(2_000.0, 6.0);
+    host.clear();
+    h.drag(&host, from, to);
+
+    let calls = host.calls();
+    let freq = ParamId::eq(3, EqField::Freq);
+    let gain = ParamId::eq(3, EqField::Gain);
+    assert_eq!(calls.first(), Some(&Call::Begin(freq)), "{calls:?}");
+    assert_eq!(calls.get(1), Some(&Call::Begin(gain)));
+    assert_eq!(calls[calls.len() - 2..], [Call::End(freq), Call::End(gain)]);
+    let middle = &calls[2..calls.len() - 2];
+    assert!(
+        middle.len() >= 2
+            && middle
+                .iter()
+                .all(|c| matches!(c, Call::Set(id, _) if *id == freq || *id == gain))
+    );
+    let s = host.state.borrow();
+    assert!(
+        (s.get(freq) - 2_000.0).abs() < 2_000.0 * 0.02,
+        "freq {}",
+        s.get(freq)
+    );
+    assert!((s.get(gain) - 6.0).abs() < 0.3, "gain {}", s.get(gain));
+    assert_eq!(h.st.selected_band, 3);
+}
+
+#[test]
+fn dragging_a_cut_filter_moves_frequency_only() {
+    let host = Host::new();
+    enable(&host, 0);
+    host.state.borrow_mut().set(
+        ParamId::eq(0, EqField::Type),
+        FilterType::HighPass as u32 as f64,
+    );
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let map = h.map();
+    let from = node_position(&map, &read_bands(&host)[0]);
+    host.clear();
+    h.drag(&host, from, map.pos(200.0, 10.0));
+    assert!(host.calls().iter().all(|c| !matches!(c, Call::Begin(id) | Call::Set(id, _) | Call::End(id) if *id == ParamId::eq(0, EqField::Gain))));
+    assert!((host.state.borrow().get(ParamId::eq(0, EqField::Freq)) - 200.0).abs() < 5.0);
+}
+
+#[test]
+fn double_clicks_switch_and_add_bands() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let map = h.map();
+
+    // On a node: toggles that band, as one host edit.
+    let p = node_position(&map, &read_bands(&host)[5]);
+    host.clear();
+    h.double_click(&host, p);
+    let on = ParamId::eq(5, EqField::Enabled);
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(on), Call::Set(on, 1.0), Call::End(on)]
+    );
+
+    // On the background: the first unused band becomes a bell there.
+    let at = map.pos(700.0, -6.0);
+    host.clear();
+    h.double_click(&host, at);
+    let s = host.state.borrow();
+    assert_eq!(s.get(ParamId::eq(0, EqField::Enabled)), 1.0);
+    assert_eq!(
+        s.get(ParamId::eq(0, EqField::Type)),
+        FilterType::Bell as u32 as f64
+    );
+    assert!((s.get(ParamId::eq(0, EqField::Freq)) - 700.0).abs() < 10.0);
+    assert!((s.get(ParamId::eq(0, EqField::Gain)) + 6.0).abs() < 0.3);
+    drop(s);
+    let calls = host.calls();
+    assert_eq!(
+        calls.iter().filter(|c| matches!(c, Call::Begin(_))).count(),
+        4
+    );
+    assert_eq!(
+        calls.iter().filter(|c| matches!(c, Call::End(_))).count(),
+        4
+    );
+    assert_eq!(h.st.selected_band, 0);
+}
+
+#[test]
+fn clicking_a_node_selects_it_without_editing() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let p = node_position(&h.map(), &read_bands(&host)[6]);
+    host.clear();
+    h.click(&host, p);
+    assert_eq!(h.st.selected_band, 6);
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+}
+
+#[test]
+fn grip_resizes_once_on_release() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let corner = pos2(BASE_W as f32 - 6.0, BASE_H as f32 - 6.0);
+    host.clear();
+    h.press(&host, corner);
+    for i in 1..=10 {
+        h.frame(
+            &host,
+            vec![Event::PointerMoved(corner + vec2(19.0 * i as f32, 0.0))],
+        );
+        assert!(host.calls().is_empty(), "no resize while dragging");
+    }
+    h.release(&host, corner + vec2(190.0, 0.0));
+    assert_eq!(host.calls(), vec![Call::Resize(950, 575)]);
+    assert_eq!(size_for_scale(1.25), (950, 575));
+}
+
+#[test]
+fn grip_target_follows_the_dominant_axis_within_bounds() {
+    assert_eq!(grip_target(1.0, vec2(BASE_W as f32 * 0.5, 0.0)), 1.5);
+    assert_eq!(grip_target(1.0, vec2(0.0, BASE_H as f32 * 0.5)), 1.5);
+    assert_eq!(
+        grip_target(1.0, vec2(5_000.0, 0.0)),
+        mastering_ui::MAX_SCALE
+    );
+    assert_eq!(
+        grip_target(1.0, vec2(-5_000.0, -5_000.0)),
+        mastering_ui::MIN_SCALE
+    );
+}
+
+#[test]
+fn editor_survives_many_open_close_cycles() {
+    let host = Host::new();
+    for _ in 0..20 {
+        let mut h = Harness::new();
+        h.idle(&host, 3);
+    }
+    assert!(host.calls().is_empty());
+}

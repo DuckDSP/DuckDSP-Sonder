@@ -183,6 +183,7 @@ pub fn draw(ui: &mut egui::Ui, params: &dyn ParamAccess, meters: &Meters, st: &m
 
 - L'UI calcule la courbe d'EQ avec `mastering_dsp::eq_magnitude_db` à partir des valeurs des paramètres : dépendance vers une fonction pure seulement, jamais vers l'objet audio (si tu préfères, cette fonction peut migrer dans un petit crate `mastering-dsp-design`).
 - Chaque geste UI passe par `begin_edit / set_plain / end_edit`, donc par l'hôte : l'automatisation Logic reste cohérente.
+- Réalisé en É7 (26/10) : `mastering-ui` (graphe 20 Hz–20 kHz en échelle log, graduations 1-2-5 par décade, valeurs en Hz/kHz, saisie « 1k », « 2,5 kHz » ; points glissables fréquence + gain, double-clic pour couper ou ajouter une bande, molette pour Q ; panneau de bande ; chaîne EQ → sortie ; vumètres entrée et sortie). L'adaptateur implémente `ParamAccess` sur le pont truce (`get_param_plain`, `set_param` normalisé par le protocole). Taille de base 760 × 460, zoom 75–200 %. **Poignée** : redimensionnement au relâchement, avec la taille cible affichée pendant le glisser, au lieu d'un redimensionnement continu saccadé (délais de truce-egui, ADR 0003) ; aucun patch supplémentaire de truce.
 - Choix du toolkit : **egui** (via `truce-egui`) — déjà prototypé sur la branche resize, adapté aux vumètres et courbes redessinés à chaque image ; iced et Slint ne sont pas prototypés. Le trait `ParamAccess` garde la possibilité de changer de toolkit sans toucher DSP ni moteur.
 
 ### 3.7 `mastering-tests`

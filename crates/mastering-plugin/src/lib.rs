@@ -110,6 +110,7 @@ impl PluginLogic for Sonder {
             return ProcessStatus::Normal;
         }
         let total = buffer.num_samples();
+        let (mut in_l, mut in_r) = (0.0f32, 0.0f32);
         let mut offset = 0;
         while offset < total {
             let n = (total - offset).min(SCRATCH_FRAMES);
@@ -120,6 +121,8 @@ impl PluginLogic for Sonder {
             } else {
                 r.copy_from_slice(l);
             }
+            in_l = l.iter().fold(in_l, |m, x| m.max(x.abs()));
+            in_r = r.iter().fold(in_r, |m, x| m.max(x.abs()));
             state.engine.process(l, r);
             buffer.output(0)[offset..offset + n].copy_from_slice(l);
             if outs > 1 {
@@ -128,12 +131,10 @@ impl PluginLogic for Sonder {
             offset += n;
         }
 
-        if buffer.num_output_channels() >= 1 {
-            context.set_meter(P::MeterLeft, buffer.output_peak(0));
-        }
-        if buffer.num_output_channels() >= 2 {
-            context.set_meter(P::MeterRight, buffer.output_peak(1));
-        }
+        context.set_meter(P::MeterInLeft, in_l);
+        context.set_meter(P::MeterInRight, in_r);
+        context.set_meter(P::MeterLeft, buffer.output_peak(0));
+        context.set_meter(P::MeterRight, buffer.output_peak(outs.min(2) - 1));
         ProcessStatus::Normal
     }
 
