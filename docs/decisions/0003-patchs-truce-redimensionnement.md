@@ -31,5 +31,6 @@ Causes, établies en lisant les sources et avec des journaux temporaires dans Lo
 ## Preuves
 
 - Linux : `cargo test --workspace --all-features` 28/28, clippy `-D warnings` propre.
-- Mac (26/10, Remote Control) : `validate-macos.sh` OK, `auval -strict` + 5 passes réussis.
+- Mac (26/10, Remote Control) : version finale (sans journaux) : `validate-macos.sh` OK (28 tests, build AU, arch, signature, auval, auval répété), « AU VALIDATION SUCCEEDED ». Le `editor.rs` de truce-egui testé sur le Mac diffère du dépôt par la mise en forme seulement (mêmes trois corrections).
 - Logic (Vincent, 26/10) : zoom 75–200 % et poignée OK (fenêtre ajustée, pas de rognage), souris juste, rendu Retina net, taille conservée à la réouverture, gain et bypass OK, pas de clignotement ; bords de fenêtre inopérants (limitation ci-dessus).
+- Logic, contrôle final (Vincent, 26/10) : boutons de zoom OK ; poignée fonctionnelle mais pas fluide : pendant le glisser, la fenêtre précède le rendu egui (bandes noires d'une image) et l'échelle avance par paliers. Fluidité de la poignée reportée à É7 (GUI).
