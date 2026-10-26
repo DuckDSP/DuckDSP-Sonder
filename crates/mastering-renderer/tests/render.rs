@@ -218,3 +218,95 @@ fn cli_rejects_bad_arguments() {
     assert_eq!(code(&["a.wav", "b.wav", "--bogus"]), Some(2));
     assert_eq!(code(&["/nonexistent/in.wav", "out.wav"]), Some(1));
 }
+
+#[test]
+fn cli_refuses_to_overwrite_its_input() {
+    let input = signal(1_000);
+    let path = tmp("same.wav");
+    write_wav_f32(&path, &input, 44_100).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let bin = env!("CARGO_BIN_EXE_sonder-render");
+
+    let same = Command::new(bin).args([&path, &path]).output().unwrap();
+    assert_eq!(same.status.code(), Some(2));
+    // Another spelling of the same file is caught too.
+    let dotted = path
+        .parent()
+        .unwrap()
+        .join(".")
+        .join(path.file_name().unwrap());
+    let alias = Command::new(bin).arg(&path).arg(&dotted).output().unwrap();
+    assert_eq!(alias.status.code(), Some(2));
+    assert_eq!(std::fs::read(&path).unwrap(), before, "input untouched");
+}
+
+#[test]
+fn zero_sample_rate_is_rejected_not_a_panic() {
+    let path = tmp("sr0.wav");
+    write_wav_f32(&path, &signal(100), 44_100).unwrap();
+    // Patch the fmt chunk: sample rate at byte 24, byte rate at 28.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[24..32].fill(0);
+    std::fs::write(&path, &bytes).unwrap();
+
+    assert!(matches!(
+        read_wav(&path),
+        Err(RenderError::InvalidSampleRate)
+    ));
+    assert!(matches!(
+        write_wav_f32(tmp("never.wav"), &signal(10), 0),
+        Err(RenderError::InvalidSampleRate)
+    ));
+    let out = Command::new(env!("CARGO_BIN_EXE_sonder-render"))
+        .arg(&path)
+        .arg(tmp("sr0-out.wav"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "an error, not a panic (101)");
+    assert!(!tmp("sr0-out.wav").exists());
+}
+
+#[test]
+fn writes_are_atomic() {
+    let dir = tmp("atomic");
+    std::fs::create_dir_all(&dir).unwrap();
+    let leftovers = |dir: &std::path::Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count()
+    };
+
+    // Success: the file is complete and no temporary remains.
+    let ok = dir.join("ok.wav");
+    write_wav_f32(&ok, &signal(500), 48_000).unwrap();
+    assert_eq!(read_wav(&ok).unwrap().0, signal(500));
+    assert_eq!(leftovers(&dir), 0);
+
+    // Failure at the final rename (target is a directory): the error is
+    // reported, the target is untouched and no temporary remains.
+    let blocked = dir.join("blocked.wav");
+    std::fs::create_dir_all(&blocked).unwrap();
+    assert!(write_wav_f32(&blocked, &signal(500), 48_000).is_err());
+    assert!(blocked.is_dir());
+    assert_eq!(leftovers(&dir), 0);
+}
+
+#[test]
+fn cli_reports_state_errors_readably() {
+    let (in_path, state_path) = (tmp("json-in.wav"), tmp("bad.json"));
+    write_wav_f32(&in_path, &signal(100), 44_100).unwrap();
+    std::fs::write(&state_path, "{ not json").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_sonder-render"))
+        .arg(&in_path)
+        .arg(tmp("json-out.wav"))
+        .arg("--state")
+        .arg(&state_path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("invalid state file"), "{err}");
+    assert!(!err.contains("Parse("), "Display, not Debug: {err}");
+}

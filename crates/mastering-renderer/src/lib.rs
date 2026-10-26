@@ -97,6 +97,9 @@ pub enum RenderError {
     Wav(hound::Error),
     TooManyChannels(u16),
     UnsupportedFormat(String),
+    /// A sample rate of 0 Hz: unusable, and hound panics writing it.
+    InvalidSampleRate,
+    Io(std::io::Error),
 }
 
 impl fmt::Display for RenderError {
@@ -107,6 +110,8 @@ impl fmt::Display for RenderError {
                 write!(f, "{c} channels: only mono and stereo are supported")
             }
             Self::UnsupportedFormat(s) => write!(f, "unsupported WAV format: {s}"),
+            Self::InvalidSampleRate => write!(f, "invalid sample rate: 0 Hz"),
+            Self::Io(e) => write!(f, "{e}"),
         }
     }
 }
@@ -129,6 +134,9 @@ pub fn read_wav(path: impl AsRef<Path>) -> Result<(StereoAudio, f64), RenderErro
     let spec = reader.spec();
     if spec.channels == 0 || spec.channels > 2 {
         return Err(RenderError::TooManyChannels(spec.channels));
+    }
+    if spec.sample_rate == 0 {
+        return Err(RenderError::InvalidSampleRate);
     }
     let samples: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
         (hound::SampleFormat::Float, 32) => reader.samples::<f32>().collect::<Result<_, _>>()?,
@@ -161,13 +169,41 @@ pub fn read_wav(path: impl AsRef<Path>) -> Result<(StereoAudio, f64), RenderErro
 
 /// Write a stereo float 32-bit WAV. No dithering (phase 1: float only).
 ///
+/// The file is written next to `path` under a temporary name, then
+/// renamed over it: a failed or interrupted render never leaves a partial
+/// file at `path`, and an existing file there stays intact until the new
+/// one is complete.
+///
 /// # Errors
-/// I/O errors.
+/// I/O errors, or a sample rate of 0.
 pub fn write_wav_f32(
     path: impl AsRef<Path>,
     audio: &StereoAudio,
     sample_rate: u32,
 ) -> Result<(), RenderError> {
+    if sample_rate == 0 {
+        return Err(RenderError::InvalidSampleRate);
+    }
+    let path = path.as_ref();
+    let tmp = temp_path(path);
+    let result = write_wav_to(&tmp, audio, sample_rate)
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(RenderError::Io));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Hidden sibling of `path`, unique to this process, so the rename stays
+/// on one file system.
+fn temp_path(path: &Path) -> std::path::PathBuf {
+    let name = path
+        .file_name()
+        .map_or_else(|| "out.wav".into(), |n| n.to_string_lossy().into_owned());
+    path.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+}
+
+fn write_wav_to(path: &Path, audio: &StereoAudio, sample_rate: u32) -> Result<(), RenderError> {
     let spec = hound::WavSpec {
         channels: 2,
         sample_rate,
