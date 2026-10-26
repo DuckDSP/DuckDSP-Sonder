@@ -1,119 +1,122 @@
-//! Plugin adapter for the phase 0 prototype.
+//! Plugin adapter (ADR 0002 §3.5).
 //!
 //! Responsibilities, and nothing else:
-//! - declare host parameters (must match `mastering-protocol`, checked
-//!   by tests);
+//! - declare host parameters mirroring `mastering-protocol` (see
+//!   `params`, checked by tests);
+//! - push changed host values into `Engine` through `set_param`;
 //! - copy host buffers into preallocated stereo scratch, hand them to
-//!   `mastering-dsp`, copy back;
+//!   the engine, copy back;
 //! - forward lifecycle (sample rate, block size, latency).
 //!
-//! Smoothing is owned by the DSP crate (`smooth = "none"` here), so the
-//! offline renderer and the plugin produce the same numbers.
+//! No DSP and no parameter smoothing live here: both belong to the
+//! engine, so the plugin and the offline renderer produce the same
+//! numbers.
 
 use std::sync::Arc;
 
-use mastering_dsp::{GainStage, StereoProcessor};
-use mastering_protocol::{GLOBAL_BYPASS, OUTPUT_GAIN, ids};
+use mastering_engine::Engine;
+use mastering_protocol::{EngineState, PARAM_SCHEMA_VERSION, ParamId};
 use truce::prelude::*;
 
 mod editor;
+pub mod params;
 
-#[derive(Params)]
-pub struct ProtoParams {
-    #[param(
-        id = 1,
-        name = "Output Gain",
-        range = "linear(-24, 24)",
-        default = 0.0,
-        unit = "dB",
-        smooth = "none"
-    )]
-    pub gain: FloatParam,
-
-    #[param(id = 2, name = "Bypass", flags = "automatable | bypass")]
-    pub bypass: BoolParam,
-
-    #[meter]
-    pub meter_left: MeterSlot,
-
-    #[meter]
-    pub meter_right: MeterSlot,
-}
-
-// Host ids are declared as literals above (the derive needs literals);
-// fail the build if they drift from the protocol.
-const _: () = assert!(ids::OUTPUT_GAIN == 1 && ids::GLOBAL_BYPASS == 2);
-
-pub(crate) use ProtoParamsParamId as P;
+pub(crate) use params::P;
+pub use params::{FilterTypeParam, SlopeParam, SonderParams};
 
 /// Fixed scratch size. Host blocks larger than this are processed in
 /// several passes, so no allocation is ever needed in `process`.
 pub const SCRATCH_FRAMES: usize = 1024;
 
-pub struct ProtoDsp {
-    stage: GainStage,
+/// Audio-thread state: the engine, scratch buffers, and the last values
+/// pushed to the engine (a fixed array, compared field by field so only
+/// changed parameters cross over). No locks, no allocation.
+pub struct SonderDsp {
+    engine: Engine,
+    pushed: EngineState,
+    /// Set until the first `process` after a `reset`, so the first block
+    /// adopts the host values without a ramp.
+    needs_snap: bool,
     left: Box<[f32; SCRATCH_FRAMES]>,
     right: Box<[f32; SCRATCH_FRAMES]>,
 }
 
-impl Default for ProtoDsp {
+impl Default for SonderDsp {
     fn default() -> Self {
         Self {
-            stage: GainStage::new(),
+            engine: Engine::new(),
+            pushed: EngineState::default(),
+            needs_snap: true,
             left: Box::new([0.0; SCRATCH_FRAMES]),
             right: Box::new([0.0; SCRATCH_FRAMES]),
         }
     }
 }
 
-pub struct MasteringProto;
+impl SonderDsp {
+    /// Forward to the engine only the values that changed since the last
+    /// call. Real-time safe: a fixed walk over `PARAM_COUNT` f64 slots.
+    #[inline]
+    fn push_changes(&mut self, target: &EngineState) {
+        for id in ParamId::all() {
+            let v = target.get(id);
+            if v != self.pushed.get(id) {
+                self.engine.set_param(id, v);
+                self.pushed.set(id, v);
+            }
+        }
+    }
+}
 
-impl PluginLogic for MasteringProto {
-    type Params = ProtoParams;
-    type DspState = ProtoDsp;
+pub struct Sonder;
 
-    fn reset(state: &mut ProtoDsp, params: &ProtoParams, config: &AudioConfig) {
+impl PluginLogic for Sonder {
+    type Params = SonderParams;
+    type DspState = SonderDsp;
+
+    fn reset(state: &mut SonderDsp, params: &SonderParams, config: &AudioConfig) {
         state
-            .stage
-            .prepare(config.sample_rate, config.max_block_size);
-        // Start from the current host values, without a ramp.
-        state
-            .stage
-            .snap(f64::from(params.gain.value()), params.bypass.value());
-        state.stage.reset();
+            .engine
+            .prepare(config.sample_rate, config.max_block_size.max(1));
+        state.needs_snap = true;
+        let _ = params;
     }
 
     fn process(
-        state: &mut ProtoDsp,
-        params: &ProtoParams,
+        state: &mut SonderDsp,
+        params: &SonderParams,
         buffer: &mut AudioBuffer,
         _events: &EventList,
         context: &mut ProcessContext,
     ) -> ProcessStatus {
-        // Read targets once per (sub-)block: truce splits blocks at
-        // sample-accurate parameter events where the format provides
-        // them, and the DSP ramps per sample from here.
-        state.stage.set_gain_db(f64::from(params.gain.value()));
-        state.stage.set_bypass(params.bypass.value());
+        // Read the host values once per (sub-)block: truce splits blocks
+        // at sample-accurate parameter events where the format provides
+        // them, and the engine ramps per sample from here.
+        let target = params.to_state();
+        if state.needs_snap {
+            state.engine.apply_state(&target, true);
+            state.pushed = target;
+            state.needs_snap = false;
+        } else {
+            state.push_changes(&target);
+        }
 
         let channels = buffer.channels();
+        if channels == 0 {
+            return ProcessStatus::Normal;
+        }
         let total = buffer.num_samples();
         let mut offset = 0;
         while offset < total {
             let n = (total - offset).min(SCRATCH_FRAMES);
             let (l, r) = (&mut state.left[..n], &mut state.right[..n]);
-            match channels {
-                0 => return ProcessStatus::Normal,
-                1 => {
-                    l.copy_from_slice(&buffer.input(0)[offset..offset + n]);
-                    r.copy_from_slice(l);
-                }
-                _ => {
-                    l.copy_from_slice(&buffer.input(0)[offset..offset + n]);
-                    r.copy_from_slice(&buffer.input(1)[offset..offset + n]);
-                }
+            l.copy_from_slice(&buffer.input(0)[offset..offset + n]);
+            if channels > 1 {
+                r.copy_from_slice(&buffer.input(1)[offset..offset + n]);
+            } else {
+                r.copy_from_slice(l);
             }
-            state.stage.process(l, r);
+            state.engine.process(l, r);
             buffer.output(0)[offset..offset + n].copy_from_slice(l);
             if channels > 1 {
                 buffer.output(1)[offset..offset + n].copy_from_slice(r);
@@ -130,21 +133,28 @@ impl PluginLogic for MasteringProto {
         ProcessStatus::Normal
     }
 
-    fn latency(state: &ProtoDsp) -> u32 {
-        state.stage.latency_samples()
+    fn latency(state: &SonderDsp) -> u32 {
+        state.engine.latency_samples()
     }
 
-    fn editor(params: Arc<ProtoParams>) -> Box<dyn Editor> {
+    fn editor(params: Arc<SonderParams>) -> Box<dyn Editor> {
         editor::build(params)
     }
 }
 
 truce::plugin! {
-    logic: MasteringProto,
-    params: ProtoParams,
+    logic: Sonder,
+    params: SonderParams,
 }
 
 truce::enable_rt_paranoid!();
 
-/// Protocol specs mirrored by this adapter, in host order.
-pub const MIRRORED_SPECS: [&mastering_protocol::ParamSpec; 2] = [&OUTPUT_GAIN, &GLOBAL_BYPASS];
+/// Protocol specs mirrored by this adapter, in host order: the three
+/// globals, then each band's six fields.
+#[must_use]
+pub fn mirrored_specs() -> Vec<&'static mastering_protocol::ParamSpec> {
+    ParamId::all().map(ParamId::spec).collect()
+}
+
+/// Schema version written into the host state.
+pub const STATE_SCHEMA_VERSION: u32 = PARAM_SCHEMA_VERSION;

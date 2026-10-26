@@ -54,3 +54,8 @@
   n'expose encore que les 2 paramètres de la phase 0 (É6).
 - 2026-10-26 — Le Mac de Vincent n'a pas d'accès GitHub (dépôt privé) :
   le code y est transmis par bundle git.
+- 2026-10-26 — Phase 1, étapes É4 (moteur), É5 (rendu hors ligne) et É6
+  (adaptateur du plugin sur le moteur) : les 51 paramètres du protocole
+  sont exposés à l'hôte, le transport hôte → moteur est sans allocation
+  ni verrou (vérifié par `rt-paranoid`), et la sortie du plugin est
+  identique à celle de `sonder-render` à 1e-6 près.
