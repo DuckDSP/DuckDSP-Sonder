@@ -27,3 +27,9 @@
   DuckDSP), sous-type `Sndr` pour Sonder. Règles Apple : 4 caractères, pas
   tout en minuscules (réservé Apple), pas `Demo`/`DEMO`. Apple ne tient plus
   de registre : unicité vérifiée par recherche et sur les AU installés.
+- 2026-10-26 — É1, test Logic (Vincent) sur 219f303 : zoom et poignée
+  agrandissent le contenu mais pas la fenêtre (contenu rogné), bords de
+  fenêtre inopérants. Cause : conteneur AUv2 figé dans truce-au
+  (`shim/au_v2_view.m`). Correctif conformément à l'ADR 0001 (« patch amont
+  de truce ») : truce-au copié dans `vendor/truce-au` et patché, voir
+  `vendor/truce-au/PATCHES.md`. À valider dans Logic.

@@ -42,32 +42,89 @@
 #define TRUCE_AU_FIXED_CONTAINER_NAME TruceAuFixedContainer
 #endif
 
-/// Fixed-size container the host parents the editor into. AU v2
-/// has no standardised host-driven resize protocol, and the major
-/// hosts (Logic, REAPER, Ableton, Cubase) each interpret view
-/// sizing slightly differently. We sidestep the whole mess by
-/// pinning the container to the editor's natural size from
-/// `gui_get_size` and ignoring any attempt by the host to resize
-/// us. Use AU v3 (or CLAP / VST3 / LV2) for resizable editors.
+/// Container the host parents the editor into.
+///
+/// DuckDSP patch (Sonder, 2026-10-26, see vendor/truce-au/PATCHES.md).
+/// Upstream truce 6.3.0 pins this view to the editor's natural size and
+/// ignores every resize, so in Logic a plugin-driven `request_resize`
+/// only grows the editor's child view inside a frame that never moves,
+/// and the window edges do nothing. Here:
+/// - the container follows the editor's own view: when the editor
+///   resizes itself (zoom buttons, in-plugin grip), the container takes
+///   the new size, and the host, which observes its plug-in view's frame,
+///   resizes its window;
+/// - a host resize goes to the editor through `gui_set_size`, which
+///   clamps to min/max/aspect, and the container adopts the clamped size;
+/// - editors that are not resizable keep the upstream fixed behaviour.
 @interface TRUCE_AU_FIXED_CONTAINER_NAME : NSView
 @property(nonatomic, assign) void *rustCtx;
 @property(nonatomic, assign) const AuCallbacks *callbacks;
+/// Read once before `gui_open`. `gui_can_resize` takes the editor cell
+/// with a plain `enter()`, so it must not be called from a frame
+/// notification that may fire while `gui_open` holds that cell.
+@property(nonatomic, assign) BOOL resizable;
 @end
 
 @implementation TRUCE_AU_FIXED_CONTAINER_NAME
-- (void)setFrameSize:(NSSize)newSize {
-    // Pin to the editor's natural size. Any host call to resize
-    // us (Logic embedding into its plug-in pane, Ableton's frame
-    // measurement, REAPER's FX panel layout) is ignored.
+
+- (BOOL)truceEditorResizable {
+    return self.resizable && self.rustCtx != NULL && self.callbacks != NULL;
+}
+
+- (NSSize)truceEditorSize {
+    uint32_t w = 0, h = 0;
     if (self.rustCtx != NULL && self.callbacks != NULL) {
-        uint32_t natW = 0, natH = 0;
-        self.callbacks->gui_get_size(self.rustCtx, &natW, &natH);
-        if (natW > 0 && natH > 0) {
-            [super setFrameSize:NSMakeSize((CGFloat)natW, (CGFloat)natH)];
-            return;
-        }
+        self.callbacks->gui_get_size(self.rustCtx, &w, &h);
     }
-    [super setFrameSize:newSize];
+    return NSMakeSize((CGFloat)w, (CGFloat)h);
+}
+
+- (void)setFrameSize:(NSSize)newSize {
+    if (self.rustCtx == NULL || self.callbacks == NULL) {
+        [super setFrameSize:newSize];
+        return;
+    }
+    if ([self truceEditorResizable] && newSize.width >= 1.0 && newSize.height >= 1.0) {
+        // Host-driven resize: the editor clamps it, we adopt the result.
+        self.callbacks->gui_set_size(self.rustCtx, (uint32_t)lround(newSize.width),
+                                     (uint32_t)lround(newSize.height));
+    }
+    NSSize s = [self truceEditorSize];
+    [super setFrameSize:(s.width > 0 && s.height > 0) ? s : newSize];
+}
+
+- (void)didAddSubview:(NSView *)subview {
+    [super didAddSubview:subview];
+    subview.postsFrameChangedNotifications = YES;
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(truceEditorFrameChanged:)
+                                                 name:NSViewFrameDidChangeNotification
+                                               object:subview];
+}
+
+- (void)willRemoveSubview:(NSView *)subview {
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                    name:NSViewFrameDidChangeNotification
+                                                  object:subview];
+    [super willRemoveSubview:subview];
+}
+
+/// The editor resized its own view (plugin-driven resize): follow it so
+/// the host sees the plug-in view change size.
+- (void)truceEditorFrameChanged:(NSNotification *)note {
+    if (![self truceEditorResizable]) {
+        return;
+    }
+    NSView *editorView = note.object;
+    NSSize s = editorView.frame.size;
+    if (s.width < 1.0 || s.height < 1.0 || NSEqualSizes(s, self.frame.size)) {
+        return;
+    }
+    [super setFrameSize:s];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 @end
 
@@ -97,10 +154,9 @@
 
     if (!cb->gui_has_editor(ctx)) return nil;
 
-    // AU v2 ignores `preferredSize` and any `.resizable(true)` on
-    // the editor. Resize-capable editors (CLAP / VST3 / LV2 /
-    // AU v3 / standalone) get host-driven resize; AU v2 stays
-    // fixed at the editor's natural size for every host.
+    // `preferredSize` is ignored: the view opens at the editor's
+    // size. Resizing afterwards is handled by the container (DuckDSP
+    // patch above).
     uint32_t w = 0, h = 0;
     cb->gui_get_size(ctx, &w, &h);
     if (w == 0 || h == 0) return nil;
@@ -111,6 +167,10 @@
         [[TRUCE_AU_FIXED_CONTAINER_NAME alloc] initWithFrame:frame];
     container.rustCtx = ctx;
     container.callbacks = cb;
+    container.resizable = cb->gui_can_resize(ctx) != 0;
+    if (container.resizable) {
+        container.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    }
     cb->gui_open(ctx, (__bridge void *)container);
     return container;
 }

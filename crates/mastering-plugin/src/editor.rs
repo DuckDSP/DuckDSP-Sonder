@@ -44,16 +44,18 @@ pub fn build(params: Arc<ProtoParams>) -> Box<dyn Editor> {
     };
     let (min_w, min_h) = size_for_scale(MIN_SCALE);
     let (max_w, max_h) = size_for_scale(MAX_SCALE);
-    EguiEditor::new(params, (BASE_W, BASE_H), move |ui, ctx| draw(ui, ctx, &mut st))
-        .with_visuals(truce_egui::theme::dark())
-        .with_font(truce_font::JETBRAINS_MONO)
-        // Honoured by CLAP / VST3 / AUv3 hosts; AUv2 relies on the
-        // in-plugin controls below.
-        .resizable(true)
-        .aspect_ratio(Some((BASE_W, BASE_H)))
-        .min_size((min_w, min_h))
-        .max_size((max_w, max_h))
-        .into_editor()
+    EguiEditor::new(params, (BASE_W, BASE_H), move |ui, ctx| {
+        draw(ui, ctx, &mut st)
+    })
+    .with_visuals(truce_egui::theme::dark())
+    .with_font(truce_font::JETBRAINS_MONO)
+    // Honoured by CLAP / VST3 / AUv3 hosts; AUv2 relies on the
+    // in-plugin controls below.
+    .resizable(true)
+    .aspect_ratio(Some((BASE_W, BASE_H)))
+    .min_size((min_w, min_h))
+    .max_size((max_w, max_h))
+    .into_editor()
 }
 
 fn set_scale(ctx: &PluginContext<ProtoParams>, st: &mut UiState, scale: f32) {
@@ -79,21 +81,23 @@ fn draw(ui: &mut egui::Ui, ctx: &PluginContext<ProtoParams>, st: &mut UiState) {
         ui.ctx().set_zoom_factor(st.scale);
     }
 
-    egui::Panel::top("header").exact_size(28.0).show_inside(ui, |ui| {
-        ui.horizontal_centered(|ui| {
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("SONDER").strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for &z in ZOOM_STEPS.iter().rev() {
-                    let label = format!("{:.0}%", z * 100.0);
-                    let selected = (st.scale - z).abs() < 0.02;
-                    if ui.selectable_label(selected, label).clicked() {
-                        set_scale(ctx, st, z);
+    egui::Panel::top("header")
+        .exact_size(28.0)
+        .show_inside(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("SONDER").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for &z in ZOOM_STEPS.iter().rev() {
+                        let label = format!("{:.0}%", z * 100.0);
+                        let selected = (st.scale - z).abs() < 0.02;
+                        if ui.selectable_label(selected, label).clicked() {
+                            set_scale(ctx, st, z);
+                        }
                     }
-                }
+                });
             });
         });
-    });
 
     egui::CentralPanel::default().show_inside(ui, |ui| {
         ui.horizontal(|ui| {
@@ -105,13 +109,22 @@ fn draw(ui: &mut egui::Ui, ctx: &PluginContext<ProtoParams>, st: &mut UiState) {
         });
 
         // Resize grip in the bottom-right corner.
-        let grip = egui::Rect::from_min_size(ui.max_rect().right_bottom() - egui::vec2(16.0, 16.0), egui::vec2(16.0, 16.0));
+        let grip = egui::Rect::from_min_size(
+            ui.max_rect().right_bottom() - egui::vec2(16.0, 16.0),
+            egui::vec2(16.0, 16.0),
+        );
         let resp = ui.interact(grip, ui.id().with("resize-grip"), egui::Sense::drag());
         let painter = ui.painter();
-        let stroke = egui::Stroke::new(1.0, ui.visuals().weak_text_color());
+        let stroke = egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color());
         for i in 1..=3 {
             let o = 4.0 * i as f32;
-            painter.line_segment([grip.right_bottom() - egui::vec2(o, 0.0), grip.right_bottom() - egui::vec2(0.0, o)], stroke);
+            painter.line_segment(
+                [
+                    grip.right_bottom() - egui::vec2(o, 0.0),
+                    grip.right_bottom() - egui::vec2(0.0, o),
+                ],
+                stroke,
+            );
         }
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
