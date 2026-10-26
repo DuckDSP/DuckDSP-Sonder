@@ -1509,23 +1509,26 @@ static int au_on_audio_thread(const TruceAUv2 *inst) {
  * au_on_audio_thread). When the queue is full, coalesce onto the most
  * recent event for the same parameter (latest-value-wins) so dense
  * automation stays responsive rather than dropping the newest value. */
-static void enqueue_param_event(TruceAUv2 *inst, AudioUnitParameterID id,
-                                AudioUnitParameterValue value,
-                                UInt32 sampleOffset) {
+static int enqueue_param_event(TruceAUv2 *inst, AudioUnitParameterID id,
+                               AudioUnitParameterValue value,
+                               UInt32 sampleOffset) {
+    /* Sonder patch 2: returns 1 when the event will reach the render
+     * block (queued or coalesced), 0 when it was dropped. */
     if (inst->paramEventCount >= AU_PARAM_EVENT_CAP) {
         for (uint32_t i = inst->paramEventCount; i > 0; i--) {
             if (inst->paramEvents[i - 1].param_id == id) {
                 inst->paramEvents[i - 1].sample_offset = sampleOffset;
                 inst->paramEvents[i - 1].value = (float)value;
-                return;
+                return 1;
             }
         }
-        return;
+        return 0;
     }
     AuParamEvent *ev = &inst->paramEvents[inst->paramEventCount++];
     ev->sample_offset = sampleOffset;
     ev->param_id = id;
     ev->value = (float)value;
+    return 1;
 }
 
 static OSStatus au_v2_set_parameter(void *self_, AudioUnitParameterID id,
@@ -1558,12 +1561,19 @@ static OSStatus au_v2_schedule_parameters(void *self_,
      * directly - same thread as the drain, no lock. */
     __atomic_store_n(&inst->audioThreadId, au_current_tid(), __ATOMIC_RELAXED);
     for (UInt32 i = 0; i < numEvents; i++) {
+        /* Sonder patch 2: a queued event is applied by the chunker at
+         * its buffer offset (process_chunked -> set_plain). Writing the
+         * value to the store here as well, before the render, made the
+         * whole block see the new value from sample 0, so scheduled
+         * automation landed up to one host block early. Write it now
+         * only when the queue could not take it. */
         if (events[i].eventType == kParameterEvent_Immediate) {
-            g_callbacks->param_set_value(inst->rustCtx,
-                events[i].parameter, (double)events[i].eventValues.immediate.value);
-            enqueue_param_event(inst, events[i].parameter,
-                events[i].eventValues.immediate.value,
-                events[i].eventValues.immediate.bufferOffset);
+            if (!enqueue_param_event(inst, events[i].parameter,
+                    events[i].eventValues.immediate.value,
+                    events[i].eventValues.immediate.bufferOffset)) {
+                g_callbacks->param_set_value(inst->rustCtx, events[i].parameter,
+                    (double)events[i].eventValues.immediate.value);
+            }
         } else if (events[i].eventType == kParameterEvent_Ramped) {
             /* Deliver the ramp's end value at its start offset. Truce's
              * per-param smoother interpolates from the current value
@@ -1572,9 +1582,10 @@ static OSStatus au_v2_schedule_parameters(void *self_,
              * parameter ramps (target value at the queue point). */
             AudioUnitParameterValue value = events[i].eventValues.ramp.endValue;
             UInt32 offset = events[i].eventValues.ramp.startBufferOffset;
-            g_callbacks->param_set_value(inst->rustCtx,
-                events[i].parameter, (double)value);
-            enqueue_param_event(inst, events[i].parameter, value, offset);
+            if (!enqueue_param_event(inst, events[i].parameter, value, offset)) {
+                g_callbacks->param_set_value(inst->rustCtx,
+                    events[i].parameter, (double)value);
+            }
         }
     }
     return noErr;

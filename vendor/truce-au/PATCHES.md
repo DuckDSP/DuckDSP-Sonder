@@ -41,4 +41,31 @@ bords reste impossible en AUv2 dans Logic.
 
 À proposer en amont (truce-audio/truce).
 
+## Patch 2 : automatisation planifiée au bon échantillon (2026-10-26)
+
+Fichier : `shim/au_v2_shim.c`, `au_v2_schedule_parameters` et
+`enqueue_param_event`.
+
+Problème mesuré en É8 (bounce Logic, EQ 2 On coupé à la mesure 3 temps 2,
+trame 216 000) : le changement s'appliquait à la trame 215 040, début du
+bloc hôte de 1024 qui la contient. En amont, chaque événement planifié est
+à la fois écrit dans le magasin de paramètres (`param_set_value`) dès sa
+réception, avant le rendu, et mis en file avec son décalage pour le
+découpeur (`process_chunked`). L'écriture immédiate rend la nouvelle
+valeur visible dès l'échantillon 0 du bloc ; le découpage au bon décalage
+ne sert plus à rien.
+
+Correctif : un événement de `ScheduleParameters` (immédiat ou rampe) qui
+entre dans la file n'est plus écrit d'avance ; le découpeur l'applique à
+son décalage. Il n'est écrit tout de suite que si la file (512) est pleine
+et qu'il n'a pu être fusionné. `SetParameter` est inchangé (son
+`bufferOffset` n'est pas fiable selon les hôtes, la valeur reste appliquée
+au début du bloc).
+
+Effet de bord : entre `ScheduleParameters` et le rendu suivant,
+`GetParameter` renvoie l'ancienne valeur ; si l'hôte ne rend pas (bypass
+Logic), les valeurs attendent le rendu suivant.
+
+À proposer en amont (truce-audio/truce).
+
 Voir aussi `vendor/truce-egui/PATCHES.md` (zoom egui).
