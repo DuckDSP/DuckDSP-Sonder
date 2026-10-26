@@ -16,3 +16,15 @@ hound = { workspace = true }
 [[bin]]
 name = "sonder-render"
 path = "src/bin/sonder-render.rs"
+
+[[bin]]
+name = "sonder-signal"
+path = "src/bin/sonder-signal.rs"
+
+[[bin]]
+name = "sonder-compare"
+path = "src/bin/sonder-compare.rs"
+
+[[bin]]
+name = "sonder-bench"
+path = "src/bin/sonder-bench.rs"
