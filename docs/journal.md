@@ -94,3 +94,7 @@
   `#[skip]` de truce portant des atomiques (anneau d'échantillons qui
   écrase le plus ancien, crêtes par `fetch_max`), sans verrou ni
   allocation côté audio.
+- 2026-10-26 — ADR 0004 acceptée par Vincent, après revue du coordinateur.
+  Gain de sortie placé après le limiteur et plafonné à 0 dB tant que le
+  limiteur est actif. Presets d'usine dans Logic : mécanisme à trancher
+  avant É11.

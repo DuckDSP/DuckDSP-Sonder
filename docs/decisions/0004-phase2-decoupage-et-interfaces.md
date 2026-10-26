@@ -1,6 +1,6 @@
 # ADR 0004 : phase 2, découpage et interfaces des modules
 
-Statut : **proposé le 2026-10-26**, révisé le même jour après la revue du coordinateur (bloquants B1 à B4, remarques N1 à N8, intégrés ci-dessous), en attente de validation par Vincent. Aucune implémentation avant acceptation.
+Statut : **accepté le 2026-10-26 par Vincent**, après revue du coordinateur (bloquants B1 à B4, remarques N1 à N8, intégrés ci-dessous). Point 4 tranché par Vincent : option B (limiteur puis gain de sortie, gain plafonné à 0 dB limiteur actif). Les autres points du §5 sont acceptés tels que proposés ; le point 11 (presets d'usine) reste à trancher avant É11.
 Contexte : cahier des charges v1.0, §3.1, §4.3, §4.7, §5.1, §6.1, §7, §9, §10 (phase 2) ; ADR 0002 (phase 1, interfaces et contrat temps réel, toujours en vigueur) ; ADR 0003 (patchs truce) ; rapport `docs/validation/phase1-report.md` ; souhaits de Vincent du 26/10 (analyseur de spectre derrière la courbe d'EQ, interface inspirée de FabFilter / iZotope).
 
 Livrable de phase 2 (cahier §10) : **première chaîne de mastering utilisable** : compresseur, limiteur true peak, mesures LUFS et true peak, presets, comparaison A/B, rapport de mesures. S'y ajoutent l'analyseur de spectre, une passe de design, et deux suivis de la phase 1.
