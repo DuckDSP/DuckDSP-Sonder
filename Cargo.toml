@@ -44,6 +44,7 @@ codegen-units = 1
 [profile.test]
 opt-level = 1
 
-# truce-au 6.3.0 with the AUv2 resize patch (vendor/truce-au/PATCHES.md).
+# truce 6.3.0 crates with local patches (vendor/*/PATCHES.md).
 [patch.crates-io]
 truce-au = { path = "vendor/truce-au" }
+truce-egui = { path = "vendor/truce-egui" }
