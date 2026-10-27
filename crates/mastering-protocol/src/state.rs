@@ -104,19 +104,33 @@ mod json {
     impl std::error::Error for StateError {}
 
     /// One migration step per schema version: `MIGRATIONS[v - 1]`
-    /// rewrites a version `v` map into version `v + 1`. Pure functions,
-    /// each covered by a test.
-    type Migration = fn(&mut BTreeMap<String, f64>);
+    /// rewrites a version `v` map into version `v + 1` and returns the
+    /// keys it dropped. Pure functions, each covered by a test.
+    type Migration = fn(&mut BTreeMap<String, f64>) -> Vec<String>;
     const MIGRATIONS: [Migration; (PARAM_SCHEMA_VERSION - 1) as usize] = [v1_to_v2, v2_to_v3];
 
     /// v1 → v2: EQ added. v1 keys keep their meaning; new keys take
     /// their defaults by being absent.
-    fn v1_to_v2(_params: &mut BTreeMap<String, f64>) {}
+    fn v1_to_v2(_params: &mut BTreeMap<String, f64>) -> Vec<String> {
+        Vec::new()
+    }
 
     /// v2 → v3: chain order, compressor and limiter added, neutral by
     /// default (both modules bypassed). v2 keys keep their meaning; new
-    /// keys take their defaults by being absent.
-    fn v2_to_v3(_params: &mut BTreeMap<String, f64>) {}
+    /// keys take their defaults by being absent. A v2 file cannot carry
+    /// them: if one does (hand-edited, or written by a pre-release
+    /// build), they are dropped and reported as unknown, so a phase 1
+    /// state always loads with both modules bypassed.
+    fn v2_to_v3(params: &mut BTreeMap<String, f64>) -> Vec<String> {
+        let mut dropped = Vec::new();
+        for id in ParamId::added_after(2) {
+            let key = id.spec().key;
+            if params.remove(key).is_some() {
+                dropped.push(key.to_owned());
+            }
+        }
+        dropped
+    }
 
     /// Check the version, migrate, and build a state from a key map.
     fn load_params(
@@ -132,12 +146,12 @@ mod json {
         if from_version == 0 {
             return Err(StateError::UnsupportedVersion(from_version));
         }
+        let mut unknown_keys = Vec::new();
         for step in &MIGRATIONS[(from_version - 1) as usize..] {
-            step(&mut params);
+            unknown_keys.extend(step(&mut params));
         }
 
         let mut state = EngineState::default();
-        let mut unknown_keys = Vec::new();
         let mut adjusted_keys = Vec::new();
         for (key, value) in params {
             match ParamId::from_key(&key) {
@@ -373,6 +387,31 @@ mod tests {
                     id.spec().key
                 );
             }
+        }
+
+        /// A v2 file carrying phase 2 keys (hand-edited, pre-release
+        /// build): they are dropped and reported, the modules stay off.
+        #[test]
+        fn v2_state_drops_phase2_keys() {
+            let v2 = r#"{"schema_version":2,"params":{"output.gain_db":-3,"comp.bypass":0,"comp.ratio":8,"limiter.bypass":0,"chain.order":1}}"#;
+            let loaded = EngineState::from_json(v2).unwrap();
+            let mut unknown = loaded.unknown_keys.clone();
+            unknown.sort();
+            assert_eq!(
+                unknown,
+                ["chain.order", "comp.bypass", "comp.ratio", "limiter.bypass"]
+            );
+            let s = loaded.state;
+            assert_eq!(s.get(ParamId::OUTPUT_GAIN), -3.0);
+            assert!(CompressorSettings::from_state(&s).bypass);
+            assert!(LimiterSettings::from_state(&s).bypass);
+            assert_eq!(s.get(ParamId::comp(CompField::Ratio)), 2.0);
+            assert_eq!(s.get(ParamId::CHAIN_ORDER), 0.0);
+            // The same keys in a v3 file are kept.
+            let v3 = v2.replace("\"schema_version\":2", "\"schema_version\":3");
+            let loaded = EngineState::from_json(&v3).unwrap();
+            assert!(loaded.unknown_keys.is_empty());
+            assert!(!CompressorSettings::from_state(&loaded.state).bypass);
         }
 
         #[test]
