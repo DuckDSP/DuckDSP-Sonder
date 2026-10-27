@@ -27,4 +27,7 @@ jobs:
       - run: cargo fmt --all --check
       # --all-features: the protocol's serde tests are behind a feature.
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+      # Strict corpus: every case must have its linux-x86_64 hash.
       - run: cargo test --workspace --all-features
+        env:
+          SONDER_CORPUS_STRICT: 1

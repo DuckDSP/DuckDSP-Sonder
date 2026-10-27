@@ -30,6 +30,13 @@ pub const STATES: &[(&str, &str)] = &[
         "eq-extreme",
         include_str!("../corpus/states/eq-extreme.json"),
     ),
+    ("comp-glue", include_str!("../corpus/states/comp-glue.json")),
+    ("comp-hard", include_str!("../corpus/states/comp-hard.json")),
+    (
+        "comp-parallel",
+        include_str!("../corpus/states/comp-parallel.json"),
+    ),
+    ("eq-comp", include_str!("../corpus/states/eq-comp.json")),
 ];
 
 /// A named state: `"default"` or one of [`STATES`], optionally followed
@@ -290,5 +297,70 @@ pub fn cases() -> Vec<Case> {
     more.push(p1a);
 
     out.extend(more);
+    out.extend(compressor_cases(&signals));
+    out
+}
+
+/// Compressor cases (É6). Every signal through the glue and the hard
+/// settings, a few through the others; both orders of the pair; the
+/// compressor switched on and off, and the order changed, while running.
+fn compressor_cases(signals: &[(&str, Signal)]) -> Vec<Case> {
+    let mut out = Vec::new();
+    for state in ["comp-glue", "comp-hard"] {
+        for (sig_name, signal) in signals {
+            out.push(Case::new(&format!("{sig_name}/{state}"), *signal, state));
+        }
+    }
+    let by_name = |n: &str| signals.iter().find(|(s, _)| *s == n).expect("signal").1;
+    for sig in [
+        "pink",
+        "bursts",
+        "loud-master",
+        "left-only",
+        "anti-phase",
+        "sine-50",
+    ] {
+        out.push(Case::new(
+            &format!("{sig}/comp-parallel"),
+            by_name(sig),
+            "comp-parallel",
+        ));
+    }
+    for sig in ["pink", "bursts", "sweep", "loud-master"] {
+        out.push(Case::new(
+            &format!("{sig}/eq-comp"),
+            by_name(sig),
+            "eq-comp",
+        ));
+        out.push(Case::new(
+            &format!("{sig}/comp-eq"),
+            by_name(sig),
+            "eq-comp+chain.order=1",
+        ));
+    }
+    let pink = by_name("pink");
+    out.push(Case::new("pink/eq-comp@44100", pink, "eq-comp").at(44_100.0));
+    out.push(Case::new("pink/eq-comp@96000", pink, "eq-comp").at(96_000.0));
+    for block in [1, 37, 4096] {
+        let mut c = Case::new(&format!("pink/eq-comp/block-{block}"), pink, "eq-comp");
+        c.block_size = block;
+        if block == 1 {
+            c.frames = 48_000;
+        }
+        out.push(c);
+    }
+    let mut automation = Case::new("bursts/comp-automation", by_name("bursts"), "eq-comp");
+    automation.automation = vec![
+        (24_000, "comp.bypass", 1.0),
+        (48_123, "comp.bypass", 0.0),
+        (72_000, "chain.order", 1.0),
+        (96_001, "comp.ratio", 8.0),
+        (110_000, "comp.detection", 0.0),
+        (120_000, "comp.sc_hpf_on", 0.0),
+        (144_000, "chain.order", 0.0),
+        (150_000, "comp.mix", 30.0),
+        (168_000, "comp.stereo_link", 0.0),
+    ];
+    out.push(automation);
     out
 }

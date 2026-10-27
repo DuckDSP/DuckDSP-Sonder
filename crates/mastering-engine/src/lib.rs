@@ -4,8 +4,10 @@
 //! adapter, the offline renderer and later the agent all go through it.
 //! The engine knows nothing of truce, files or GUI.
 //!
-//! Phase 1 chain, fixed: EQ → output gain, wrapped by the global bypass
-//! (a crossfade between the chain output and the dry input).
+//! Chain (ADR 0004 §3.5): the EQ and the compressor in the order of
+//! `chain.order`, then the output gain, wrapped by the global bypass (a
+//! crossfade between the chain output and the dry input). Changing the
+//! order fades the pair's output out (5 ms), swaps, and fades it back in.
 //!
 //! Real-time contract (ADR 0002 §4): `reset`, `set_param`, `apply_state`,
 //! `process`, `take_meters` and `reset_integrated` never allocate, lock or
@@ -18,14 +20,14 @@
 
 use mastering_analysis::{LoudnessMeter, MeterFrame};
 use mastering_dsp::smoother::LinearSmoother;
-use mastering_dsp::{GainStage, ParametricEq, StereoProcessor, TruePeakDetector};
+use mastering_dsp::{Compressor, GainStage, ParametricEq, StereoProcessor, TruePeakDetector};
 use mastering_protocol::{
-    EQ_BAND_COUNT, EngineState, EqBand, GLOBAL_BYPASS, ModuleId, ParamId, TpOversampling, ids,
+    ChainOrder, CompressorSettings, EQ_BAND_COUNT, EngineState, EqBand, GLOBAL_BYPASS, ModuleId,
+    ParamId, TpOversampling, ids,
 };
 
-/// Processing order of the modules. Only one order is valid in phase 1;
-/// user reordering arrives with the compressor (phase 2).
-pub const CHAIN: [ModuleId; 2] = [ModuleId::Eq, ModuleId::Output];
+/// Length of each half of the order change: fade out, swap, fade in.
+pub const ORDER_FADE_MS: f64 = 5.0;
 
 /// Sample rate and block size used until `prepare` is called.
 const DEFAULT_SAMPLE_RATE: f64 = 48_000.0;
@@ -34,7 +36,15 @@ const DEFAULT_MAX_BLOCK: usize = 1024;
 #[derive(Debug, Clone)]
 pub struct Engine {
     eq: ParametricEq,
+    comp: Compressor,
     output: GainStage,
+    /// Order the pair runs in now.
+    order: ChainOrder,
+    /// Order asked for; reached at the bottom of the fade.
+    desired_order: ChainOrder,
+    /// Gain on the pair's output: 1 normally, ramps to 0 and back around
+    /// an order change.
+    order_fade: LinearSmoother,
     /// 1.0 = chain output, 0.0 = global bypass (dry input).
     wet: LinearSmoother,
     current: EngineState,
@@ -54,6 +64,7 @@ struct Meters {
     out_peak: [f32; 2],
     out_true_peak: [f32; 2],
     clipped: u32,
+    comp_gr_db: f32,
     true_peak: [TruePeakDetector; 2],
     loudness: LoudnessMeter,
 }
@@ -70,6 +81,7 @@ impl Meters {
             out_peak: [0.0; 2],
             out_true_peak: [0.0; 2],
             clipped: 0,
+            comp_gr_db: 0.0,
             // BS.1770-4 annex 2 interpolator, as in the offline report.
             true_peak: [
                 TruePeakDetector::new(TpOversampling::X4),
@@ -111,8 +123,8 @@ impl Meters {
             in_peak: self.in_peak,
             out_peak: self.out_peak,
             out_true_peak: self.out_true_peak,
-            // Compressor and limiter arrive in É6 and É7.
-            comp_gr_db: 0.0,
+            comp_gr_db: self.comp_gr_db,
+            // The limiter arrives in É7.
             limiter_gr_db: 0.0,
             momentary_lufs: l.momentary_lufs() as f32,
             short_term_lufs: l.short_term_lufs() as f32,
@@ -124,6 +136,7 @@ impl Meters {
         self.out_peak = [0.0; 2];
         self.out_true_peak = [0.0; 2];
         self.clipped = 0;
+        self.comp_gr_db = 0.0;
         f
     }
 
@@ -152,9 +165,14 @@ impl Engine {
     #[must_use]
     pub fn new() -> Self {
         let current = EngineState::default();
+        let order = ChainOrder::from_plain(current.get(ParamId::CHAIN_ORDER));
         let mut e = Self {
             eq: ParametricEq::new(),
+            comp: Compressor::new(),
             output: GainStage::new(),
+            order,
+            desired_order: order,
+            order_fade: LinearSmoother::new(1.0),
             wet: LinearSmoother::new(wet_for(current.get(ParamId::GLOBAL_BYPASS))),
             current,
             dry_l: Vec::new(),
@@ -180,7 +198,9 @@ impl Engine {
         self.dry_l = vec![0.0; n];
         self.dry_r = vec![0.0; n];
         self.eq.prepare(sample_rate, n);
+        self.comp.prepare(sample_rate, n);
         self.output.prepare(sample_rate, n);
+        self.order_fade.set_ramp(sample_rate, ORDER_FADE_MS);
         self.wet.set_ramp(sample_rate, GLOBAL_BYPASS.smoothing_ms);
         self.reset();
     }
@@ -190,7 +210,11 @@ impl Engine {
     /// loudness range are kept (see `reset_integrated`).
     pub fn reset(&mut self) {
         self.eq.reset();
+        self.comp.reset();
         self.output.reset();
+        // A pending order change completes at once.
+        self.order = self.desired_order;
+        self.order_fade.snap(1.0);
         let w = self.wet.target();
         self.wet.snap(w);
         self.meters.reset();
@@ -217,14 +241,16 @@ impl Engine {
         let v = self.current.get(id);
         let spec = id.spec();
         match spec.module {
-            // Recorded in `current` only until the compressor exists
-            // (ADR 0004, É6): one module cannot be reordered.
-            ModuleId::Global if spec.host_id == ids::CHAIN_ORDER => {}
+            ModuleId::Global if spec.host_id == ids::CHAIN_ORDER => {
+                self.set_order(ChainOrder::from_plain(v));
+            }
             ModuleId::Global => self.wet.set_target(wet_for(v)),
-            // Phase 2 modules not built yet (É6, É7): values are kept in
-            // `current`, nothing is processed, so the output is the
-            // phase 1 output whatever they are set to.
-            ModuleId::Compressor | ModuleId::Limiter => {}
+            ModuleId::Compressor => self
+                .comp
+                .set_params(&CompressorSettings::from_state(&self.current)),
+            // Not built yet (É7): the value is kept in `current`, nothing
+            // is processed.
+            ModuleId::Limiter => {}
             ModuleId::Output => self.output.set_gain_db(v),
             ModuleId::Eq if spec.host_id == ids::EQ_BYPASS => self.eq.set_bypass(v >= 0.5),
             ModuleId::Eq => {
@@ -244,6 +270,10 @@ impl Engine {
             let c = &self.current;
             let bands: [EqBand; EQ_BAND_COUNT] = std::array::from_fn(|b| EqBand::from_state(c, b));
             self.eq.snap(&bands, c.get(ParamId::EQ_BYPASS) >= 0.5);
+            self.comp.snap(&CompressorSettings::from_state(c));
+            self.order = ChainOrder::from_plain(c.get(ParamId::CHAIN_ORDER));
+            self.desired_order = self.order;
+            self.order_fade.snap(1.0);
             self.output.snap(c.get(ParamId::OUTPUT_GAIN), false);
             self.wet.snap(wet_for(c.get(ParamId::GLOBAL_BYPASS)));
             return;
@@ -265,7 +295,7 @@ impl Engine {
     /// Total latency of the chain. Constant whatever the bypass states.
     #[must_use]
     pub fn latency_samples(&self) -> u32 {
-        self.eq.latency_samples() + self.output.latency_samples()
+        self.eq.latency_samples() + self.comp.latency_samples() + self.output.latency_samples()
     }
 
     /// Non-finite input samples replaced by silence since creation.
@@ -326,13 +356,57 @@ impl Engine {
         }
     }
 
+    /// Ask for an order of the pair. A change fades the pair out, swaps
+    /// it at silence and fades it back in; asking for the running order
+    /// during the fade out cancels the swap.
+    fn set_order(&mut self, order: ChainOrder) {
+        self.desired_order = order;
+        let target = if order == self.order { 1.0 } else { 0.0 };
+        self.order_fade.set_target(target);
+    }
+
     fn run_chain(&mut self, left: &mut [f32], right: &mut [f32]) {
-        for m in CHAIN {
-            match m {
-                ModuleId::Eq => self.eq.process(left, right),
-                ModuleId::Output => self.output.process(left, right),
-                ModuleId::Global | ModuleId::Compressor | ModuleId::Limiter => {}
+        let n = left.len();
+        let mut pos = 0;
+        while pos < n {
+            if self.order_fade.target() == 0.0 && !self.order_fade.is_ramping() {
+                // Bottom of the fade: swap, then fade back in.
+                self.order = self.desired_order;
+                self.order_fade.set_target(1.0);
             }
+            // Cut the block where the fade reaches silence, so the swap
+            // happens at the same sample whatever the block size.
+            let end = if self.order_fade.target() == 0.0 {
+                (pos + self.order_fade.remaining()).min(n)
+            } else {
+                n
+            };
+            self.run_pair(&mut left[pos..end], &mut right[pos..end]);
+            pos = end;
+        }
+        self.output.process(left, right);
+    }
+
+    fn run_pair(&mut self, left: &mut [f32], right: &mut [f32]) {
+        match self.order {
+            ChainOrder::EqThenComp => {
+                self.eq.process(left, right);
+                self.comp.process(left, right);
+            }
+            ChainOrder::CompThenEq => {
+                self.comp.process(left, right);
+                self.eq.process(left, right);
+            }
+        }
+        self.meters.comp_gr_db = self.meters.comp_gr_db.max(self.comp.gain_reduction_db());
+        if !self.order_fade.is_ramping() && self.order_fade.current() == 1.0 {
+            return; // No change running: pair output untouched.
+        }
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            #[allow(clippy::cast_possible_truncation)]
+            let f = self.order_fade.next_value() as f32;
+            *l *= f;
+            *r *= f;
         }
     }
 }

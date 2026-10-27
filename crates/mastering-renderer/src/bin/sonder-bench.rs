@@ -20,7 +20,9 @@ use mastering_analysis::{AnalysisShared, LoudnessMeter, SpectrumAnalyzer};
 use mastering_dsp::TruePeakDetector;
 use mastering_dsp::denormal::ScopedFlushToZero;
 use mastering_engine::Engine;
-use mastering_protocol::{EngineState, EqField, FilterType, ParamId, Slope, TpOversampling};
+use mastering_protocol::{
+    CompField, EngineState, EqField, FilterType, ParamId, Slope, TpOversampling,
+};
 use mastering_renderer::signal::{SignalKind, generate};
 
 const USAGE: &str = "usage: sonder-bench [--seconds S] [--rate HZ] [--block N]";
@@ -63,6 +65,21 @@ fn all_bands() -> EngineState {
         ParamId::eq(7, EqField::Slope),
         f64::from(Slope::Db48 as u32),
     );
+    s
+}
+
+/// The compressor on, RMS detection with the sidechain filter: its
+/// most expensive path.
+fn with_compressor(mut s: EngineState) -> EngineState {
+    for (f, v) in [
+        (CompField::Bypass, 0.0),
+        (CompField::Threshold, -24.0),
+        (CompField::Detection, 1.0),
+        (CompField::ScHpfOn, 1.0),
+        (CompField::Mix, 80.0),
+    ] {
+        s.set(ParamId::comp(f), v);
+    }
     s
 }
 
@@ -214,6 +231,11 @@ fn run(mut it: impl Iterator<Item = String>) -> Result<(), String> {
             name: "8 bands, automated every block",
             state: all_bands(),
             automate: true,
+        },
+        Scenario {
+            name: "8 bands + compressor (RMS)",
+            state: with_compressor(all_bands()),
+            automate: false,
         },
     ];
     println!("{frames} frames at {rate} Hz, blocks of {block}, best of {RUNS} runs");

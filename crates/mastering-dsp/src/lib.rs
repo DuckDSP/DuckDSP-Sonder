@@ -9,12 +9,14 @@
 //! - Non-finite input never propagates to the output.
 
 pub mod biquad;
+pub mod compressor;
 pub mod denormal;
 pub mod eq;
 pub mod gain;
 pub mod smoother;
 pub mod true_peak;
 
+pub use compressor::Compressor;
 pub use eq::{ParametricEq, eq_magnitude_db};
 pub use gain::GainStage;
 pub use true_peak::TruePeakDetector;

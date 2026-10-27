@@ -64,6 +64,13 @@ impl LinearSmoother {
         self.remaining > 0
     }
 
+    /// Samples left in the running ramp (0 when settled).
+    #[inline]
+    #[must_use]
+    pub fn remaining(&self) -> usize {
+        self.remaining as usize
+    }
+
     #[inline]
     #[must_use]
     pub fn current(&self) -> f64 {
