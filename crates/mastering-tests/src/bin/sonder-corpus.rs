@@ -6,7 +6,9 @@
 //! sonder-corpus --write-wav DIR    write each case's input and output
 //!
 //! `--filter TEXT` keeps the cases whose name contains TEXT (not with
-//! `--bless`, which rewrites the whole file).
+//! `--bless`, which rewrites the whole file). `--strict` (CI, Mac
+//! validation) fails a case with no hash for this platform, so a
+//! metrics-only pass cannot become permanent.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -24,7 +26,7 @@ enum Mode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: sonder-corpus [--check | --bless | --list | --write-wav DIR] [--filter TEXT]"
+        "usage: sonder-corpus [--check | --bless | --list | --write-wav DIR] [--filter TEXT] [--strict]"
     );
     ExitCode::from(2)
 }
@@ -32,12 +34,14 @@ fn usage() -> ExitCode {
 fn main() -> ExitCode {
     let mut mode = Mode::Check;
     let mut filter = None;
+    let mut strict = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--check" => mode = Mode::Check,
             "--bless" => mode = Mode::Bless,
             "--list" => mode = Mode::List,
+            "--strict" => strict = true,
             "--write-wav" => match args.next() {
                 Some(d) => mode = Mode::WriteWav(d.into()),
                 None => return usage(),
@@ -89,11 +93,11 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Mode::Check => check(&selected),
+        Mode::Check => check(&selected, strict),
     }
 }
 
-fn check(selected: &[Case]) -> ExitCode {
+fn check(selected: &[Case], strict: bool) -> ExitCode {
     let expected = match ExpectedFile::load() {
         Ok(e) => e,
         Err(e) => {
@@ -107,6 +111,13 @@ fn check(selected: &[Case]) -> ExitCode {
     for (case, fp) in selected.iter().zip(&fps) {
         match fingerprint::check(case, expected.cases.get(&case.name), fp, &platform) {
             Verdict::Pass => println!("PASS     {}", case.name),
+            Verdict::PassNoHash if strict => {
+                failed += 1;
+                println!(
+                    "FAIL     {} (strict: no hash for {platform}, bless it)",
+                    case.name
+                );
+            }
             Verdict::PassNoHash => {
                 unhashed += 1;
                 println!(

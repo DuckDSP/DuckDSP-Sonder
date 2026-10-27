@@ -239,19 +239,19 @@ fn reset_keeps_parameters() {
     assert!(render(&mut e, &input, 128, &vec![]) == render(&mut f, &input, 128, &vec![]));
 }
 
-/// ADR 0004, É2: the phase 2 parameters exist but no module processes
-/// them yet. Whatever their values (set at once or changed while
-/// running), the output is the phase 1 output, bit for bit.
+/// ADR 0004 É2 and É6: with the compressor bypassed (its default) and
+/// the limiter not built yet (É7), phase 2 settings leave the phase 1
+/// output untouched, bit for bit, whatever their values (set at once or
+/// changed while running).
 #[test]
-fn phase2_parameters_are_inert_until_their_modules_exist() {
+fn inactive_phase2_modules_leave_the_phase1_output_untouched() {
     use mastering_protocol::{CompField, LimiterField};
 
     let input = signal(20_000);
     let phase1 = busy_state();
     let mut phase2 = phase1;
     for (id, v) in [
-        (ParamId::CHAIN_ORDER, 1.0),
-        (ParamId::comp(CompField::Bypass), 0.0),
+        (ParamId::comp(CompField::Bypass), 1.0),
         (ParamId::comp(CompField::Threshold), -40.0),
         (ParamId::comp(CompField::Ratio), 10.0),
         (ParamId::comp(CompField::Makeup), 12.0),

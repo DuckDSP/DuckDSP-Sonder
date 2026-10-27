@@ -1,0 +1,17 @@
+{
+  "schema_version": 3,
+  "params": {
+    "comp.bypass": 0,
+    "comp.threshold_db": -35,
+    "comp.ratio": 4,
+    "comp.attack_ms": 3,
+    "comp.release_ms": 400,
+    "comp.knee_db": 12,
+    "comp.makeup_db": 6,
+    "comp.detection": 1,
+    "comp.stereo_link": 0,
+    "comp.sc_hpf_on": 1,
+    "comp.sc_hpf_hz": 150,
+    "comp.mix": 50
+  }
+}

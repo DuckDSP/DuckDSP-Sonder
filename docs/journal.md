@@ -188,3 +188,20 @@
   hachages macos-aarch64 sont identiques aux hachages Linux. Le bless
   sur le Mac décalait les métriques d'un ulp à la relecture du JSON :
   `float_roundtrip` activé et test de relecture exacte ajouté.
+- 2026-10-27 — Phase 2, É6 : compresseur. `mastering-dsp::Compressor`
+  (feed-forward, crête ou RMS sur fenêtre glissante de 10 ms, genou
+  quadratique, smooth branching en dB, lien stéréo, passe-haut de
+  sidechain, makeup, mix parallèle ; contourné par défaut et alors
+  inerte au bit près). Moteur : paire EQ / compresseur dans l'ordre de
+  `chain.order`, changement d'ordre par fondu 5 ms + 5 ms avec
+  permutation à l'échantillon près quelle que soit la taille des blocs,
+  réduction de gain dans les relevés. Tests : courbe statique à
+  ±0,05 dB (crête et RMS), constantes d'attaque et de relâchement
+  mesurées à ±5 %, lien 0 / 50 / 100 %, filtre de sidechain, mix 0 % =
+  entrée exacte, bypass et changement d'ordre sans clic, blocs 1…4096
+  identiques, sans allocation. Corpus : 52 cas compresseur (117 au
+  total) ; les 65 cas existants passent sans re-bless ; un genou modifié
+  de 0,005 % fait échouer 33 cas. Suivis d'É5 : `sonder-corpus --strict`
+  (CI via `SONDER_CORPUS_STRICT`, `validate-macos.sh`) et
+  `scripts/mac-import-bundle.sh` (remet `corpus.json` en place avant le
+  checkout d'un bundle sur le Mac).

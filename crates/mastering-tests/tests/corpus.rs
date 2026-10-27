@@ -39,6 +39,11 @@ fn corpus_matches_expected() {
     }
     if unhashed > 0 {
         println!("{unhashed} cases checked on metrics only: no {platform} hash recorded");
+        // CI sets it: a platform it runs on must have every hash.
+        assert!(
+            std::env::var_os("SONDER_CORPUS_STRICT").is_none(),
+            "SONDER_CORPUS_STRICT: {unhashed} cases without a {platform} hash"
+        );
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
