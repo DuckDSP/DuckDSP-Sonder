@@ -216,7 +216,7 @@ pub(crate) fn graph(
     painter.rect_filled(map.rect, 4.0, v.extreme_bg_color);
     let grid = Stroke::new(1.0_f32, v.faint_bg_color.gamma_multiply(2.0));
     let label_color = v.weak_text_color();
-    let font = egui::FontId::proportional(10.0);
+    let font = egui::FontId::proportional(crate::theme::size::CAPTION);
     let minor = Stroke::new(1.0_f32, v.faint_bg_color.gamma_multiply(1.2));
     for f in scale::FREQ_GRID {
         let x = map.x(f);
@@ -324,7 +324,7 @@ pub(crate) fn graph(
             p,
             egui::Align2::CENTER_CENTER,
             (b + 1).to_string(),
-            egui::FontId::proportional(9.0),
+            egui::FontId::proportional(crate::theme::size::CAPTION),
             text,
         );
     }
@@ -336,7 +336,7 @@ pub(crate) fn graph(
                 map.rect.center_top() + egui::vec2(0.0, 8.0),
                 egui::Align2::CENTER_TOP,
                 msg,
-                egui::FontId::proportional(12.0),
+                egui::FontId::proportional(crate::theme::size::CAPTION),
                 v.warn_fg_color,
             );
             ui.ctx().request_repaint();
@@ -356,7 +356,7 @@ pub(crate) fn graph(
             map.rect.right_top() + egui::vec2(-6.0, 4.0),
             egui::Align2::RIGHT_TOP,
             txt,
-            egui::FontId::proportional(11.0),
+            egui::FontId::proportional(crate::theme::size::CAPTION),
             v.text_color(),
         );
     }

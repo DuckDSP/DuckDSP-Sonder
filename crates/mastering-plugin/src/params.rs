@@ -71,6 +71,41 @@ impl PersistField for SchemaVersionCell {
     }
 }
 
+/// Editor zoom saved with the host state (persist key `ui_scale`, an
+/// `f32`). A state without it (written before É10) leaves the default,
+/// 100 %. Read by the editor only; the value is clamped to the editor's
+/// zoom range where it is used.
+#[derive(Debug)]
+pub struct UiScaleCell(AtomicU32);
+
+impl Default for UiScaleCell {
+    fn default() -> Self {
+        Self(AtomicU32::new(1.0f32.to_bits()))
+    }
+}
+
+impl UiScaleCell {
+    #[must_use]
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    pub fn set(&self, scale: f32) {
+        self.0.store(scale.to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl PersistField for UiScaleCell {
+    fn persist_write(&self, buf: &mut Vec<u8>) {
+        self.get().write_field(buf);
+    }
+    fn persist_read(&self, cursor: &mut StateCursor) {
+        if let Some(v) = f32::read_field(cursor) {
+            self.set(v);
+        }
+    }
+}
+
 /// Filter type, in protocol order.
 #[derive(ParamEnum)]
 pub enum FilterTypeParam {
@@ -678,6 +713,11 @@ pub struct SonderParams {
     /// migrate projects written by this one (see [`SchemaVersionCell`]).
     #[persist = "schema_version"]
     pub schema_version: SchemaVersionCell,
+
+    /// Editor zoom, saved with the project so it reopens at the same
+    /// size (É10). Not a parameter: no automation, no undo.
+    #[persist = "ui_scale"]
+    pub ui_scale: UiScaleCell,
 
     /// Output peaks.
     #[meter]

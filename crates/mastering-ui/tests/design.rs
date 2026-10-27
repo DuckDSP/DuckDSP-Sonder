@@ -7,9 +7,13 @@
 
 mod support;
 
+use std::cell::RefCell;
+
 use egui::{Color32, Pos2, Rect, pos2, vec2};
+use mastering_protocol::{EngineState, ParamId};
 use mastering_ui::mock::{MOCK_H, MOCK_W, MockLayout, MockPage, draw_mock};
 use mastering_ui::theme::{self, color};
+use mastering_ui::{AnalysisView, BASE_H, BASE_W, Page, ParamAccess, UiState};
 use support::raster::{self, Canvas};
 
 const ZOOMS: [f32; 3] = [0.75, 1.0, 2.0];
@@ -216,6 +220,68 @@ fn design_captures() {
             if write {
                 std::fs::create_dir_all(&dir).unwrap();
                 let name = format!("{}-{:.0}.png", page.slug(), zoom * 100.0);
+                raster::write_png(&c, &dir.join(name)).unwrap();
+            }
+        }
+    }
+}
+
+/// Parameters for the editor captures: plain values, no host.
+struct Values(RefCell<EngineState>);
+
+impl ParamAccess for Values {
+    fn get_plain(&self, id: ParamId) -> f64 {
+        self.0.borrow().get(id)
+    }
+    fn begin_edit(&self, _: ParamId) {}
+    fn set_plain(&self, id: ParamId, plain: f64) {
+        self.0.borrow_mut().set(id, plain);
+    }
+    fn end_edit(&self, _: ParamId) {}
+    fn request_resize(&self, _: u32, _: u32) -> bool {
+        false
+    }
+}
+
+/// The real editor (É10) in a window of `zoom` × the base size: it
+/// reads its zoom from the window, like in a host.
+fn capture_editor(page: Page, zoom: f32) -> Canvas {
+    let values = Values(RefCell::new(EngineState::default()));
+    let mut st = UiState::default();
+    st.page = page;
+    let view = AnalysisView::default();
+    raster::render_window(
+        &themed_ctx(),
+        BASE_W as f32 * zoom,
+        BASE_H as f32 * zoom,
+        4,
+        color::BG,
+        |ui| mastering_ui::draw(ui, &values, &view, &mut st),
+    )
+}
+
+/// The editor renders at every zoom, filling its window; captures
+/// written next to the mock's when asked.
+#[test]
+fn editor_captures() {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/phase2/editor");
+    let write = std::env::var_os("SONDER_WRITE_CAPTURES").is_some();
+    for page in Page::ALL {
+        for zoom in ZOOMS {
+            let c = capture_editor(page, zoom);
+            assert_eq!(c.width, (BASE_W as f32 * zoom).round() as usize);
+            // The frame covers the window: the corners are the
+            // background gradient, not the clear colour.
+            assert_ne!(c.get(c.width - 2, c.height - 2), Color32::BLACK);
+            if write {
+                std::fs::create_dir_all(&dir).unwrap();
+                let slug = match page {
+                    Page::Eq => "eq",
+                    Page::Compressor => "compressor",
+                    Page::Limiter => "limiter",
+                };
+                let name = format!("{slug}-{:.0}.png", zoom * 100.0);
                 raster::write_png(&c, &dir.join(name)).unwrap();
             }
         }

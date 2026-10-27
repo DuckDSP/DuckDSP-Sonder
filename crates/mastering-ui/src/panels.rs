@@ -1,13 +1,14 @@
-//! Header, module chain with meters, and the selected band's controls.
+//! Parameter controls: the selected EQ band's, and the compressor's and
+//! limiter's (plain rows until their panels, É10c and É10d).
 
-use egui::{Color32, RichText};
-use mastering_protocol::{EqField, FilterType, ParamId, Slope};
+use egui::RichText;
+use mastering_protocol::{
+    CompField, EqField, FilterType, LimiterField, ParamId, ParamKind, Slope, Unit,
+};
 
 use crate::eq_view::BAND_COLORS;
 use crate::scale;
-use crate::{
-    METER_FLOOR_DB, MeterDisplay, ParamAccess, UiState, ZOOM_STEPS, read_band, set_once, set_scale,
-};
+use crate::{ParamAccess, UiState, read_band, set_once};
 
 /// A numeric control bound to a parameter. Dragging is one host edit
 /// from press to release; a typed value is one edit on its own.
@@ -78,59 +79,6 @@ fn param_combo(
         });
 }
 
-pub(crate) fn header(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut UiState) {
-    egui::Panel::top("sonder-header")
-        .exact_size(30.0)
-        .show_inside(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.add_space(8.0);
-                ui.label(RichText::new("SONDER").strong());
-                ui.label(RichText::new("DuckDSP").weak().small());
-                ui.add_space(16.0);
-                param_toggle(ui, params, ParamId::GLOBAL_BYPASS, "Bypass", false)
-                    .on_hover_text("Bypass global (fondu sans clic)");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(20.0); // keep clear of the resize grip column
-                    for &z in ZOOM_STEPS.iter().rev() {
-                        let selected = (st.scale - z).abs() < 0.02;
-                        if ui
-                            .selectable_label(selected, format!("{:.0}%", z * 100.0))
-                            .clicked()
-                        {
-                            set_scale(params, st, z);
-                        }
-                    }
-                });
-            });
-        });
-}
-
-/// Peak meter, -60..0 dBFS, red above -0.1 dBFS. `db` is the shown
-/// level (ballistics applied by [`MeterDisplay`]).
-fn meter(ui: &mut egui::Ui, db: f32, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, height), egui::Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
-    let fill = ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0);
-    let top = rect.bottom() - fill * rect.height();
-    let color = if db > -0.1 {
-        Color32::from_rgb(0xE5, 0x4B, 0x4B)
-    } else if db > -6.0 {
-        Color32::from_rgb(0xE5, 0xC0, 0x4B)
-    } else {
-        Color32::from_rgb(0x5B, 0xC0, 0x6E)
-    };
-    p.rect_filled(
-        egui::Rect::from_min_max(egui::pos2(rect.left(), top), rect.right_bottom()),
-        2.0,
-        color,
-    );
-    if db > f32::NEG_INFINITY {
-        // Still falling.
-        ui.ctx().request_repaint();
-    }
-}
-
 /// A loudness or level value, `-` while there is none.
 #[must_use]
 pub(crate) fn format_level(v: f32) -> String {
@@ -139,125 +87,6 @@ pub(crate) fn format_level(v: f32) -> String {
     } else {
         "-".to_owned()
     }
-}
-
-/// Loudness and true-peak read-outs, with the reset button.
-fn readouts(ui: &mut egui::Ui, m: &MeterDisplay, st: &mut UiState) {
-    let warn = Color32::from_rgb(0xE5, 0x4B, 0x4B);
-    egui::Grid::new("sonder-loudness")
-        .num_columns(2)
-        .spacing(egui::vec2(6.0, 1.0))
-        .show(ui, |ui| {
-            let row = |ui: &mut egui::Ui, name: &str, value: String, tip: &str| {
-                ui.label(RichText::new(name).small().weak())
-                    .on_hover_text(tip);
-                ui.label(RichText::new(value).small().monospace());
-                ui.end_row();
-            };
-            row(
-                ui,
-                "M",
-                format_level(m.momentary_lufs),
-                "Momentary (400 ms), LUFS",
-            );
-            row(
-                ui,
-                "S",
-                format_level(m.short_term_lufs),
-                "Short-term (3 s), LUFS",
-            );
-            row(ui, "I", format_level(m.integrated_lufs), "Intégré, LUFS");
-            row(
-                ui,
-                "LRA",
-                format!("{:.1}", m.loudness_range_lu),
-                "Loudness range, LU",
-            );
-            ui.label(RichText::new("TP").small().weak())
-                .on_hover_text("True peak maximal de la sortie, dBTP");
-            let tp = RichText::new(format_level(m.true_peak_max_db))
-                .small()
-                .monospace();
-            ui.label(if m.true_peak_max_db > -1.0 {
-                tp.color(warn)
-            } else {
-                tp
-            });
-            ui.end_row();
-        });
-    ui.horizontal(|ui| {
-        if ui
-            .small_button("Réinit.")
-            .on_hover_text("Remettre à zéro l'intégré, la LRA, le true peak max et les écrêtages")
-            .clicked()
-        {
-            st.meter_reset = true;
-        }
-        if m.clipped > 0 {
-            ui.label(
-                RichText::new(format!("clip {}", m.clipped))
-                    .small()
-                    .color(warn),
-            )
-            .on_hover_text("Échantillons de sortie à 0 dBFS ou plus");
-        }
-    });
-}
-
-pub(crate) fn chain(
-    ui: &mut egui::Ui,
-    params: &dyn ParamAccess,
-    meters: &MeterDisplay,
-    st: &mut UiState,
-) {
-    egui::Panel::left("sonder-chain")
-        .exact_size(150.0)
-        .show_inside(ui, |ui| {
-            ui.add_space(6.0);
-            ui.label(RichText::new("Chaîne").weak().small());
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    param_toggle(ui, params, ParamId::EQ_BYPASS, "EQ", true)
-                        .on_hover_text("Activer / contourner l'EQ");
-                    ui.label(RichText::new("8 bandes").weak().small());
-                });
-            });
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label("Sortie");
-                param_drag(ui, params, ParamId::OUTPUT_GAIN, |v| {
-                    egui::DragValue::new(v)
-                        .range(-24.0..=24.0)
-                        .speed(0.05)
-                        .fixed_decimals(1)
-                        .suffix(" dB")
-                })
-                .on_hover_text("Gain de sortie. Glisser ou double-cliquer pour saisir.");
-            });
-            ui.add_space(8.0);
-            // Room below for the labels and the loudness read-outs.
-            let h = (ui.available_height() - 130.0).clamp(40.0, 200.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("IN").small());
-                    ui.horizontal(|ui| {
-                        meter(ui, meters.in_db[0], h);
-                        meter(ui, meters.in_db[1], h);
-                    });
-                });
-                ui.add_space(12.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("OUT").small());
-                    ui.horizontal(|ui| {
-                        meter(ui, meters.out_db[0], h);
-                        meter(ui, meters.out_db[1], h);
-                    });
-                });
-            });
-            ui.add_space(4.0);
-            readouts(ui, meters, st);
-        });
 }
 
 pub(crate) fn band_panel(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut UiState) {
@@ -343,4 +172,67 @@ pub(crate) fn band_panel(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut U
                 });
             });
         });
+}
+
+fn unit_suffix(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Decibels => " dB",
+        Unit::Hertz => " Hz",
+        Unit::Milliseconds => " ms",
+        Unit::Ratio => ":1",
+        Unit::Percent => " %",
+        Unit::None => "",
+    }
+}
+
+/// One row per parameter, its control chosen by its kind.
+fn rows(ui: &mut egui::Ui, params: &dyn ParamAccess, ids: &[ParamId]) {
+    egui::Grid::new(("sonder-rows", ids[0].index()))
+        .num_columns(2)
+        .spacing(egui::vec2(24.0, 10.0))
+        .show(ui, |ui| {
+            for &id in ids {
+                let spec = id.spec();
+                let name = spec
+                    .name
+                    .trim_start_matches("Comp ")
+                    .trim_start_matches("Limiter ");
+                ui.label(RichText::new(name).color(crate::theme::color::TEXT_DIM));
+                match spec.kind {
+                    ParamKind::Float { min, max, .. } => {
+                        let suffix = unit_suffix(spec.unit);
+                        param_drag(ui, params, id, |v| {
+                            egui::DragValue::new(v)
+                                .range(min..=max)
+                                .speed((max - min) / 400.0)
+                                .max_decimals(2)
+                                .suffix(suffix)
+                        });
+                    }
+                    ParamKind::Bool { .. } => {
+                        param_toggle(ui, params, id, "On", false);
+                    }
+                    ParamKind::Enum { variants, .. } => {
+                        param_combo(ui, params, id, variants, 120.0);
+                    }
+                }
+                ui.end_row();
+            }
+        });
+}
+
+pub(crate) fn comp_controls(ui: &mut egui::Ui, params: &dyn ParamAccess) {
+    let ids: Vec<ParamId> = CompField::ALL[1..]
+        .iter()
+        .map(|&f| ParamId::comp(f))
+        .collect();
+    rows(ui, params, &ids);
+}
+
+pub(crate) fn limiter_controls(ui: &mut egui::Ui, params: &dyn ParamAccess) {
+    let ids: Vec<ParamId> = LimiterField::ALL[1..]
+        .iter()
+        .map(|&f| ParamId::limiter(f))
+        .collect();
+    rows(ui, params, &ids);
 }

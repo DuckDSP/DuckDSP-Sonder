@@ -49,6 +49,14 @@ impl ParamAccess for HostParams<'_> {
     fn request_resize(&self, w: u32, h: u32) -> bool {
         self.0.request_resize(w, h)
     }
+
+    fn saved_scale(&self) -> f32 {
+        self.0.params().ui_scale.get()
+    }
+
+    fn save_scale(&self, scale: f32) {
+        self.0.params().ui_scale.set(scale);
+    }
 }
 
 pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
@@ -57,7 +65,14 @@ pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
     let shared = params.analysis.clone();
     let (min_w, min_h) = mastering_ui::size_for_scale(MIN_SCALE);
     let (max_w, max_h) = mastering_ui::size_for_scale(MAX_SCALE);
-    EguiEditor::new(params, (BASE_W, BASE_H), move |ui, ctx| {
+    // Open at the size saved with the project (clamped to the zoom
+    // range, so never under the minimum of the truce-au resize patch).
+    let initial = mastering_ui::size_for_scale(params.ui_scale.get());
+    let mut themed = false;
+    EguiEditor::new(params, initial, move |ui, ctx| {
+        if !std::mem::replace(&mut themed, true) {
+            mastering_ui::theme::apply(ui.ctx(), truce_font::JETBRAINS_MONO);
+        }
         // Built on the first frame, so a closure built but never shown
         // does not keep the rings fed.
         let reader = reader.get_or_insert_with(|| AnalysisReader::new(shared.clone()));

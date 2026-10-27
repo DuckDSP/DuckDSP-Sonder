@@ -1020,3 +1020,21 @@ fn output_is_late_by_the_reported_latency() {
         }
     }
 }
+
+/// É10: the editor zoom is saved with the project, and a project
+/// written before it (no `ui_scale` entry) opens at 100 %.
+#[test]
+fn editor_zoom_is_saved_with_the_state() {
+    let plugin = Plugin::create();
+    assert_eq!(plugin.params().ui_scale.get(), 1.0);
+    plugin.params().ui_scale.set(1.5);
+    let saved = truce_core::state::snapshot_plugin(&plugin);
+
+    let mut other = Plugin::create();
+    truce_core::state::restore_plugin(&mut other, &saved).expect("state loads");
+    assert_eq!(other.params().ui_scale.get(), 1.5);
+
+    let mut old = Plugin::create();
+    truce_core::state::restore_plugin(&mut old, &phase1_state(0.0)).expect("phase 1 state loads");
+    assert_eq!(old.params().ui_scale.get(), 1.0);
+}
