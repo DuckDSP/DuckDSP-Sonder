@@ -224,3 +224,22 @@
   mesuré sur le rendu. Suivis d'É6 inclus : flush de l'enveloppe du
   compresseur sous 1e-30, migration v2→v3 qui écarte les clés `comp.*`
   et `limiter.*`, `sonder-corpus` lit `SONDER_CORPUS_STRICT`.
+- 2026-10-27 — Phase 2, É8 : adaptateur plugin v3. Aucun changement de
+  code moteur ou plugin : les paramètres viennent d'É2 et la latence
+  d'É7. Tests du plugin à travers le driver truce :
+  - avec EQ, compresseur et limiteur actifs (entrée +9 dB), et des
+    automations de bypass, d'ordre, de détection 8×, de plafond et de gain
+    de sortie > 0, la sortie égale le rendu hors ligne à ±1e-6, à 44,1 et
+    96 kHz, sur la grille comme hors de la grille (planning du chunker) ;
+  - la sortie est en retard exactement de la latence annoncée ;
+  - la latence est juste dès le premier prepare et suit chaque
+    changement de fréquence sur une même instance ;
+  - rt-paranoid avec les dynamiques en marche à 96 kHz.
+  Le truce-au vendoré n'a pas besoin de patch : il amorce sa latence à
+  la création, la relit au reset et la notifie à l'hôte quand elle
+  change. Contrôle Logic de 10 minutes
+  (`docs/phase2-logic-checklist.md`, `scripts/phase2-validation.sh`) :
+  projet de phase 1 rouvert à l'identique, bounce avec le limiteur actif
+  comparé au rendu hors ligne (aligné à l'échantillon, sous −90 dBFS) et
+  true peak du bounce mesuré au plafond près.
+

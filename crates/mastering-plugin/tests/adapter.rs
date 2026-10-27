@@ -424,6 +424,10 @@ fn busy_changes() -> Vec<(usize, ParamId, f64)> {
 /// Reference: the offline renderer, with the same changes at the same
 /// sample positions.
 fn offline(input: &[Vec<f32>], changes: &[(usize, ParamId, f64)]) -> StereoAudio {
+    offline_at(input, changes, SR)
+}
+
+fn offline_at(input: &[Vec<f32>], changes: &[(usize, ParamId, f64)], sr: f64) -> StereoAudio {
     let audio = StereoAudio {
         left: input[0].clone(),
         right: input[1].clone(),
@@ -443,7 +447,7 @@ fn offline(input: &[Vec<f32>], changes: &[(usize, ParamId, f64)]) -> StereoAudio
     }
     render(
         &audio,
-        SR,
+        sr,
         &state,
         &RenderOptions {
             block_size: 4096,
@@ -462,12 +466,21 @@ fn run_plugin(
     block: usize,
     changes: &[(usize, ParamId, f64)],
 ) -> Vec<Vec<f32>> {
+    run_plugin_at(input, block, changes, SR)
+}
+
+fn run_plugin_at(
+    input: &[Vec<f32>],
+    block: usize,
+    changes: &[(usize, ParamId, f64)],
+    sr: f64,
+) -> Vec<Vec<f32>> {
     let frames = input[0].len();
     let result = driver!(Plugin)
-        .sample_rate(SR)
+        .sample_rate(sr)
         .channels(2)
         .block_size(block)
-        .duration(Duration::from_secs_f64(frames as f64 / SR))
+        .duration(Duration::from_secs_f64(frames as f64 / sr))
         .input(InputSource::Buffer(input.to_vec()))
         .script(|s| {
             let mut pos = 0;
@@ -534,6 +547,75 @@ fn plugin_output_equals_offline_render() {
         let err = max_error(&run_plugin(&input, block, &changes), &expected);
         // Normalized <-> plain conversion is the only extra step.
         assert!(err <= 1e-6, "block {block}: max error {err}");
+    }
+}
+
+/// Every phase 2 module running: EQ, compressor and limiter (hot input,
+/// so it limits), with changes on the 4096 grid to their bypasses, the
+/// order of the pair, the 8x detection, the ceiling and an output gain
+/// above 0 dB (capped while the limiter runs, option B).
+fn busy_changes_v3() -> Vec<(usize, ParamId, f64)> {
+    use mastering_protocol::{CompField, LimiterField};
+    let mut c = busy_changes();
+    c.retain(|&(at, ..)| at == 0);
+    c.extend([
+        (0, ParamId::comp(CompField::Bypass), 0.0),
+        (0, ParamId::comp(CompField::Threshold), -24.0),
+        (0, ParamId::comp(CompField::Ratio), 4.0),
+        (0, ParamId::comp(CompField::Makeup), 6.0),
+        (0, ParamId::limiter(LimiterField::Bypass), 0.0),
+        (0, ParamId::limiter(LimiterField::Input), 9.0),
+        (4096, ParamId::OUTPUT_GAIN, 4.0),
+        (8192, ParamId::limiter(LimiterField::TpOversampling), 1.0),
+        (12_288, ParamId::CHAIN_ORDER, 1.0),
+        (16_384, ParamId::limiter(LimiterField::Ceiling), -3.0),
+        (20_480, ParamId::comp(CompField::Bypass), 1.0),
+        (24_576, ParamId::limiter(LimiterField::Bypass), 1.0),
+        (28_672, ParamId::limiter(LimiterField::Bypass), 0.0),
+        (32_768, ParamId::GLOBAL_BYPASS, 1.0),
+        (36_864, ParamId::GLOBAL_BYPASS, 0.0),
+    ]);
+    c
+}
+
+/// ADR 0004 É8: with the real phase 2 modules running, the plugin still
+/// equals the offline render (latency included: neither compensates), at
+/// 44.1 and 96 kHz.
+#[test]
+fn plugin_with_every_module_equals_offline_render() {
+    let changes = busy_changes_v3();
+    let input = test_signal(40_960);
+    for sr in [44_100.0, 96_000.0] {
+        let expected = offline_at(&input, &changes, sr);
+        // The limiter does limit: the reference is not the dry input.
+        let peak = expected.left[..20_000]
+            .iter()
+            .fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak < 0.95, "{sr} Hz: peak {peak}");
+        for block in [64usize, 512, SCRATCH_FRAMES, 4096] {
+            let err = max_error(&run_plugin_at(&input, block, &changes, sr), &expected);
+            assert!(err <= 1e-6, "{sr} Hz block {block}: max error {err}");
+        }
+    }
+}
+
+/// The same with the changes off the block grid: each one applies where
+/// truce's chunker puts it (`as_applied`), modules running or not.
+#[test]
+fn every_module_follows_the_documented_schedule_off_grid() {
+    let changes: Vec<(usize, ParamId, f64)> = busy_changes_v3()
+        .into_iter()
+        .map(|(at, id, v)| (if at == 0 { 0 } else { at - 4096 + 1_234 }, id, v))
+        .collect();
+    let min_sub = Plugin::info().automation.min_subblock_samples as usize;
+    let input = test_signal(40_960);
+    for sr in [44_100.0, 96_000.0] {
+        for block in [64usize, 512, 4096] {
+            let got = run_plugin_at(&input, block, &changes, sr);
+            let schedule = as_applied(&changes, block, min_sub);
+            let err = max_error(&got, &offline_at(&input, &schedule, sr));
+            assert!(err <= 1e-6, "{sr} Hz block {block}: max error {err}");
+        }
     }
 }
 
@@ -818,6 +900,38 @@ mod realtime {
         assert!(a.meters.take().in_peak[0] > 0.0);
     }
 
+    /// The compressor and the limiter running and limiting (8x detection
+    /// switched on and off, the limiter bypassed and woken up, which
+    /// replays its delay line) at 96 kHz: nothing allocates or locks.
+    #[test]
+    fn dynamics_running_allocate_nothing() {
+        use mastering_protocol::{CompField, LimiterField};
+
+        let id = |p: ParamId| p.spec().host_id;
+        truce_test::assert_realtime_clean(|| {
+            driver!(Plugin)
+                .sample_rate(96_000.0)
+                .channels(2)
+                .block_size(512)
+                .duration(Duration::from_millis(400))
+                .input(InputSource::Constant(0.9))
+                .script(|s| {
+                    s.set_param(id(ParamId::comp(CompField::Bypass)), 0.0);
+                    s.set_param(id(ParamId::limiter(LimiterField::Bypass)), 0.0);
+                    s.set_param(id(ParamId::limiter(LimiterField::Input)), 12.0);
+                    s.wait_ms(50);
+                    s.set_param(id(ParamId::limiter(LimiterField::TpOversampling)), 1.0);
+                    s.wait_ms(50);
+                    s.set_param(id(ParamId::limiter(LimiterField::Bypass)), 1.0);
+                    s.wait_ms(50);
+                    s.set_param(id(ParamId::limiter(LimiterField::Bypass)), 0.0);
+                    s.wait_ms(50);
+                    s.set_param(id(ParamId::CHAIN_ORDER), 1.0);
+                })
+                .run()
+        });
+    }
+
     fn glue(smoke: impl FnOnce() -> u32) -> u32 {
         let prev = truce::rt::check_dealloc();
         truce::rt::set_check_dealloc(true);
@@ -853,14 +967,56 @@ fn reported_latency_is_the_lookahead() {
     use mastering_protocol::LimiterField;
     use truce::prelude::{AudioConfig, PluginLogic};
 
+    let d = |sr: f64| mastering_dsp::limiter::latency_for(sr) as u32;
     for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
         let params = SonderParams::default();
         let mut dsp = SonderDsp::default();
         Sonder::reset(&mut dsp, &params, &AudioConfig::new(sr, 512));
-        let d = mastering_dsp::limiter::latency_for(sr) as u32;
-        assert_eq!(Sonder::latency(&dsp), d, "{sr} Hz");
+        // At the first prepare, before any process: what the AU wrapper
+        // caches for the host when it initializes (truce-au `cb_reset`).
+        assert_eq!(Sonder::latency(&dsp), d(sr), "{sr} Hz");
         params.set_plain(ParamId::limiter(LimiterField::Bypass).spec().host_id, 0.0);
         Sonder::reset(&mut dsp, &params, &AudioConfig::new(sr, 512));
-        assert_eq!(Sonder::latency(&dsp), d, "{sr} Hz, limiter on");
+        assert_eq!(Sonder::latency(&dsp), d(sr), "{sr} Hz, limiter on");
+    }
+
+    // Before any prepare (the AU wrapper's `cb_create` seed): the engine
+    // starts prepared for 48 kHz.
+    assert_eq!(Sonder::latency(&SonderDsp::default()), d(48_000.0));
+
+    // One instance moved between rates, as a host does: the latency
+    // follows each prepare.
+    let params = SonderParams::default();
+    let mut dsp = SonderDsp::default();
+    for sr in [44_100.0, 96_000.0, 44_100.0, 192_000.0] {
+        Sonder::reset(&mut dsp, &params, &AudioConfig::new(sr, 256));
+        assert_eq!(Sonder::latency(&dsp), d(sr), "{sr} Hz");
+    }
+}
+
+/// Through the host driver at 44.1 and 96 kHz: the output is late by
+/// exactly the latency the plugin reports, limiter running or not.
+#[test]
+fn output_is_late_by_the_reported_latency() {
+    use mastering_protocol::LimiterField;
+
+    for sr in [44_100.0, 96_000.0] {
+        for limiter_on in [false, true] {
+            let mut x = vec![0.0f32; 4096];
+            x[1000] = 0.5;
+            let changes = if limiter_on {
+                vec![(0, ParamId::limiter(LimiterField::Bypass), 0.0)]
+            } else {
+                vec![]
+            };
+            let out = run_plugin_at(&[x.clone(), x], 512, &changes, sr);
+            let at = out[0]
+                .iter()
+                .position(|&v| v != 0.0)
+                .expect("impulse comes out");
+            let d = mastering_dsp::limiter::latency_for(sr);
+            assert_eq!(at, 1000 + d, "{sr} Hz, limiter {limiter_on}");
+            assert_eq!(out[0][at], 0.5);
+        }
     }
 }

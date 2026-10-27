@@ -1,0 +1,22 @@
+{
+  "schema_version": 3,
+  "params": {
+    "eq.band1.enabled": 1,
+    "eq.band1.type": 4,
+    "eq.band1.freq_hz": 80,
+    "eq.band1.slope": 3,
+    "eq.band2.enabled": 1,
+    "eq.band2.type": 0,
+    "eq.band2.freq_hz": 1000,
+    "eq.band2.gain_db": 6,
+    "eq.band2.q": 1,
+    "eq.band3.enabled": 1,
+    "eq.band3.type": 2,
+    "eq.band3.freq_hz": 8000,
+    "eq.band3.gain_db": -3,
+    "output.gain_db": 2,
+    "comp.bypass": 0,
+    "limiter.bypass": 0,
+    "limiter.input_db": 12
+  }
+}
