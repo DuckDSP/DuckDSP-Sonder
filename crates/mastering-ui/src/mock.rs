@@ -987,7 +987,7 @@ fn eq_editor(p: &Painter, r: Rect) {
         } else {
             rounded(p, pr, radius::CONTROL, color::RAISED, color::BORDER);
         }
-        let dot = pos2(pr.left() + 18.0, pr.center().y);
+        let dot = pos2(pr.left() + 15.0, pr.center().y);
         if b.enabled {
             p.circle_filled(dot, 7.0, col);
             p.circle_stroke(
@@ -1005,7 +1005,7 @@ fn eq_editor(p: &Painter, r: Rect) {
         };
         value(
             p,
-            pos2(pr.left() + 33.0, pr.center().y),
+            pos2(pr.left() + 28.0, pr.center().y),
             Align2::LEFT_CENTER,
             &format!("{}", i + 1),
             size::BODY,
@@ -1013,7 +1013,7 @@ fn eq_editor(p: &Painter, r: Rect) {
         );
         text(
             p,
-            pos2(pr.left() + 50.0, pr.center().y),
+            pos2(pr.left() + 42.0, pr.center().y),
             Align2::LEFT_CENTER,
             if b.enabled {
                 match FilterType::NAMES[b.kind as usize] {
