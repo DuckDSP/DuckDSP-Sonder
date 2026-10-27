@@ -254,3 +254,5 @@
   présent dans le graphe de truce, en dépendance de dev). Rien de branché
   dans le plugin : l'éditeur actuel ne change pas. En attente de l'accord
   de Vincent avant É10.
+
+- É9 (PR A, révision) : maquette refaite dans une direction plus « premium » demandée par Vincent (inspiration FabFilter) : fenêtre 1100 × 660, en-tête aéré, cartes de chaîne, panneau de détail de bande, boutons rotatifs avec cases de valeur, échelle GR unique par graphe, spectre plus discret.

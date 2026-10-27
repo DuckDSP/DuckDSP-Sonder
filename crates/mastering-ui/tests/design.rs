@@ -22,7 +22,7 @@ fn themed_ctx() -> egui::Context {
 
 fn capture(page: MockPage, zoom: f32) -> Canvas {
     raster::render(&themed_ctx(), MOCK_W, MOCK_H, zoom, 2, color::BG, |ui| {
-        draw_mock(ui, page);
+        draw_mock(ui, page, zoom);
     })
 }
 
@@ -178,7 +178,7 @@ fn every_page_renders_its_editor() {
     let mut editors = Vec::new();
     for page in MockPage::ALL {
         let c = capture(page, 1.0);
-        assert_eq!((c.width, c.height), (1000, 620));
+        assert_eq!((c.width, c.height), (1100, 660));
         // The meter column is the same on every page.
         let col = |c: &Canvas| -> Vec<[u8; 4]> {
             let m = l.meters;

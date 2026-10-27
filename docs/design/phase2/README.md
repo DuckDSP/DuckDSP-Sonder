@@ -16,7 +16,7 @@ SONDER_WRITE_CAPTURES=1 cargo test -p mastering-ui --test design design_captures
 | Compresseur | [compressor-75](compressor-75.png) | [compressor-100](compressor-100.png) | [compressor-200](compressor-200.png) |
 | Limiteur | [limiter-75](limiter-75.png) | [limiter-100](limiter-100.png) | [limiter-200](limiter-200.png) |
 
-## Disposition (1000 × 620 points à 100 %)
+## Disposition (1100 × 660 points à 100 %)
 
 - **En-tête** : nom, navigateur de presets (précédent / suivant), A/B et
   copie A→B, annuler / rétablir (É11), bypass global, zoom.
