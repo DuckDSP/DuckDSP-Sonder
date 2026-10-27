@@ -16,6 +16,7 @@ pub mod gain;
 pub mod limiter;
 pub mod smoother;
 pub mod true_peak;
+mod true_peak_x8;
 
 pub use compressor::Compressor;
 pub use eq::{ParametricEq, eq_magnitude_db};

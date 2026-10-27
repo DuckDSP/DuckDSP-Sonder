@@ -256,3 +256,5 @@
   de Vincent avant É10.
 
 - É9 (PR A, révision) : maquette refaite dans une direction plus « premium » demandée par Vincent (inspiration FabFilter) : fenêtre 1100 × 660, en-tête aéré, cartes de chaîne, panneau de détail de bande, boutons rotatifs avec cases de valeur, échelle GR unique par graphe, spectre plus discret.
+
+- É9 (PR B) : filtre 8× plus plat. Table équiripple de 64 coefficients par phase (scripts/design-x8-filter.py, Remez 512 coefficients) : ondulation ±0,011 dB jusqu'à 0,47 fs, réjection −78 dB dès 0,53 fs. Le 4× reste identique au bit près, et le limiteur garde une rampe d'attaque séparée pour le 8×. Dépassement du plafond en 8× < +0,16 dB sur la batterie d'É7. Six cas 8× du corpus ont été rebénis sur Linux ; il reste à les bénir sur Mac.
