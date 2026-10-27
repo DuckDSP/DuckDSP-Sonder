@@ -184,3 +184,7 @@
   `--list`, `--write-wav`). Un gain de sortie +0,01 dB fait échouer le
   corpus par les métriques et par le hachage ; un Q de cloche ×1,0001
   le fait échouer par le hachage (44 cas).
+  Validation Mac : 184 tests, auval strict, corpus vert ; les 65
+  hachages macos-aarch64 sont identiques aux hachages Linux. Le bless
+  sur le Mac décalait les métriques d'un ulp à la relecture du JSON :
+  `float_roundtrip` activé et test de relecture exacte ajouté.

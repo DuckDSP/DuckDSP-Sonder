@@ -216,3 +216,15 @@ fn expected_values_keep_the_invariants() {
         assert_eq!(hashes(block), hashes("pink/eight-bands"), "{block}");
     }
 }
+
+/// Reading and rewriting the expected values changes nothing: a bless
+/// on another platform must not move stored metrics by an ulp (serde_json
+/// parses floats exactly only with `float_roundtrip`).
+#[test]
+fn expected_file_round_trips_exactly() {
+    let text = std::fs::read_to_string(fingerprint::expected_path()).unwrap();
+    let parsed: ExpectedFile = serde_json::from_str(&text).unwrap();
+    let mut again = serde_json::to_string_pretty(&parsed).unwrap();
+    again.push('\n');
+    assert!(again == text, "corpus.json does not round-trip");
+}
