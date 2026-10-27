@@ -311,8 +311,9 @@ fn overshoot_at_16x_is_measured() {
             println!("  {os:?} {name:>12}: {over:+.3} dB");
             // Measured 27/10/2026; the sines above 0.45 fs are where the
             // 4x interpolator is blind. The 64-tap 8x filter (É9) brings
-            // every signal under +0.16 dB; what is left near 0.45 fs is
-            // the gap between its 8 points (cos(π/8 · 0.45) = −0.14 dB).
+            // every signal under +0.16 dB on this meter, but this Kaiser
+            // 16x meter itself rolls off near 0.45 fs: the ideal (FFT)
+            // reconstruction reads more, see ADR 0004 §3.4.
             let bound = match os {
                 TpOversampling::X4 => 2.5,
                 TpOversampling::X8 => 0.25,
