@@ -2,9 +2,17 @@
 //! thread, from frames read out of the audio → UI rings; never on the
 //! audio thread. Allocates in `new` only.
 //!
-//! Each update takes the latest `fft_size` frames, averages the channels
-//! ((L + R) / 2), applies a Hann window and a real FFT, then reads the
-//! power in a 1/6-octave band around each display point. Two choices make
+//! Each update takes the latest `fft_size` frames, applies a Hann window
+//! and a real FFT to each channel, and averages the channels' **powers**
+//! per bin ((|L|² + |R|²) / 2): content in opposite phase on the two
+//! sides shows as it sounds instead of cancelling, a signal on one side
+//! only reads 3 dB down (not 6), and a mono signal reads its own level.
+//! It then reads the power in a 1/6-octave band around each display
+//! point. Where that band is narrower than the window's main lobe (the
+//! low end: below about 250 Hz at 48 kHz), neighbouring points would read
+//! the same bins and the curve would show steps: there, the value is
+//! interpolated in dB, along the frequency axis, between the
+//! main-lobe-wide sums centred on the two nearest bins. Two choices make
 //! the picture read like FabFilter's or iZotope's:
 //!
 //! - **Level**: the band power is divided by the window's noise
@@ -62,14 +70,24 @@ pub struct SpectrumAnalyzer {
     power: Vec<f64>,
     sample_rate: f64,
     freqs: Vec<f32>,
-    /// Bin range `[lo, hi]` of each point's band.
-    bands: Vec<(usize, usize)>,
+    /// How each point reads the bins.
+    points: Vec<Point>,
     /// Tilt of each point, dB.
     tilt: Vec<f32>,
     tilt_db_per_oct: f64,
     display: Vec<f32>,
     release_db_per_s: f32,
     fresh: bool,
+}
+
+/// What a display point reads.
+#[derive(Debug, Clone, Copy)]
+enum Point {
+    /// Sum of bins `[lo, hi]`: its 1/6-octave band.
+    Band(usize, usize),
+    /// Between the main-lobe sums centred on bins `k` and `k + 1`, at
+    /// `frac` (0 = on `k`) along the frequency axis.
+    Between(usize, f32),
 }
 
 impl std::fmt::Debug for SpectrumAnalyzer {
@@ -110,7 +128,7 @@ impl SpectrumAnalyzer {
             power: vec![0.0; bins],
             sample_rate,
             freqs: Vec::new(),
-            bands: Vec::new(),
+            points: Vec::new(),
             tilt: Vec::new(),
             tilt_db_per_oct: 4.5,
             display: Vec::new(),
@@ -131,22 +149,33 @@ impl SpectrumAnalyzer {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let count = (octaves * POINTS_PER_OCTAVE).floor() as usize + 1;
         self.freqs.clear();
-        self.bands.clear();
+        self.points.clear();
+        let half = 2f64.powf(BAND_OCTAVES / 2.0);
         for i in 0..count {
             #[allow(clippy::cast_precision_loss)]
             let f = MIN_FREQ * 2f64.powf(i as f64 / POINTS_PER_OCTAVE);
-            let half = 2f64.powf(BAND_OCTAVES / 2.0);
+            let at = f / bin_hz;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let (centre, lo, hi) = (
-                (f / bin_hz).round() as usize,
+            let (lo, hi) = (
                 (f / half / bin_hz).floor() as usize,
                 (f * half / bin_hz).ceil() as usize,
             );
-            let lo = lo.min(centre.saturating_sub(MAIN_LOBE_BINS)).max(1);
-            let hi = hi.max(centre + MAIN_LOBE_BINS).min(last_bin);
+            let point = if hi - lo < 2 * MAIN_LOBE_BINS + 1 {
+                // Band narrower than the main lobe.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let k =
+                    (at.floor() as usize).clamp(MAIN_LOBE_BINS + 1, last_bin - MAIN_LOBE_BINS - 1);
+                // Position on the log frequency axis between the two bins.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+                let frac = ((at / k as f64).ln() / ((k + 1) as f64 / k as f64).ln()).clamp(0.0, 1.0)
+                    as f32;
+                Point::Between(k, frac)
+            } else {
+                Point::Band(lo.max(1), hi.min(last_bin))
+            };
             #[allow(clippy::cast_possible_truncation)]
             self.freqs.push(f as f32);
-            self.bands.push((lo, hi));
+            self.points.push(point);
         }
         self.display = vec![FLOOR_DB; count];
         self.set_tilt(self.tilt_db_per_oct);
@@ -218,31 +247,52 @@ impl SpectrumAnalyzer {
             left.len() >= n && right.len() >= n,
             "spectrum update needs {n} frames"
         );
-        for (i, x) in self.input.iter_mut().enumerate() {
-            let s = 0.5 * (left[i] + right[i]);
-            *x = if s.is_finite() {
-                s * self.window[i]
-            } else {
-                0.0
-            };
-        }
-        if self
-            .fft
-            .process_with_scratch(&mut self.input, &mut self.output, &mut self.scratch)
-            .is_err()
-        {
-            return;
-        }
+        // Mean of the two channels' powers; a mono signal reads A².
         #[allow(clippy::cast_precision_loss)]
-        let scale = (4.0 / n as f64).powi(2);
-        for (p, c) in self.power.iter_mut().zip(&self.output) {
-            *p = (f64::from(c.re).powi(2) + f64::from(c.im).powi(2)) * scale;
+        let scale = 0.5 * (4.0 / n as f64).powi(2);
+        self.power.fill(0.0);
+        for side in [left, right] {
+            for (i, x) in self.input.iter_mut().enumerate() {
+                let s = side[i];
+                *x = if s.is_finite() {
+                    s * self.window[i]
+                } else {
+                    0.0
+                };
+            }
+            if self
+                .fft
+                .process_with_scratch(&mut self.input, &mut self.output, &mut self.scratch)
+                .is_err()
+            {
+                return;
+            }
+            for (p, c) in self.power.iter_mut().zip(&self.output) {
+                *p += (f64::from(c.re).powi(2) + f64::from(c.im).powi(2)) * scale;
+            }
         }
         let fall = self.release_db_per_s * dt_s.max(0.0);
-        for (i, &(lo, hi)) in self.bands.iter().enumerate() {
-            let sum: f64 = self.power[lo..=hi].iter().sum();
+        let to_db = |sum: f64| 10.0 * (sum / HANN_ENBW).log10();
+        let lobe = |k: usize| -> f64 {
+            self.power[k - MAIN_LOBE_BINS..=k + MAIN_LOBE_BINS]
+                .iter()
+                .sum()
+        };
+        for (i, &point) in self.points.iter().enumerate() {
+            let db = match point {
+                Point::Band(lo, hi) => to_db(self.power[lo..=hi].iter().sum()),
+                Point::Between(k, frac) => {
+                    let (a, b) = (to_db(lobe(k)), to_db(lobe(k + 1)));
+                    if a.is_finite() && b.is_finite() {
+                        a + f64::from(frac) * (b - a)
+                    } else {
+                        // Silence on one side: no interpolation in dB.
+                        a.max(b)
+                    }
+                }
+            };
             #[allow(clippy::cast_possible_truncation)]
-            let db = (10.0 * (sum / HANN_ENBW).log10()) as f32 + self.tilt[i];
+            let db = db as f32 + self.tilt[i];
             let db = if db.is_finite() {
                 db.max(FLOOR_DB)
             } else {
@@ -339,6 +389,88 @@ mod tests {
         a.set_release(30.0);
         a.update(&zero, &zero, 0.1);
         assert!((a.bins_db()[i] - (top - 3.0)).abs() < 1e-4);
+    }
+
+    fn noise(n: usize, seed: u32) -> Vec<f32> {
+        let mut s = seed;
+        (0..n)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                #[allow(clippy::cast_precision_loss)]
+                let x = s as f32 / u32::MAX as f32 - 0.5;
+                x
+            })
+            .collect()
+    }
+
+    /// No steps at the low end: between two neighbouring bins the curve
+    /// runs monotonically from one to the other, and points that share
+    /// a pair of bins do not repeat the same value.
+    #[test]
+    fn low_end_is_interpolated_between_bins() {
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let n = fft_size_for(sr);
+            let mut a = SpectrumAnalyzer::new(n, sr);
+            let (l, r) = (noise(n, 0x1234_5678), noise(n, 0x0bad_cafe));
+            a.update(&l, &r, 0.0);
+            let between: Vec<(usize, usize)> = a
+                .points
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| match p {
+                    Point::Between(k, _) => Some((i, *k)),
+                    Point::Band(..) => None,
+                })
+                .collect();
+            assert!(
+                between.len() > 40,
+                "{sr}: {} interpolated points",
+                between.len()
+            );
+            let mut flat = 0;
+            for w in between.windows(3) {
+                let [(i0, k0), (i1, k1), (i2, k2)] = [w[0], w[1], w[2]];
+                if k0 != k1 || k1 != k2 {
+                    continue;
+                }
+                // Same pair of bins: monotone, untilted.
+                let v = |i: usize| a.bins_db()[i] - a.tilt_db(i);
+                let (d1, d2) = (v(i1) - v(i0), v(i2) - v(i1));
+                assert!(
+                    d1 * d2 >= -1e-5,
+                    "{sr}: not monotone at point {i1} ({d1}, {d2})"
+                );
+                if d1.abs() < 1e-6 {
+                    flat += 1;
+                }
+            }
+            assert_eq!(flat, 0, "{sr}: steps left");
+        }
+    }
+
+    /// Powers, not amplitudes: opposite phase does not cancel, one side
+    /// alone reads 3 dB down, mono reads its level.
+    #[test]
+    fn channels_add_in_power() {
+        let sr = 48_000.0;
+        let n = fft_size_for(sr);
+        let mut a = SpectrumAnalyzer::new(n, sr);
+        let i = a.freqs().iter().position(|&f| f >= 1_000.0).unwrap();
+        let f0 = f64::from(a.freqs()[i]);
+        let x = sine(n, sr, f0, 0.5);
+        let neg: Vec<f32> = x.iter().map(|v| -v).collect();
+        let zero = vec![0.0; n];
+        let mut read = |l: &[f32], r: &[f32]| {
+            a.clear();
+            a.update(l, r, 0.0);
+            a.bins_db()[i] - a.tilt_db(i)
+        };
+        let mono = read(&x, &x);
+        assert!((f64::from(mono) - 20.0 * 0.5f64.log10()).abs() < 0.5);
+        assert!((read(&x, &neg) - mono).abs() < 1e-3, "opposite phase");
+        assert!((read(&x, &zero) - (mono - 3.01)).abs() < 0.01, "left only");
     }
 
     #[test]

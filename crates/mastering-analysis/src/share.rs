@@ -124,9 +124,15 @@ impl StereoRing {
     }
 
     /// Audio thread. Wait-free; never fails. Writes at most
-    /// [`MAX_PUSH`] frames (the rest of a longer block is dropped, which
-    /// the adapter never does: it pushes per sub-block).
+    /// [`MAX_PUSH`] frames: a longer block breaks the reader's validity
+    /// bound, so debug builds assert and release builds drop the rest
+    /// (the adapter never does it: it pushes per scratch chunk).
     pub fn push(&self, left: &[f32], right: &[f32]) {
+        debug_assert!(
+            left.len() <= MAX_PUSH && right.len() <= MAX_PUSH,
+            "push of {} frames, more than MAX_PUSH",
+            left.len().max(right.len())
+        );
         let n = left.len().min(right.len()).min(MAX_PUSH);
         // Only this thread writes `write_pos`.
         let w = self.write_pos.load(Ordering::Relaxed);
@@ -568,6 +574,15 @@ mod tests {
         c.request_reset_integrated();
         assert!(c.take_reset_integrated(&mut seen));
         assert!(!c.take_reset_integrated(&mut seen));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "more than MAX_PUSH")]
+    fn push_longer_than_max_push_is_a_bug() {
+        let r = StereoRing::with_capacity(4096);
+        let x = vec![0.0; MAX_PUSH + 1];
+        r.push(&x, &x);
     }
 
     #[test]

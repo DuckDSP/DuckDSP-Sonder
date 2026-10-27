@@ -7,8 +7,10 @@
 //! content to match (ADR 0003).
 //!
 //! The editor reads the audio through `SonderParams::analysis` (ADR 0004
-//! §3.3): the reader is created with the window and dropped with it, so
-//! the audio thread feeds the sample rings only while an editor is open.
+//! §3.3). The reader lives in the UI closure, which truce-egui keeps
+//! between a window's close and its next open; each frame it draws is a
+//! heartbeat, and the audio thread feeds the sample rings only while
+//! frames keep coming (`FeedGate`, one second of audio after the last).
 
 use std::sync::Arc;
 

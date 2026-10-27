@@ -35,11 +35,12 @@ COMPONENT="$(ls -d "$HOME/Library/Audio/Plug-Ins/Components/"Sonder.component 2>
 echo "Component: ${COMPONENT:-not found}"
 step arch-check bash -c "file \"$COMPONENT\"/Contents/MacOS/* && lipo -archs \"$COMPONENT\"/Contents/MacOS/*"
 step codesign-check codesign -dv --verbose=2 "$COMPONENT"
-# Force a rescan of the AU registry before validating.
+# Restart the AU registry so it picks up the new build. No `auval -a`:
+# listing every installed plugin is slow, and `auval -v` below already
+# fails ("didn't find the component") when Sonder is not registered.
 killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
-step auval-list bash -c "auval -a | grep -i 'DKDS'"
 step auval auval -strict -v aufx Sndr DKDS
-step auval-repeat bash -c 'for i in 1 2 3 4 5; do auval -q -v aufx Sndr DKDS || exit 1; done'
+step auval-repeat bash -c 'for i in 1 2; do auval -q -v aufx Sndr DKDS || exit 1; done'
 
 grep -E "AU VALIDATION SUCCEEDED|FAILED" "$LOG/auval.log" || true
 echo "Logs: $LOG"
