@@ -1,0 +1,223 @@
+//! Design mock and theme (ADR 0004, É9): the software renderer behind
+//! the captures, the PNG output, contrast of the theme tokens, and the
+//! captures themselves.
+//!
+//! `SONDER_WRITE_CAPTURES=1 cargo test -p mastering-ui --test design`
+//! rewrites the captures in `docs/design/phase2/`.
+
+mod support;
+
+use egui::{Color32, Pos2, Rect, pos2, vec2};
+use mastering_ui::mock::{MOCK_H, MOCK_W, MockLayout, MockPage, draw_mock};
+use mastering_ui::theme::{self, color};
+use support::raster::{self, Canvas};
+
+const ZOOMS: [f32; 3] = [0.75, 1.0, 2.0];
+
+fn themed_ctx() -> egui::Context {
+    let ctx = egui::Context::default();
+    theme::apply(&ctx, truce_font::JETBRAINS_MONO);
+    ctx
+}
+
+fn capture(page: MockPage, zoom: f32) -> Canvas {
+    raster::render(&themed_ctx(), MOCK_W, MOCK_H, zoom, 2, color::BG, |ui| {
+        draw_mock(ui, page, zoom);
+    })
+}
+
+/// Paint with a bare painter on a 100 × 100 point screen.
+fn paint(zoom: f32, f: impl Fn(&egui::Painter)) -> Canvas {
+    raster::render(&themed_ctx(), 100.0, 100.0, zoom, 2, Color32::BLACK, |ui| {
+        f(ui.painter());
+    })
+}
+
+fn close(a: Color32, b: Color32, tol: u8) -> bool {
+    a.to_array()
+        .iter()
+        .zip(b.to_array())
+        .all(|(x, y)| x.abs_diff(y) <= tol)
+}
+
+#[test]
+fn renderer_fills_rectangles_exactly() {
+    let c = paint(2.0, |p| {
+        p.rect_filled(
+            Rect::from_min_max(pos2(10.0, 20.0), pos2(30.0, 25.0)),
+            0.0,
+            Color32::RED,
+        );
+    });
+    assert_eq!((c.width, c.height), (200, 200));
+    // Inside, in pixels (×2), away from the feathered edge.
+    assert!(close(c.get(30, 45), Color32::RED, 0));
+    assert!(close(c.get(58, 48), Color32::RED, 0));
+    // Outside.
+    assert!(close(c.get(30, 60), Color32::BLACK, 0));
+    assert!(close(c.get(70, 45), Color32::BLACK, 0));
+}
+
+#[test]
+fn renderer_covers_a_circle_by_its_area() {
+    let r = 20.0;
+    let c = paint(1.0, |p| {
+        p.circle_filled(pos2(50.0, 50.0), r, Color32::WHITE);
+    });
+    // Coverage summed over the anti-aliased edge.
+    let cover: f32 = c.pixels.iter().map(|px| f32::from(px[1]) / 255.0).sum();
+    let area = std::f32::consts::PI * r * r;
+    assert!(
+        (cover / area - 1.0).abs() < 0.02,
+        "coverage {cover:.1} for an area of {area:.1}"
+    );
+}
+
+#[test]
+fn renderer_blends_premultiplied_alpha() {
+    let c = paint(1.0, |p| {
+        p.rect_filled(
+            Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0)),
+            0.0,
+            Color32::WHITE,
+        );
+        p.rect_filled(
+            Rect::from_min_size(pos2(20.0, 20.0), vec2(40.0, 40.0)),
+            0.0,
+            Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+        );
+    });
+    let v = c.get(40, 40).r();
+    assert!((126..=128).contains(&v), "half black over white gave {v}");
+}
+
+#[test]
+fn renderer_draws_text_from_the_font_atlas() {
+    let c = paint(2.0, |p| {
+        p.text(
+            pos2(10.0, 50.0),
+            egui::Align2::LEFT_CENTER,
+            "Threshold −18.0 dB",
+            theme::label_font(13.0),
+            Color32::WHITE,
+        );
+    });
+    let lit = c.pixels.iter().filter(|px| px[0] > 128).count();
+    // Glyph strokes, not a block: a few percent of the text's box.
+    assert!((300..8_000).contains(&lit), "{lit} lit pixels");
+    // Nothing outside the text's line.
+    for x in 0..c.width {
+        assert!(close(c.get(x, 20), Color32::BLACK, 0));
+        assert!(close(c.get(x, 180), Color32::BLACK, 0));
+    }
+}
+
+#[test]
+fn png_round_trips() {
+    let mut c = Canvas::new(7, 3, Color32::from_rgb(1, 2, 3));
+    c.pixels[7 + 4] = [200, 100, 50, 255];
+    let path = std::env::temp_dir().join(format!("sonder-png-{}.png", std::process::id()));
+    raster::write_png(&c, &path).unwrap();
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!((info.width, info.height), (7, 3));
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    assert_eq!(&buf[..info.buffer_size()], &c.rgb()[..]);
+}
+
+#[test]
+fn text_tokens_are_readable_on_every_surface() {
+    let surfaces = [color::BG, color::PANEL, color::RAISED, color::WELL];
+    // WCAG AA for normal text: 4.5:1.
+    let text = [
+        ("TEXT", color::TEXT),
+        ("TEXT_DIM", color::TEXT_DIM),
+        ("TEXT_FAINT", color::TEXT_FAINT),
+        ("EQ", color::EQ),
+        ("COMP", color::COMP),
+        ("LIMITER", color::LIMITER),
+        ("GAIN_REDUCTION", color::GAIN_REDUCTION),
+        ("METER_HOT", color::METER_HOT),
+    ];
+    for (name, c) in text {
+        for s in surfaces {
+            let r = theme::contrast_ratio(c, s);
+            assert!(r >= 4.5, "{name} on {s:?}: {r:.2}");
+        }
+    }
+    // Meter fills against their well: 3:1 (graphical objects).
+    for c in [color::METER_OK, color::METER_HOT, color::METER_OVER] {
+        assert!(theme::contrast_ratio(c, color::WELL) >= 3.0);
+    }
+    assert!((theme::contrast_ratio(Color32::WHITE, Color32::BLACK) - 21.0).abs() < 0.01);
+}
+
+#[test]
+fn layout_areas_fit_the_window_without_overlap() {
+    let full = Rect::from_min_size(Pos2::ZERO, vec2(MOCK_W, MOCK_H));
+    let l = MockLayout::new(full);
+    let areas = [l.header, l.chain, l.editor, l.meters];
+    for (i, a) in areas.iter().enumerate() {
+        assert!(full.contains_rect(*a), "area {i} leaves the window");
+        for b in &areas[i + 1..] {
+            assert!(a.intersect(*b).area() <= 0.0, "{a:?} overlaps {b:?}");
+        }
+    }
+    // Room for the editor plots and the meter column.
+    assert!(l.editor.width() >= 760.0 && l.editor.height() >= 480.0);
+    assert!(l.meters.width() >= 190.0);
+}
+
+#[test]
+fn every_page_renders_its_editor() {
+    let full = Rect::from_min_size(Pos2::ZERO, vec2(MOCK_W, MOCK_H));
+    let l = MockLayout::new(full);
+    let mut editors = Vec::new();
+    for page in MockPage::ALL {
+        let c = capture(page, 1.0);
+        assert_eq!((c.width, c.height), (1100, 660));
+        // The meter column is the same on every page.
+        let col = |c: &Canvas| -> Vec<[u8; 4]> {
+            let m = l.meters;
+            (m.top() as usize..m.bottom() as usize)
+                .flat_map(|y| (m.left() as usize..m.right() as usize).map(move |x| (x, y)))
+                .map(|(x, y)| c.pixels[y * c.width + x])
+                .collect()
+        };
+        editors.push((col(&c), c));
+    }
+    for w in editors.windows(2) {
+        // Same pixels, give or take the glyphs' place in the font atlas.
+        let worst = w[0]
+            .0
+            .iter()
+            .zip(&w[1].0)
+            .flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)))
+            .max()
+            .unwrap();
+        assert!(worst <= 8, "meter column differs between pages ({worst})");
+        assert_ne!(w[0].1.pixels, w[1].1.pixels, "two pages look the same");
+    }
+}
+
+/// Write the captures when asked; otherwise only check they render at
+/// every zoom.
+#[test]
+fn design_captures() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/phase2");
+    let write = std::env::var_os("SONDER_WRITE_CAPTURES").is_some();
+    for page in MockPage::ALL {
+        for zoom in ZOOMS {
+            let c = capture(page, zoom);
+            assert_eq!(c.width, (MOCK_W * zoom).round() as usize);
+            if write {
+                std::fs::create_dir_all(&dir).unwrap();
+                let name = format!("{}-{:.0}.png", page.slug(), zoom * 100.0);
+                raster::write_png(&c, &dir.join(name)).unwrap();
+            }
+        }
+    }
+}

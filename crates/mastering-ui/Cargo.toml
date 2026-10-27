@@ -14,3 +14,9 @@ mastering-analysis = { workspace = true }
 # Only the pure `eq_magnitude_db` design function is used (ADR 0002 §3.6).
 mastering-dsp = { workspace = true }
 egui = { workspace = true }
+
+[dev-dependencies]
+# The design captures (tests/design.rs): the value font the plugin
+# ships, and a PNG encoder already in the plugin's dependency graph.
+truce-font = { workspace = true }
+png = { workspace = true }

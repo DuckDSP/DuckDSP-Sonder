@@ -8,3 +8,11 @@ cargo test --workspace --features mastering-plugin/rt-paranoid   # Linux ou macO
 scripts/validate-macos.sh                                         # Mac : AUv2 + auval
 ```
 Puis la checklist manuelle `docs/phase0-logic-checklist.md` dans Logic Pro.
+
+## Crédits
+
+- [Inter](https://github.com/rsms/inter) 4.1, police des libellés de l'interface,
+  © The Inter Project Authors, SIL Open Font License 1.1
+  (`crates/mastering-ui/assets/Inter-OFL.txt`).
+- JetBrains Mono, police des valeurs, fournie par `truce-font`
+  (SIL Open Font License 1.1).

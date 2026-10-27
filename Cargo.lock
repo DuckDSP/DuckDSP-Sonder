@@ -875,6 +875,8 @@ dependencies = [
  "mastering-analysis",
  "mastering-dsp",
  "mastering-protocol",
+ "png",
+ "truce-font",
 ]
 
 [[package]]
