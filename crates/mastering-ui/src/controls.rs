@@ -21,7 +21,46 @@ pub(crate) struct KnobKey {
     t: f32,
     bipolar: bool,
     col: Color32,
+}
+
+/// The knobs drawn this frame, cached as one tessellated mesh.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Knobs {
+    frame: Vec<KnobKey>,
+    built: Vec<KnobKey>,
     ppp: f32,
+    mesh: Option<Arc<egui::Mesh>>,
+    pub(crate) builds: u64,
+}
+
+impl Knobs {
+    pub(crate) fn begin_frame(&mut self) {
+        self.frame.clear();
+    }
+
+    fn push(&mut self, k: KnobKey) {
+        self.frame.push(k);
+    }
+}
+
+/// Paints every knob of this frame as one mesh, tessellated again only
+/// when one of them, or the zoom, changed.
+pub(crate) fn paint_knobs(ctx: &egui::Context, p: &Painter, st: &mut UiState) {
+    let k = &mut st.knobs;
+    let ppp = ctx.pixels_per_point();
+    if k.mesh.is_none() || k.frame != k.built || k.ppp != ppp {
+        let mut shapes = Vec::new();
+        for n in &k.frame {
+            shapes.extend(knob_shapes(n.c, n.r, n.t, n.bipolar, n.col));
+        }
+        k.mesh = Some(Arc::new(crate::eq_view::tessellate(ctx, shapes)));
+        k.built.clone_from(&k.frame);
+        k.ppp = ppp;
+        k.builds += 1;
+    }
+    if let Some(m) = &k.mesh {
+        p.add(egui::Shape::mesh(Arc::clone(m)));
+    }
 }
 
 /// Knob travel for the whole range, in points of vertical drag.
@@ -35,7 +74,6 @@ const WHEEL_STEP: f64 = 0.01;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn knob(
     ui: &mut egui::Ui,
-    p: &Painter,
     params: &dyn ParamAccess,
     st: &mut UiState,
     id: ParamId,
@@ -63,31 +101,15 @@ pub(crate) fn knob(
     let col = if enabled { accent } else { color::TEXT_FAINT };
     #[allow(clippy::cast_possible_truncation)]
     let t = norm as f32;
-    // Tessellated once per look: a knob at rest costs a mesh clone.
-    let key = KnobKey {
+    // Painted with the frame's other knobs by `paint_knobs`.
+    st.knobs.push(KnobKey {
         id,
         c,
         r,
         t,
         bipolar,
         col,
-        ppp: ui.ctx().pixels_per_point(),
-    };
-    let mesh = match st.knob_meshes.iter_mut().find(|(k, _)| k.id == id) {
-        Some((k, m)) if *k == key => Arc::clone(m),
-        slot => {
-            let m = Arc::new(crate::eq_view::tessellate(
-                ui.ctx(),
-                knob_shapes(c, r, t, bipolar, col),
-            ));
-            match slot {
-                Some(s) => *s = (key, Arc::clone(&m)),
-                None => st.knob_meshes.push((key, Arc::clone(&m))),
-            }
-            m
-        }
-    };
-    p.add(egui::Shape::mesh(mesh));
+    });
     if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }

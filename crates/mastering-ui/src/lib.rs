@@ -93,8 +93,10 @@ pub struct UiState {
     pub(crate) open_edits: Vec<ParamId>,
     /// Knob or value box being dragged, with its normalized value at press.
     pub(crate) knob_drag: Option<(ParamId, f64)>,
-    /// Each knob's tessellated look, rebuilt when it changes.
-    pub(crate) knob_meshes: Vec<(controls::KnobKey, std::sync::Arc<egui::Mesh>)>,
+    /// Gestures ended by the safety net rather than by their widget.
+    pub(crate) net_ends: u64,
+    /// Knobs of the frame and their cached mesh.
+    pub(crate) knobs: controls::Knobs,
     /// Band shown in the band panel (0-based).
     pub selected_band: usize,
     /// Node being dragged on the graph.
@@ -115,6 +117,9 @@ pub struct UiState {
     pub(crate) curves: eq_view::CurveCache,
     /// Grid and axis labels of the graph, rebuilt on resize or zoom.
     pub(crate) grid: eq_view::GridCache,
+    /// Grid and curves in one mesh, keyed by the grid build and the
+    /// curve mesh it was made from.
+    pub(crate) graph_mesh: Option<((u64, eq_view::MeshKey), std::sync::Arc<egui::Mesh>)>,
     /// Knobs and value boxes drawn in the last frame (for tests and
     /// tooling); the knob comes before its box.
     pub(crate) controls: Vec<(ParamId, egui::Rect)>,
@@ -134,6 +139,13 @@ impl UiState {
             .filter(|(c, _)| *c == id)
             .nth(usize::from(box_))
             .map(|(_, r)| *r)
+    }
+
+    /// How many times a gesture had to be ended by the end-of-frame
+    /// safety net (its widget never saw the release).
+    #[must_use]
+    pub fn safety_net_ends(&self) -> u64 {
+        self.net_ends
     }
 
     /// How many times the graph grid was built (tessellated).
@@ -204,7 +216,8 @@ impl Default for UiState {
             gain_drag: None,
             open_edits: Vec::new(),
             knob_drag: None,
-            knob_meshes: Vec::new(),
+            knobs: controls::Knobs::default(),
+            net_ends: 0,
             selected_band: 0,
             node_drag: None,
             grip: None,
@@ -213,6 +226,7 @@ impl Default for UiState {
             graph: None,
             curves: eq_view::CurveCache::default(),
             grid: eq_view::GridCache::default(),
+            graph_mesh: None,
             controls: Vec::new(),
             pills: [egui::Rect::NOTHING; EQ_BAND_COUNT + 1],
             notice: None,
@@ -298,6 +312,7 @@ pub fn draw(
     };
     let params: &dyn ParamAccess = &tracked;
     st.controls.clear();
+    st.knobs.begin_frame();
     follow_window_size(ui, params, st);
     shell::draw(ui, params, analysis, st);
     draw_grip(ui, params, st);
@@ -305,6 +320,7 @@ pub fn draw(
     if !st.open_edits.is_empty() && !ui.input(|i| i.pointer.any_down()) {
         // A gesture whose release never reached its widget (the window
         // closed or lost the pointer mid-drag): end it.
+        st.net_ends += 1;
         st.end_open_edits(host);
     }
     if analysis.spectrum.is_some() {

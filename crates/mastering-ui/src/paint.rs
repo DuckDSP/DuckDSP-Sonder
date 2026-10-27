@@ -197,7 +197,7 @@ pub(crate) fn arc_point(c: Pos2, r: f32, t: f32) -> Pos2 {
 
 fn arc_shape(c: Pos2, r: f32, from: f32, to: f32, stroke: Stroke) -> Shape {
     let (from, to) = (from.min(to), from.max(to));
-    let n = ((to - from) * 64.0).ceil().max(2.0) as usize;
+    let n = ((to - from) * 24.0).ceil().max(2.0) as usize;
     let pts: Vec<Pos2> = (0..=n)
         .map(|i| arc_point(c, r, from + (to - from) * i as f32 / n as f32))
         .collect();
@@ -219,7 +219,7 @@ pub(crate) fn knob_shapes(c: Pos2, r: f32, t: f32, bipolar: bool, accent: Color3
     let mut mesh = Mesh::default();
     let top = Color32::from_rgb(0x2A, 0x34, 0x44);
     let bottom = Color32::from_rgb(0x12, 0x18, 0x22);
-    let n = 48;
+    let n = 24;
     mesh.colored_vertex(c, Color32::from_rgb(0x1E, 0x27, 0x34));
     for i in 0..=n {
         let a = std::f32::consts::TAU * i as f32 / n as f32;
@@ -336,15 +336,18 @@ pub(crate) fn fill_to(p: &Painter, pts: &[Pos2], base: f32, at_curve: Color32, a
 
 /// The shape [`fill_to`] paints.
 pub(crate) fn fill_shape(pts: &[Pos2], base: f32, at_curve: Color32, at_base: Color32) -> Shape {
+    // Two vertices per point, shared by neighbouring quads.
     let mut mesh = Mesh::default();
-    for w in pts.windows(2) {
-        let i = mesh.vertices.len() as u32;
-        mesh.colored_vertex(w[0], at_curve);
-        mesh.colored_vertex(w[1], at_curve);
-        mesh.colored_vertex(pos2(w[1].x, base), at_base);
-        mesh.colored_vertex(pos2(w[0].x, base), at_base);
-        mesh.add_triangle(i, i + 1, i + 2);
-        mesh.add_triangle(i, i + 2, i + 3);
+    mesh.reserve_vertices(2 * pts.len());
+    mesh.reserve_triangles(2 * pts.len().saturating_sub(1));
+    for (k, q) in pts.iter().enumerate() {
+        mesh.colored_vertex(*q, at_curve);
+        mesh.colored_vertex(pos2(q.x, base), at_base);
+        if k > 0 {
+            let i = 2 * k as u32;
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i + 1, i);
+        }
     }
     Shape::mesh(mesh)
 }

@@ -7,7 +7,7 @@ use mastering_dsp::eq::eq_magnitude_db;
 use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId, Slope};
 
 use crate::controls;
-use crate::paint::{fill_shape, glow, glowing_shapes, rounded, text, value, well};
+use crate::paint::{fill_shape, glow, rounded, text, value, well};
 use crate::scale::{self, GraphMap};
 use crate::theme::{self, color, radius, size, space};
 use crate::{ParamAccess, SpectrumView, UiState, read_bands, set_once};
@@ -29,7 +29,7 @@ pub(crate) struct NodeDrag {
 }
 
 /// Curve computation count, zoom bits, selected band, EQ on.
-type MeshKey = (u64, u32, usize, bool);
+pub(crate) type MeshKey = (u64, u32, usize, bool);
 
 /// Curves for one set of inputs. Recomputed only when the key changes.
 #[derive(Debug, Clone, Default)]
@@ -70,7 +70,7 @@ impl CurveCache {
         zero: f32,
         selected: usize,
         eq_on: bool,
-    ) -> Arc<egui::Mesh> {
+    ) -> (MeshKey, Arc<egui::Mesh>) {
         let key = (
             self.computations,
             ctx.pixels_per_point().to_bits(),
@@ -80,7 +80,7 @@ impl CurveCache {
         if let Some((k, m)) = &self.mesh
             && *k == key
         {
-            return Arc::clone(m);
+            return (key, Arc::clone(m));
         }
         let fade = if eq_on { 1.0 } else { 0.4 };
         let mut shapes = Vec::new();
@@ -97,18 +97,20 @@ impl CurveCache {
                 c.gamma_multiply(0.04),
             ));
         }
-        shapes.extend(glowing_shapes(
+        let c = if eq_on {
+            color::TEXT
+        } else {
+            color::TEXT_FAINT
+        };
+        // The curve over one soft halo.
+        shapes.push(Shape::line(
             self.total.clone(),
-            2.0,
-            if eq_on {
-                color::TEXT
-            } else {
-                color::TEXT_FAINT
-            },
+            Stroke::new(4.4_f32, c.gamma_multiply(0.16)),
         ));
+        shapes.push(Shape::line(self.total.clone(), Stroke::new(2.0_f32, c)));
         let m = Arc::new(tessellate(ctx, shapes));
         self.mesh = Some((key, Arc::clone(&m)));
-        m
+        (key, m)
     }
 }
 
@@ -187,7 +189,7 @@ fn curve(
         }
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let n = (map.rect.width() / 2.0).max(16.0) as usize;
+    let n = (map.rect.width() / 4.0).max(16.0) as usize;
     (0..=n)
         .map(|i| {
             #[allow(clippy::cast_precision_loss)]
@@ -197,7 +199,8 @@ fn curve(
             } else {
                 0.0
             };
-            map.pos(f, db.max(-scale::GAIN_RANGE_DB - 6.0))
+            // Within the gain range, inside the plot.
+            map.pos(f, db.clamp(-scale::GAIN_RANGE_DB, scale::GAIN_RANGE_DB))
         })
         .collect()
 }
@@ -253,7 +256,7 @@ fn draw_spectrum(painter: &egui::Painter, map: &GraphMap, s: &SpectrumView<'_>) 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GridCache {
     key: Option<(Rect, u32)>,
-    mesh: Option<Arc<egui::Mesh>>,
+    pub(crate) mesh: Option<Arc<egui::Mesh>>,
     labels: Vec<(Pos2, Arc<egui::Galley>)>,
     pub(crate) builds: u64,
 }
@@ -332,10 +335,7 @@ impl GridCache {
         }
     }
 
-    fn paint(&self, p: &Painter) {
-        if let Some(m) = &self.mesh {
-            p.add(Shape::mesh(Arc::clone(m)));
-        }
+    fn paint_labels(&self, p: &Painter) {
         for (at, g) in &self.labels {
             p.galley(*at, Arc::clone(g), color::TEXT_FAINT);
         }
@@ -353,6 +353,17 @@ pub(crate) fn page(
     spectrum: Option<&SpectrumView<'_>>,
     st: &mut UiState,
 ) {
+    // Header, as in the mock. Both are fixed for now (analyser before
+    // and after the chain, ±24 dB gain axis), shown so the scale reads.
+    let right = pos2(r.right() - space::L, ty);
+    let d = crate::paint::dropdown(p, right, Some("Range"), "±24 dB");
+    crate::paint::dropdown(
+        p,
+        pos2(d.left() - space::S, ty),
+        Some("Analyzer"),
+        "Pre + Post",
+    );
+
     let detail_h = 84.0;
     let pills_h = 38.0;
     let gutter = 34.0;
@@ -402,7 +413,7 @@ fn graph(
     interact(ui, params, st, &map, &bands, &resp);
 
     st.grid.update(ui.ctx(), p, plot, &map);
-    st.grid.paint(p);
+    st.grid.paint_labels(p);
     let clip = p.with_clip_rect(inner);
     if let Some(s) = spectrum {
         draw_spectrum(&clip, &map, s);
@@ -410,12 +421,26 @@ fn graph(
     st.curves.update(&map, &bands, st.curve_sample_rate);
     let zero = map.y(0.0);
     let fade = if eq_on { 1.0 } else { 0.4 };
-    clip.add(Shape::mesh(st.curves.mesh(
-        ui.ctx(),
-        zero,
-        st.selected_band,
-        eq_on,
-    )));
+    // Grid, band fills and curve: one cached mesh.
+    let (curves_key, curves) = st.curves.mesh(ui.ctx(), zero, st.selected_band, eq_on);
+    let key = (st.grid.builds, curves_key);
+    let combined = match &st.graph_mesh {
+        Some((k, m)) if *k == key => Arc::clone(m),
+        _ => {
+            let mut m = egui::Mesh::default();
+            if let Some(g) = &st.grid.mesh {
+                m.append_ref(g);
+            }
+            m.append_ref(&curves);
+            let m = Arc::new(m);
+            st.graph_mesh = Some((key, Arc::clone(&m)));
+            m
+        }
+    };
+    // Clipped to the plot, so it opens its own draw primitive: the
+    // tessellator then takes the mesh as is instead of appending it to
+    // the editor's vertices.
+    clip.add(Shape::mesh(combined));
 
     let sel = st.selected_band;
     for (b, band) in bands.iter().enumerate() {
@@ -534,7 +559,6 @@ fn pills(
                 },
             );
         }
-        let clip = p.with_clip_rect(pr.shrink(2.0));
         // The band number in its colour stands for the dot: room for
         // "Low cut" at the narrowest pill.
         let (num_c, fg) = if band.enabled {
@@ -543,25 +567,28 @@ fn pills(
             (color::TEXT_FAINT, color::TEXT_FAINT)
         };
         let num = value(
-            &clip,
+            p,
             pos2(pr.left() + space::M, pr.center().y),
             Align2::LEFT_CENTER,
             &format!("{}", b + 1),
             size::BODY,
             num_c,
         );
-        text(
-            &clip,
-            pos2(num.right() + space::S, pr.center().y),
-            Align2::LEFT_CENTER,
+        // The name is left out when the pill is too narrow for it.
+        let name = p.layout_no_wrap(
             if band.enabled {
                 short_name(band.kind)
             } else {
                 "Off"
-            },
-            size::BODY,
+            }
+            .to_owned(),
+            theme::label_font(size::BODY),
             fg,
         );
+        let x = num.right() + 6.0;
+        if x + name.size().x <= pr.right() - 2.0 {
+            p.galley(pos2(x, pr.center().y - name.size().y / 2.0), name, fg);
+        }
     }
     let plus = Rect::from_min_size(
         pos2(row.right() - plus_w, row.top()),
@@ -599,8 +626,7 @@ fn pills(
     }
 }
 
-const ALL_BANDS_ON: &str =
-    "Les 8 bandes sont actives : double-cliquez sur un point pour en couper une";
+const ALL_BANDS_ON: &str = "All 8 bands are in use: double-click a node to switch one off";
 
 /// Selected band: on/off, shape icon, type and slope, and its
 /// frequency, Q and gain knobs.
@@ -673,11 +699,7 @@ fn detail(
             p,
             pos2(x + space::S, cy + 18.0),
             Align2::LEFT_CENTER,
-            &format!(
-                "Bande {}{}",
-                b + 1,
-                if band.enabled { "" } else { " · off" }
-            ),
+            &format!("Band {}{}", b + 1, if band.enabled { "" } else { " · off" }),
             size::LABEL,
             color::TEXT_DIM,
         );
@@ -701,17 +723,7 @@ fn detail(
         #[allow(clippy::cast_precision_loss)]
         let x0 = sep + space::L + k as f32 * gw;
         let id = ParamId::eq(b, field);
-        controls::knob(
-            ui,
-            p,
-            params,
-            st,
-            id,
-            pos2(x0 + 30.0, cy),
-            24.0,
-            dim,
-            enabled,
-        );
+        controls::knob(ui, params, st, id, pos2(x0 + 30.0, cy), 24.0, dim, enabled);
         text(
             p,
             pos2(x0 + 66.0, cy - 15.0),
@@ -723,6 +735,7 @@ fn detail(
         let vb = Rect::from_min_size(pos2(x0 + 66.0, cy - 2.0), vec2(gw - 90.0, 28.0));
         controls::value_box(ui, p, params, st, id, vb, enabled, fmt);
     }
+    controls::paint_knobs(ui.ctx(), &p.with_clip_rect(det), st);
 }
 
 /// The band's own response, drawn small in `r` (20 Hz–20 kHz, ±18 dB).

@@ -929,10 +929,14 @@ mod realtime {
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let frames = std::sync::Arc::new(AtomicU32::new(0));
         let (stop_ui, frames_ui, frames_wait) = (stop.clone(), frames.clone(), frames.clone());
+        // Frames drawn when audio starts and when it ends.
+        let at_start = std::sync::Arc::new(AtomicU32::new(0));
+        let at_end = std::sync::Arc::new(AtomicU32::new(0));
+        let (start_w, end_w, frames_end) = (at_start.clone(), at_end.clone(), frames.clone());
         let ui = std::sync::Arc::new(std::sync::Mutex::new(None));
         let ui_slot = ui.clone();
         let result = truce_test::assert_realtime_clean(move || {
-            driver!(Plugin)
+            let r = driver!(Plugin)
                 .sample_rate(SR)
                 .channels(2)
                 .block_size(512)
@@ -979,15 +983,22 @@ mod realtime {
                     while frames_wait.load(Ordering::Relaxed) < 5 {
                         std::thread::yield_now();
                     }
+                    start_w.store(frames_wait.load(Ordering::Relaxed), Ordering::Relaxed);
                 })
-                .run()
+                .run();
+            end_w.store(frames_end.load(Ordering::Relaxed), Ordering::Relaxed);
+            r
         });
         stop.store(true, Ordering::Relaxed);
         if let Some(h) = ui.lock().unwrap().take() {
             h.join().expect("editor thread");
         }
-        let drawn = frames.load(Ordering::Relaxed);
-        assert!(drawn > 20, "the editor drew {drawn} frames");
+        // Frames drawn while audio was processing, not before or after.
+        let during = at_end.load(Ordering::Relaxed) - at_start.load(Ordering::Relaxed);
+        assert!(
+            during >= 20,
+            "the editor drew {during} frames during the audio"
+        );
         let a = &result.plugin.params().analysis;
         assert!(
             a.pre.written() > 0,

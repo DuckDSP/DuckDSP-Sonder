@@ -77,6 +77,10 @@ struct Harness {
     time: f64,
     /// Audio side, when a test feeds one.
     reader: Option<AnalysisReader>,
+    /// Window size, in points.
+    screen: egui::Vec2,
+    /// Display density (physical pixels per point at 100 %).
+    density: f32,
 }
 
 impl Harness {
@@ -88,20 +92,24 @@ impl Harness {
             st: UiState::default(),
             time: 0.0,
             reader: None,
+            screen: vec2(BASE_W as f32, BASE_H as f32),
+            density: 1.0,
         }
     }
 
     fn frame(&mut self, host: &Host, events: Vec<Event>) {
         self.time += 1.0 / 60.0;
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                Pos2::ZERO,
-                vec2(BASE_W as f32, BASE_H as f32),
-            )),
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
             time: Some(self.time),
             events,
             ..Default::default()
         };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(self.density);
         let st = &mut self.st;
         let view = self
             .reader
@@ -485,7 +493,7 @@ fn double_click_with_all_bands_on_says_why_nothing_happens() {
     host.clear();
     h.double_click(&host, at);
     assert!(host.calls().is_empty(), "{:?}", host.calls());
-    assert!(h.st.notice().is_some_and(|m| m.contains("8 bandes")));
+    assert!(h.st.notice().is_some_and(|m| m.contains("8 bands")));
     // The message goes away by itself.
     h.time += 3.0;
     h.idle(&host, 1);
@@ -769,7 +777,17 @@ fn no_text_is_smaller_than_10_px_at_the_smallest_zoom() {
 #[test]
 #[ignore = "benchmark"]
 fn editor_frame_cost() {
+    // SONDER_BENCH_PAGE=Eq (or Compressor, Limiter) measures one page,
+    // e.g. under callgrind.
+    let only = std::env::var("SONDER_BENCH_PAGE").ok();
+    let batches: u32 = std::env::var("SONDER_BENCH_BATCHES")
+        .ok()
+        .and_then(|b| b.parse().ok())
+        .unwrap_or(10);
     for page in Page::ALL {
+        if only.as_ref().is_some_and(|o| *o != format!("{page:?}")) {
+            continue;
+        }
         let host = Host::new();
         let mut h = Harness::new();
         h.st.page = page;
@@ -777,7 +795,7 @@ fn editor_frame_cost() {
         // Best of ten batches: the machine's noise only adds time.
         let frames = 100;
         let mut us = f64::INFINITY;
-        for batch in 0..10 {
+        for batch in 0..batches {
             let start = std::time::Instant::now();
             for i in 0..frames {
                 let input = RawInput {
@@ -866,6 +884,8 @@ fn a_gesture_without_its_release_is_ended_once() {
         "{calls:?}"
     );
     assert!(h.st.open_edits().is_empty());
+    // Ended by the end-of-frame safety net, exactly once.
+    assert_eq!(h.st.safety_net_ends(), 1);
 }
 
 #[test]
@@ -977,4 +997,53 @@ fn the_grid_is_built_once_per_size_and_zoom() {
     enable(&host, 3);
     h.idle(&host, 10);
     assert_eq!(h.st.grid_builds(), 1);
+    // A bigger window, then another pixel density: the grid is built
+    // again while the zoom settles (a few frames), then not any more.
+    let mut before = h.st.grid_builds();
+    for change in 0..2 {
+        if change == 0 {
+            h.screen = vec2(BASE_W as f32 * 1.5, BASE_H as f32 * 1.5);
+        } else {
+            h.density = 2.0;
+        }
+        h.idle(&host, 10);
+        let settled = h.st.grid_builds();
+        assert!(settled > before, "change {change}: not rebuilt");
+        h.idle(&host, 10);
+        assert_eq!(
+            h.st.grid_builds(),
+            settled,
+            "change {change}: rebuilt at rest"
+        );
+        before = settled;
+    }
+}
+
+#[test]
+fn range_shows_a_dash_until_there_is_an_integrated_loudness() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let input = RawInput {
+        screen_rect: Some(full()),
+        time: Some(10.0),
+        ..Default::default()
+    };
+    let st = &mut h.st;
+    let out = h
+        .ctx
+        .run_ui(input, |ui| draw(ui, &host, &AnalysisView::default(), st));
+    let texts: Vec<String> = text_sizes(&out.shapes)
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect();
+    // The last "Range": the loudness row (the first is the EQ header).
+    let at = texts.iter().rposition(|s| s == "Range").expect("Range row");
+    // The row's value is drawn right after its label.
+    assert_eq!(texts[at + 1], "–", "{:?}", &texts[at..at + 3]);
+    assert!(
+        texts
+            .iter()
+            .all(|s| !s.contains("NaN") && !s.contains("inf"))
+    );
 }

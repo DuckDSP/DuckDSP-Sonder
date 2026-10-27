@@ -59,9 +59,11 @@ impl ParamAccess for HostParams<'_> {
     }
 }
 
-/// Editor state and the last host context. Dropped with the editor: a
-/// drag still in progress then ends its host edit, so the host is never
-/// left inside a gesture.
+/// Editor state and the last host context. VST3 and AU keep the editor
+/// across a window close, so a drag cut by a close is ended by the next
+/// frame's safety net (`mastering_ui::draw`: edits open, no button
+/// down). This `Drop` covers the last case: the plugin destroyed with
+/// the window open mid-drag.
 struct Session {
     st: UiState,
     ctx: Option<PluginContext<SonderParams>>,
