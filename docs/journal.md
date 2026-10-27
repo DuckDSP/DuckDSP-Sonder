@@ -164,3 +164,13 @@
   transport 2 ns par trame, une image d'éditeur 108 µs à 48 kHz
   (0,65 % d'un cœur à 60 images/s). Le détecteur true peak sera à
   optimiser avec le limiteur (É7), qui l'utilise aussi.
+- 2026-10-27 — Phase 2, suivi d'É4 : essai de Vincent dans Logic
+  (graphe juste, CPU bas, courbe « en escalier » dans les graves) et
+  revue du coordinateur. Spectre en moyenne des puissances L/R (un
+  contenu en opposition de phase ne disparaît plus), interpolation en dB
+  entre bins dans les graves (test : monotone entre deux bins voisins,
+  plus aucune marche, vérifié par mutation). `StereoRing::push` vérifie
+  en debug la limite `MAX_PUSH`. Commentaire de l'éditeur mis à jour
+  (battement). `validate-macos.sh` : plus de `auval -a` (rescannait tous
+  les plugins ; `auval -strict -v` échoue déjà si Sonder n'est pas
+  enregistré), deux passes répétées au lieu de cinq (demande de Vincent).
