@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 DIR="validation-logs/phase1"
 BOUNCES="$DIR/bounces"
 BIN="target/release"
-REFERENCE="docs/validation/phase1-reference.json"
+REFERENCE="crates/mastering-tests/corpus/states/phase1-reference.json"
 # Bar 3 beat 2 at 120 BPM in 4/4 and 48 kHz: 4.5 s x 48000. Not on a
 # 512 or 1024 boundary, so a change applied at the start of the host
 # block shows up (bar 3 itself, frame 192000, is 512-aligned and hid it).

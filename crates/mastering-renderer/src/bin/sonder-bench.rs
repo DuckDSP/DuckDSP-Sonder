@@ -38,7 +38,7 @@ fn band(s: &mut EngineState, n: usize, kind: FilterType, freq: f64, gain: f64, q
 /// The phase 1 reference settings, typed into the plugin for the Logic
 /// null test.
 fn reference() -> EngineState {
-    let json = include_str!("../../../../docs/validation/phase1-reference.json");
+    let json = include_str!("../../../mastering-tests/corpus/states/phase1-reference.json");
     EngineState::from_json(json)
         .expect("reference state parses")
         .state

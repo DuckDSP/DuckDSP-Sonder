@@ -174,3 +174,17 @@
   (battement). `validate-macos.sh` : plus de `auval -a` (rescannait tous
   les plugins ; `auval -strict -v` échoue déjà si Sonder n'est pas
   enregistré), deux passes répétées au lieu de cinq (demande de Vincent).
+- 2026-10-27 — Phase 2, É5 : crate `mastering-tests`, corpus de
+  non-régression. 65 rendus de signaux synthétiques déterministes
+  (aucun WAV versionné) par des états de référence JSON ; la référence
+  de phase 1 migre dans `corpus/states/`. Valeurs attendues : métriques
+  d'É3 et RMS par segment à ±0,001 dB, plus un hachage exact des
+  échantillons rangé par plateforme (bibliothèque mathématique du
+  système, ADR 0004 §3.9). `sonder-corpus` (`--check`, `--bless`,
+  `--list`, `--write-wav`). Un gain de sortie +0,01 dB fait échouer le
+  corpus par les métriques et par le hachage ; un Q de cloche ×1,0001
+  le fait échouer par le hachage (44 cas).
+  Validation Mac : 184 tests, auval strict, corpus vert ; les 65
+  hachages macos-aarch64 sont identiques aux hachages Linux. Le bless
+  sur le Mac décalait les métriques d'un ulp à la relecture du JSON :
+  `float_roundtrip` activé et test de relecture exacte ajouté.
