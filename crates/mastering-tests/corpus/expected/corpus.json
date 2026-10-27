@@ -351,7 +351,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:ad291557feada535"
+        "linux-x86_64": "fnv1a64:ad291557feada535",
+        "macos-aarch64": "fnv1a64:ad291557feada535"
       }
     },
     "anti-phase/limiter-hot": {
@@ -409,7 +410,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:c257dc45d8c04389"
+        "linux-x86_64": "fnv1a64:c257dc45d8c04389",
+        "macos-aarch64": "fnv1a64:c257dc45d8c04389"
       }
     },
     "anti-phase/phase1-reference": {
@@ -998,7 +1000,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:88d81eacf6f0b885"
+        "linux-x86_64": "fnv1a64:88d81eacf6f0b885",
+        "macos-aarch64": "fnv1a64:88d81eacf6f0b885"
       }
     },
     "bursts/limiter-8x": {
@@ -1056,7 +1059,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:8dce47205a7e2e09"
+        "linux-x86_64": "fnv1a64:8dce47205a7e2e09",
+        "macos-aarch64": "fnv1a64:8dce47205a7e2e09"
       }
     },
     "bursts/limiter-hot": {
@@ -1114,7 +1118,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:cea79d5249d38cb5"
+        "linux-x86_64": "fnv1a64:cea79d5249d38cb5",
+        "macos-aarch64": "fnv1a64:cea79d5249d38cb5"
       }
     },
     "bursts/master-chain": {
@@ -1172,7 +1177,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:1de18f5111a2bfa9"
+        "linux-x86_64": "fnv1a64:1de18f5111a2bfa9",
+        "macos-aarch64": "fnv1a64:1de18f5111a2bfa9"
       }
     },
     "bursts/phase1-reference": {
@@ -1525,7 +1531,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:71b2befdab73d0a5"
+        "linux-x86_64": "fnv1a64:71b2befdab73d0a5",
+        "macos-aarch64": "fnv1a64:71b2befdab73d0a5"
       }
     },
     "impulses/limiter-8x": {
@@ -1583,7 +1590,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:71b2befdab73d0a5"
+        "linux-x86_64": "fnv1a64:71b2befdab73d0a5",
+        "macos-aarch64": "fnv1a64:71b2befdab73d0a5"
       }
     },
     "impulses/limiter-hot": {
@@ -1641,7 +1649,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:7358c3c163434305"
+        "linux-x86_64": "fnv1a64:7358c3c163434305",
+        "macos-aarch64": "fnv1a64:7358c3c163434305"
       }
     },
     "impulses/phase1-reference": {
@@ -1994,7 +2003,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:8964a6ab193d5115"
+        "linux-x86_64": "fnv1a64:8964a6ab193d5115",
+        "macos-aarch64": "fnv1a64:8964a6ab193d5115"
       }
     },
     "isp/limiter-8x": {
@@ -2052,7 +2062,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:4eeabcf84036e719"
+        "linux-x86_64": "fnv1a64:4eeabcf84036e719",
+        "macos-aarch64": "fnv1a64:4eeabcf84036e719"
       }
     },
     "isp/limiter-hot": {
@@ -2110,7 +2121,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:6d94b55b6c445111"
+        "linux-x86_64": "fnv1a64:6d94b55b6c445111",
+        "macos-aarch64": "fnv1a64:6d94b55b6c445111"
       }
     },
     "isp/limiter-hot@44100": {
@@ -2168,7 +2180,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:3b6fed0537ba139d"
+        "linux-x86_64": "fnv1a64:3b6fed0537ba139d",
+        "macos-aarch64": "fnv1a64:3b6fed0537ba139d"
       }
     },
     "isp/phase1-reference": {
@@ -2580,7 +2593,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:878b6c54e5d9102f"
+        "linux-x86_64": "fnv1a64:878b6c54e5d9102f",
+        "macos-aarch64": "fnv1a64:878b6c54e5d9102f"
       }
     },
     "left-only/limiter-hot": {
@@ -2638,7 +2652,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:8e86e6c409356abf"
+        "linux-x86_64": "fnv1a64:8e86e6c409356abf",
+        "macos-aarch64": "fnv1a64:8e86e6c409356abf"
       }
     },
     "left-only/phase1-reference": {
@@ -3227,7 +3242,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:3f3b27213427a071"
+        "linux-x86_64": "fnv1a64:3f3b27213427a071",
+        "macos-aarch64": "fnv1a64:3f3b27213427a071"
       }
     },
     "loud-master/limiter-8x": {
@@ -3285,7 +3301,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:6f23f1d72f50369e"
+        "linux-x86_64": "fnv1a64:6f23f1d72f50369e",
+        "macos-aarch64": "fnv1a64:6f23f1d72f50369e"
       }
     },
     "loud-master/limiter-automation": {
@@ -3343,7 +3360,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:b73f6b4ebc61d19d"
+        "linux-x86_64": "fnv1a64:b73f6b4ebc61d19d",
+        "macos-aarch64": "fnv1a64:b73f6b4ebc61d19d"
       }
     },
     "loud-master/limiter-hot": {
@@ -3401,7 +3419,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:b1d1e2208e1efb3f"
+        "linux-x86_64": "fnv1a64:b1d1e2208e1efb3f",
+        "macos-aarch64": "fnv1a64:b1d1e2208e1efb3f"
       }
     },
     "loud-master/limiter-hot@192000": {
@@ -3459,7 +3478,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:2c4e2ae5fc24607f"
+        "linux-x86_64": "fnv1a64:2c4e2ae5fc24607f",
+        "macos-aarch64": "fnv1a64:2c4e2ae5fc24607f"
       }
     },
     "loud-master/limiter-hot@44100": {
@@ -3517,7 +3537,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:d7500410272c68db"
+        "linux-x86_64": "fnv1a64:d7500410272c68db",
+        "macos-aarch64": "fnv1a64:d7500410272c68db"
       }
     },
     "loud-master/limiter-hot@96000": {
@@ -3575,7 +3596,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:20f46d12ab1f4558"
+        "linux-x86_64": "fnv1a64:20f46d12ab1f4558",
+        "macos-aarch64": "fnv1a64:20f46d12ab1f4558"
       }
     },
     "loud-master/master-chain": {
@@ -3633,7 +3655,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:67ab8901df24949e"
+        "linux-x86_64": "fnv1a64:67ab8901df24949e",
+        "macos-aarch64": "fnv1a64:67ab8901df24949e"
       }
     },
     "loud-master/master-chain/block-1": {
@@ -3691,7 +3714,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:498be607c617331d"
+        "linux-x86_64": "fnv1a64:498be607c617331d",
+        "macos-aarch64": "fnv1a64:498be607c617331d"
       }
     },
     "loud-master/master-chain/block-37": {
@@ -3749,7 +3773,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:67ab8901df24949e"
+        "linux-x86_64": "fnv1a64:67ab8901df24949e",
+        "macos-aarch64": "fnv1a64:67ab8901df24949e"
       }
     },
     "loud-master/master-chain/block-4096": {
@@ -3807,7 +3832,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:67ab8901df24949e"
+        "linux-x86_64": "fnv1a64:67ab8901df24949e",
+        "macos-aarch64": "fnv1a64:67ab8901df24949e"
       }
     },
     "loud-master/phase1-hot": {
@@ -4219,7 +4245,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:e123e4658c2fe111"
+        "linux-x86_64": "fnv1a64:e123e4658c2fe111",
+        "macos-aarch64": "fnv1a64:e123e4658c2fe111"
       }
     },
     "multitone/limiter-hot": {
@@ -4277,7 +4304,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:6f00c27f376f1135"
+        "linux-x86_64": "fnv1a64:6f00c27f376f1135",
+        "macos-aarch64": "fnv1a64:6f00c27f376f1135"
       }
     },
     "multitone/master-chain": {
@@ -4335,7 +4363,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:2ccd4384950606c1"
+        "linux-x86_64": "fnv1a64:2ccd4384950606c1",
+        "macos-aarch64": "fnv1a64:2ccd4384950606c1"
       }
     },
     "multitone/phase1-reference": {
@@ -5691,7 +5720,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:d4e385360fef0e17"
+        "linux-x86_64": "fnv1a64:d4e385360fef0e17",
+        "macos-aarch64": "fnv1a64:d4e385360fef0e17"
       }
     },
     "pink/limiter-hot": {
@@ -5749,7 +5779,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:f93cb76d4b52f86d"
+        "linux-x86_64": "fnv1a64:f93cb76d4b52f86d",
+        "macos-aarch64": "fnv1a64:f93cb76d4b52f86d"
       }
     },
     "pink/master-chain": {
@@ -5807,7 +5838,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:c718ec9d93539d78"
+        "linux-x86_64": "fnv1a64:c718ec9d93539d78",
+        "macos-aarch64": "fnv1a64:c718ec9d93539d78"
       }
     },
     "pink/phase1-reference": {
@@ -6278,7 +6310,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:fe3f40f34373f5fd"
+        "linux-x86_64": "fnv1a64:fe3f40f34373f5fd",
+        "macos-aarch64": "fnv1a64:fe3f40f34373f5fd"
       }
     },
     "quiet/limiter-hot": {
@@ -6336,7 +6369,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:50c4244be9039362"
+        "linux-x86_64": "fnv1a64:50c4244be9039362",
+        "macos-aarch64": "fnv1a64:50c4244be9039362"
       }
     },
     "quiet/phase1-reference": {
@@ -6689,7 +6723,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:41984fa61f1ee325"
+        "linux-x86_64": "fnv1a64:41984fa61f1ee325",
+        "macos-aarch64": "fnv1a64:41984fa61f1ee325"
       }
     },
     "silence/limiter-hot": {
@@ -6747,7 +6782,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:41984fa61f1ee325"
+        "linux-x86_64": "fnv1a64:41984fa61f1ee325",
+        "macos-aarch64": "fnv1a64:41984fa61f1ee325"
       }
     },
     "silence/phase1-reference": {
@@ -7100,7 +7136,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:c57c5d0307cd2e55"
+        "linux-x86_64": "fnv1a64:c57c5d0307cd2e55",
+        "macos-aarch64": "fnv1a64:c57c5d0307cd2e55"
       }
     },
     "sine-10k/limiter-8x": {
@@ -7158,7 +7195,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:83cda7a196c76a25"
+        "linux-x86_64": "fnv1a64:83cda7a196c76a25",
+        "macos-aarch64": "fnv1a64:83cda7a196c76a25"
       }
     },
     "sine-10k/limiter-hot": {
@@ -7216,7 +7254,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:ef840e7917730c89"
+        "linux-x86_64": "fnv1a64:ef840e7917730c89",
+        "macos-aarch64": "fnv1a64:ef840e7917730c89"
       }
     },
     "sine-10k/phase1-reference": {
@@ -7628,7 +7667,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:b4f925271edd1469"
+        "linux-x86_64": "fnv1a64:b4f925271edd1469",
+        "macos-aarch64": "fnv1a64:b4f925271edd1469"
       }
     },
     "sine-50/limiter-hot": {
@@ -7686,7 +7726,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:5cbe3d6ad547ca39"
+        "linux-x86_64": "fnv1a64:5cbe3d6ad547ca39",
+        "macos-aarch64": "fnv1a64:5cbe3d6ad547ca39"
       }
     },
     "sine-50/phase1-reference": {
@@ -8039,7 +8080,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:f813bec68b481519"
+        "linux-x86_64": "fnv1a64:f813bec68b481519",
+        "macos-aarch64": "fnv1a64:f813bec68b481519"
       }
     },
     "sine-997/limiter-hot": {
@@ -8097,7 +8139,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:070272f72ffd5c5d"
+        "linux-x86_64": "fnv1a64:070272f72ffd5c5d",
+        "macos-aarch64": "fnv1a64:070272f72ffd5c5d"
       }
     },
     "sine-997/phase1-reference": {
@@ -8450,7 +8493,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:2afa8aeeea3de325"
+        "linux-x86_64": "fnv1a64:2afa8aeeea3de325",
+        "macos-aarch64": "fnv1a64:2afa8aeeea3de325"
       }
     },
     "square-100/limiter-8x": {
@@ -8508,7 +8552,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:4ce9f02ce639e325"
+        "linux-x86_64": "fnv1a64:4ce9f02ce639e325",
+        "macos-aarch64": "fnv1a64:4ce9f02ce639e325"
       }
     },
     "square-100/limiter-hot": {
@@ -8566,7 +8611,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:29dc994db046fd91"
+        "linux-x86_64": "fnv1a64:29dc994db046fd91",
+        "macos-aarch64": "fnv1a64:29dc994db046fd91"
       }
     },
     "square-100/phase1-reference": {
@@ -9273,7 +9319,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:82b06e209870593d"
+        "linux-x86_64": "fnv1a64:82b06e209870593d",
+        "macos-aarch64": "fnv1a64:82b06e209870593d"
       }
     },
     "sweep/limiter-hot": {
@@ -9331,7 +9378,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:2682a1e69840855d"
+        "linux-x86_64": "fnv1a64:2682a1e69840855d",
+        "macos-aarch64": "fnv1a64:2682a1e69840855d"
       }
     },
     "sweep/master-chain": {
@@ -9389,7 +9437,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:0b7cef4fb7a88545"
+        "linux-x86_64": "fnv1a64:0b7cef4fb7a88545",
+        "macos-aarch64": "fnv1a64:0b7cef4fb7a88545"
       }
     },
     "sweep/phase1-reference": {
@@ -9742,7 +9791,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:a0b45e49c911395e"
+        "linux-x86_64": "fnv1a64:a0b45e49c911395e",
+        "macos-aarch64": "fnv1a64:a0b45e49c911395e"
       }
     },
     "white/limiter-8x": {
@@ -9800,7 +9850,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:62e659435ce246ee"
+        "linux-x86_64": "fnv1a64:62e659435ce246ee",
+        "macos-aarch64": "fnv1a64:62e659435ce246ee"
       }
     },
     "white/limiter-hot": {
@@ -9858,7 +9909,8 @@
         ]
       },
       "hashes": {
-        "linux-x86_64": "fnv1a64:8d113db146db481e"
+        "linux-x86_64": "fnv1a64:8d113db146db481e",
+        "macos-aarch64": "fnv1a64:8d113db146db481e"
       }
     },
     "white/phase1-reference": {
