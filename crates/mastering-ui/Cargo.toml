@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 mastering-protocol = { workspace = true }
+# Meter readings, sample rings and the spectrum (ADR 0004 §3.7).
+mastering-analysis = { workspace = true }
 # Only the pure `eq_magnitude_db` design function is used (ADR 0002 §3.6).
 mastering-dsp = { workspace = true }
 egui = { workspace = true }

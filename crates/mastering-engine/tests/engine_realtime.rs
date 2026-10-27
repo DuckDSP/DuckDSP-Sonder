@@ -54,10 +54,12 @@ fn set_param_apply_state_process_and_reset_never_allocate() {
         e.set_param(id, lo + (hi - lo) * ((i * 37) % 100) as f64 / 99.0);
         // 1000 > max block 256: exercises chunking.
         e.process(&mut l, &mut r);
+        let _ = e.take_meters();
         match i % 50 {
             10 => e.apply_state(&other, false),
             20 => e.apply_state(&other, true),
             30 => e.reset(),
+            40 => e.reset_integrated(),
             _ => {}
         }
     }

@@ -16,6 +16,7 @@ serde = ["dep:serde"]
 mastering-protocol = { workspace = true }
 mastering-dsp = { workspace = true }
 serde = { workspace = true, optional = true }
+realfft = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

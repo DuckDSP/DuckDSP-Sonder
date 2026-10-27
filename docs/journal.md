@@ -142,3 +142,25 @@
   48 kHz). Même étape, suite de la revue d'É2 : test rt-paranoid
   permanent du chemin de migration (état v2 chargé + automatisation au
   premier bloc), texte d'origine de B1 barré dans l'ADR 0004.
+- 2026-10-27 — Phase 2, É4 : transport audio → éditeur et analyseur.
+  `mastering-analysis::share` : anneaux stéréo sans verrou (seqlock,
+  échantillons en `AtomicU32`, aucun `unsafe`), relevés de mesures
+  (`fetch_max` sur les crêtes), commandes UI → audio par générations.
+  `SpectrumAnalyzer` (realfft 3.5.0, Hann, 1/6 d'octave, pente
+  4,5 dB/oct, balistique en dB/s). Moteur : crêtes d'entrée et de
+  sortie, true peak 4× et loudness de la sortie, `take_meters`,
+  `reset_integrated` ; `Engine::reset` (arrêt, repositionnement) garde
+  l'intégré et la LRA ; sortie identique au bit près. Plugin : champ
+  `#[skip] analysis` partagé avec l'éditeur, anneaux alimentés seulement
+  pendant que l'éditeur dessine (battement de l'UI, l'ancien
+  `AtomicBool` ne pouvait pas savoir que la fenêtre est fermée). UI :
+  spectre avant (contour) / après (rempli) derrière la courbe d'EQ,
+  courbe tracée à la fréquence réelle du moteur, M / S / I / LRA / TP
+  max / écrêtages et bouton de remise à zéro. Le test de déchirement à
+  deux threads ne détectait pas le retrait de la marge `B` : ajout d'un
+  test unitaire qui rejoue l'entrelacement pas à pas (vérifié par
+  mutation). Coût (conteneur Linux, `sonder-bench`) : mesures 73 ns par
+  trame (0,35 % d'un cœur à 48 kHz, surtout le true peak 4× en f64),
+  transport 2 ns par trame, une image d'éditeur 108 µs à 48 kHz
+  (0,65 % d'un cœur à 60 images/s). Le détecteur true peak sera à
+  optimiser avec le limiteur (É7), qui l'utilise aussi.

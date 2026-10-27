@@ -6,8 +6,10 @@
 //! Smoothing stays in the DSP (`smooth = "none"`), so the plugin and the
 //! offline renderer produce the same numbers.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use mastering_analysis::AnalysisShared;
 use mastering_protocol::{
     CompField, EngineState, EqField, LimiterField, PARAM_SCHEMA_VERSION, ParamId, ids,
 };
@@ -688,6 +690,12 @@ pub struct SonderParams {
     pub meter_in_left: MeterSlot,
     #[meter]
     pub meter_in_right: MeterSlot,
+
+    /// Audio → editor transport (ADR 0004 §3.3): sample rings for the
+    /// spectrum, meter readings, editor commands. Not a parameter, not
+    /// saved. Built with the parameters, off the audio thread.
+    #[skip]
+    pub analysis: Arc<AnalysisShared>,
 }
 
 pub(crate) use SonderParamsParamId as P;

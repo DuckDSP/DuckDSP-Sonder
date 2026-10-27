@@ -11,16 +11,22 @@
 //! - [`PeakMeter`]: sample peak, true peak (BS.1770-4 annex 2), clipped
 //!   samples, RMS.
 //! - [`measure`]: whole-file report built from both.
+//! - [`share`]: audio → UI transport (rings, meter cells, commands).
+//! - [`spectrum`]: the editor's spectrum analyzer (UI thread only).
 
 mod histogram;
 pub mod kweight;
 pub mod loudness;
 pub mod peak;
 pub mod report;
+pub mod share;
+pub mod spectrum;
 
 pub use loudness::LoudnessMeter;
 pub use peak::PeakMeter;
 pub use report::{Report, SeriesPoint, measure, measure_mono};
+pub use share::{AnalysisShared, MeterFrame};
+pub use spectrum::SpectrumAnalyzer;
 
 /// Loudness of a mean-square energy (K-weighted, channels summed), in
 /// LUFS. `-inf` for silence.
