@@ -5,7 +5,7 @@ use mastering_dsp::eq::eq_magnitude_db;
 use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId};
 
 use crate::scale::{self, GraphMap};
-use crate::{ParamAccess, UiState, read_bands, set_once};
+use crate::{ParamAccess, SpectrumView, UiState, read_bands, set_once};
 
 /// Node grab radius, in points.
 pub const NODE_RADIUS: f32 = 7.0;
@@ -138,7 +138,64 @@ fn curve(
         .collect()
 }
 
-pub(crate) fn graph(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut UiState) {
+/// Spectrum scale: its own dB range, independent of the EQ gain axis
+/// (display slope applied, so a mastered mix sits mid-height).
+pub const SPECTRUM_TOP_DB: f32 = 0.0;
+pub const SPECTRUM_BOTTOM_DB: f32 = -90.0;
+
+/// Spectrum before (outline) and after (filled) the chain, behind the
+/// EQ curves.
+fn draw_spectrum(painter: &egui::Painter, map: &GraphMap, s: &SpectrumView<'_>) {
+    let rect = map.rect;
+    let y = |db: f32| {
+        let u =
+            ((db - SPECTRUM_BOTTOM_DB) / (SPECTRUM_TOP_DB - SPECTRUM_BOTTOM_DB)).clamp(0.0, 1.0);
+        rect.bottom() - u * rect.height()
+    };
+    let pts = |dbs: &[f32]| -> Vec<Pos2> {
+        s.freqs
+            .iter()
+            .zip(dbs)
+            .map(|(&f, &db)| egui::pos2(map.x(f64::from(f)), y(db)))
+            .collect()
+    };
+    let post = pts(s.post_db);
+    // Filled area under the curve: one quad per segment (the shape is not
+    // convex, so not a polygon).
+    let fill = Color32::from_rgba_unmultiplied(0x55, 0x9C, 0xE5, 40);
+    let mut mesh = egui::Mesh::default();
+    for p in &post {
+        let i = mesh.vertices.len() as u32;
+        mesh.colored_vertex(*p, fill);
+        mesh.colored_vertex(egui::pos2(p.x, rect.bottom()), fill);
+        if i >= 2 {
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i, i + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::line(
+        post,
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(0x55, 0x9C, 0xE5, 150),
+        ),
+    ));
+    painter.add(egui::Shape::line(
+        pts(s.pre_db),
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xC8, 70),
+        ),
+    ));
+}
+
+pub(crate) fn graph(
+    ui: &mut egui::Ui,
+    params: &dyn ParamAccess,
+    spectrum: Option<&SpectrumView<'_>>,
+    st: &mut UiState,
+) {
     let size = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     // Room for the axis labels.
@@ -216,9 +273,12 @@ pub(crate) fn graph(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut UiStat
         );
     }
 
+    let clip = painter.with_clip_rect(map.rect);
+    if let Some(s) = spectrum {
+        draw_spectrum(&clip, &map, s);
+    }
     st.curves
         .update(&map, &bands, st.selected_band, st.curve_sample_rate);
-    let clip = painter.with_clip_rect(map.rect);
     let sel = st.selected_band;
     if !st.curves.single.is_empty() {
         clip.add(egui::Shape::line(

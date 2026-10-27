@@ -47,6 +47,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # WAV I/O for the offline renderer (MIT/Apache-2.0). Pinned exactly.
 hound = "=3.5.1"
+# Real FFT for the spectrum analyzer (MIT; rustfft MIT/Apache-2.0). Pinned.
+realfft = "=3.5.0"
 
 [profile.release]
 debug = 1

@@ -177,6 +177,11 @@ Règles :
 - Ce protocole est documenté dans le code et vérifié par le test de non-déchirement d'É4.
 - L'UI ne lit jamais l'objet audio (ADR 0002 §4.7, inchangé) : elle lit des atomiques publiés.
 - Éditeur fermé : l'audio n'écrit pas les anneaux (une lecture atomique par bloc), mais publie toujours les mesures (l'intégré continue de compter).
+- **Amendement É4** (à accepter par le coordinateur) :
+  - ~~`editor_open: AtomicBool`~~ remplacé par un **battement de l'UI** : l'éditeur appelle `AnalysisShared::heartbeat()` (un `fetch_add`) à chaque image ; côté audio, `FeedGate::should_feed` compare le compteur à sa copie une fois par bloc et alimente les anneaux tant qu'il a bougé depuis moins d'une seconde d'audio (`FEED_TIMEOUT_S`). Raison : truce-egui garde la closure de l'UI vivante entre la fermeture et la réouverture de la fenêtre et n'offre pas de rappel de fermeture ; un compteur d'éditeurs ouverts ne redescendrait jamais à zéro. Le battement ne demande aucun rappel ni patch de truce.
+  - Le test de non-déchirement à deux threads ne provoque pas en pratique l'entrelacement contre lequel la marge `B` protège (producteur arrêté au milieu d'un `push` pendant que le lecteur finit sa copie). Il est rejoué pas à pas par un test unitaire (`in_flight_push_over_the_window_is_torn`) : sans la marge, la fenêtre corrompue passe et le test échoue (vérifié par mutation). La lecture est découpée en étapes privées (`store_frames`, `copy_and_check`) pour ce test ; le protocole est inchangé.
+  - `SpectrumAnalyzer::update(l, r, dt_s)` reçoit la durée depuis l'image précédente : la retombée est en dB/s (30 par défaut), indépendante de la cadence d'affichage. Chaque image lit la dernière fenêtre de l'anneau : à 60 images/s, le recouvrement dépasse 75 % (fenêtre de 170 ms à 48 kHz). Pente d'affichage : 4,5 dB/oct **de densité** (la puissance par bande de 1/6 d'octave monte déjà de 3 dB/oct, on ajoute donc 1,5 dB/oct à la puissance de bande), pivot à 1 kHz.
+  - Le moteur mesure l'entrée après remplacement des valeurs non finies, et la sortie après le fondu du bypass global (ce que l'hôte reçoit). `take_meters` est appelé par l'adaptateur après chaque `process` ; l'UI applique la balistique des barres (retombée 20 dB/s) et garde le true peak maximal et le nombre d'écrêtages depuis la dernière remise à zéro (bouton « Réinit. », qui envoie aussi la commande de remise à zéro de l'intégré). `prepare` ne reconstruit les mesures que si la fréquence d'échantillonnage change.
 
 **Spectre (thread UI)** :
 
@@ -238,6 +243,7 @@ impl Engine {
 - Dépend désormais de `mastering-analysis` (spectre, `AnalysisShared`, `MeterFrame`), toujours pas de truce ni du moteur.
 - `draw(ui, params: &dyn ParamAccess, analysis: &AnalysisView, st: &mut UiState)` : `AnalysisView` regroupe la fréquence d'échantillonnage réelle (fin de l'hypothèse 48 kHz de la courbe), le dernier `MeterFrame` et les spectres avant/après. `Meters` disparaît au profit de `MeterFrame`.
 - Rafraîchissement continu (~60 images/s) seulement quand l'analyseur est visible.
+- Amendement É4 : `AnalysisView<'a>` emprunte les spectres à `AnalysisReader` (côté éditeur, dans `mastering-ui` : relevés, lecture des anneaux, FFT, battement) ; `MeterFrame` y devient `MeterDisplay` (barres en dB avec balistique, maxima tenus). Le bouton de remise à zéro passe par `UiState::take_meter_reset()`, que la glue de l'éditeur transmet à `AnalysisReader::reset()`. Le spectre a sa propre échelle (0 à −90 dB, pente appliquée), indépendante de l'axe de gain de l'EQ.
 
 ### 3.8 `mastering-renderer`
 

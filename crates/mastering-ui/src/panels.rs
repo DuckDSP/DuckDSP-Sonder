@@ -5,7 +5,9 @@ use mastering_protocol::{EqField, FilterType, ParamId, Slope};
 
 use crate::eq_view::BAND_COLORS;
 use crate::scale;
-use crate::{Meters, ParamAccess, UiState, ZOOM_STEPS, read_band, set_once, set_scale};
+use crate::{
+    METER_FLOOR_DB, MeterDisplay, ParamAccess, UiState, ZOOM_STEPS, read_band, set_once, set_scale,
+};
 
 /// A numeric control bound to a parameter. Dragging is one host edit
 /// from press to release; a typed value is one edit on its own.
@@ -103,13 +105,13 @@ pub(crate) fn header(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut UiSta
         });
 }
 
-/// Peak meter, -60..0 dBFS, red above -0.1 dBFS.
-fn meter(ui: &mut egui::Ui, peak: f32, height: f32) {
+/// Peak meter, -60..0 dBFS, red above -0.1 dBFS. `db` is the shown
+/// level (ballistics applied by [`MeterDisplay`]).
+fn meter(ui: &mut egui::Ui, db: f32, height: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, height), egui::Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
-    let db = 20.0 * peak.max(1e-6).log10();
-    let fill = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+    let fill = ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0);
     let top = rect.bottom() - fill * rect.height();
     let color = if db > -0.1 {
         Color32::from_rgb(0xE5, 0x4B, 0x4B)
@@ -123,12 +125,91 @@ fn meter(ui: &mut egui::Ui, peak: f32, height: f32) {
         2.0,
         color,
     );
-    if peak > 0.0 {
+    if db > f32::NEG_INFINITY {
+        // Still falling.
         ui.ctx().request_repaint();
     }
 }
 
-pub(crate) fn chain(ui: &mut egui::Ui, params: &dyn ParamAccess, meters: &Meters) {
+/// A loudness or level value, `-` while there is none.
+#[must_use]
+pub(crate) fn format_level(v: f32) -> String {
+    if v.is_finite() {
+        format!("{v:.1}")
+    } else {
+        "-".to_owned()
+    }
+}
+
+/// Loudness and true-peak read-outs, with the reset button.
+fn readouts(ui: &mut egui::Ui, m: &MeterDisplay, st: &mut UiState) {
+    let warn = Color32::from_rgb(0xE5, 0x4B, 0x4B);
+    egui::Grid::new("sonder-loudness")
+        .num_columns(2)
+        .spacing(egui::vec2(6.0, 1.0))
+        .show(ui, |ui| {
+            let row = |ui: &mut egui::Ui, name: &str, value: String, tip: &str| {
+                ui.label(RichText::new(name).small().weak())
+                    .on_hover_text(tip);
+                ui.label(RichText::new(value).small().monospace());
+                ui.end_row();
+            };
+            row(
+                ui,
+                "M",
+                format_level(m.momentary_lufs),
+                "Momentary (400 ms), LUFS",
+            );
+            row(
+                ui,
+                "S",
+                format_level(m.short_term_lufs),
+                "Short-term (3 s), LUFS",
+            );
+            row(ui, "I", format_level(m.integrated_lufs), "Intégré, LUFS");
+            row(
+                ui,
+                "LRA",
+                format!("{:.1}", m.loudness_range_lu),
+                "Loudness range, LU",
+            );
+            ui.label(RichText::new("TP").small().weak())
+                .on_hover_text("True peak maximal de la sortie, dBTP");
+            let tp = RichText::new(format_level(m.true_peak_max_db))
+                .small()
+                .monospace();
+            ui.label(if m.true_peak_max_db > -1.0 {
+                tp.color(warn)
+            } else {
+                tp
+            });
+            ui.end_row();
+        });
+    ui.horizontal(|ui| {
+        if ui
+            .small_button("Réinit.")
+            .on_hover_text("Remettre à zéro l'intégré, la LRA, le true peak max et les écrêtages")
+            .clicked()
+        {
+            st.meter_reset = true;
+        }
+        if m.clipped > 0 {
+            ui.label(
+                RichText::new(format!("clip {}", m.clipped))
+                    .small()
+                    .color(warn),
+            )
+            .on_hover_text("Échantillons de sortie à 0 dBFS ou plus");
+        }
+    });
+}
+
+pub(crate) fn chain(
+    ui: &mut egui::Ui,
+    params: &dyn ParamAccess,
+    meters: &MeterDisplay,
+    st: &mut UiState,
+) {
     egui::Panel::left("sonder-chain")
         .exact_size(150.0)
         .show_inside(ui, |ui| {
@@ -155,24 +236,27 @@ pub(crate) fn chain(ui: &mut egui::Ui, params: &dyn ParamAccess, meters: &Meters
                 .on_hover_text("Gain de sortie. Glisser ou double-cliquer pour saisir.");
             });
             ui.add_space(8.0);
-            let h = (ui.available_height() - 30.0).clamp(40.0, 220.0);
+            // Room below for the labels and the loudness read-outs.
+            let h = (ui.available_height() - 130.0).clamp(40.0, 200.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(RichText::new("IN").small());
                     ui.horizontal(|ui| {
-                        meter(ui, meters.in_peak[0], h);
-                        meter(ui, meters.in_peak[1], h);
+                        meter(ui, meters.in_db[0], h);
+                        meter(ui, meters.in_db[1], h);
                     });
                 });
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new("OUT").small());
                     ui.horizontal(|ui| {
-                        meter(ui, meters.out_peak[0], h);
-                        meter(ui, meters.out_peak[1], h);
+                        meter(ui, meters.out_db[0], h);
+                        meter(ui, meters.out_db[1], h);
                     });
                 });
             });
+            ui.add_space(4.0);
+            readouts(ui, meters, st);
         });
 }
 

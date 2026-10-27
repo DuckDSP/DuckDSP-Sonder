@@ -684,6 +684,48 @@ fn host_cutoff_is_the_audible_cutoff() {
     }
 }
 
+/// Audio → editor (ADR 0004 §3.3): meters are published and the
+/// sample rate is known whether or not an editor is open; the sample
+/// rings are written only while one draws.
+#[test]
+fn rings_are_written_only_while_an_editor_draws() {
+    let run = |editor: bool| {
+        driver!(Plugin)
+            .sample_rate(SR)
+            .channels(2)
+            .block_size(512)
+            .duration(Duration::from_millis(500))
+            .input(InputSource::Buffer(test_signal(24_000)))
+            .setup(move |p, _| {
+                if editor {
+                    // One frame drawn: the rings stay fed for a second.
+                    p.params().analysis.heartbeat();
+                }
+            })
+            .run()
+    };
+    let closed = run(false);
+    let a = &closed.plugin.params().analysis;
+    assert_eq!((a.pre.written(), a.post.written()), (0, 0));
+    assert_eq!(a.sample_rate.load(), SR);
+    let m = a.meters.take();
+    assert!((m.in_peak[0] - 0.6).abs() < 1e-3, "{:?}", m.in_peak);
+    assert!(m.out_peak[0] > 0.0 && m.out_true_peak[0] >= m.out_peak[0]);
+    assert!(m.momentary_lufs.is_finite());
+
+    let open = run(true);
+    let a = &open.plugin.params().analysis;
+    assert_eq!(a.pre.written(), 24_000);
+    assert_eq!(a.post.written(), 24_000);
+    // The "after" ring holds the output.
+    let (mut l, mut r) = (vec![0.0; 512], vec![0.0; 512]);
+    assert!(matches!(
+        a.post.read_latest(&mut l, &mut r),
+        mastering_analysis::share::ReadResult::Ok { end: 24_000 }
+    ));
+    assert_eq!(l[..], open.output[0][24_000 - 512..24_000]);
+}
+
 #[cfg(feature = "rt-paranoid")]
 mod realtime {
     use super::*;
@@ -741,6 +783,30 @@ mod realtime {
         let params = result.plugin.params();
         assert_eq!(params.schema_version.get(), PARAM_SCHEMA_VERSION);
         assert_eq!(params.to_state().get(ParamId::comp(CompField::Ratio)), 8.0);
+    }
+
+    /// With an editor drawing: both rings written, meters published, the
+    /// integrated-loudness reset handled, all on the audio thread
+    /// without allocating or locking.
+    #[test]
+    fn analysis_feed_with_the_editor_open_allocates_nothing() {
+        let result = truce_test::assert_realtime_clean(|| {
+            driver!(Plugin)
+                .sample_rate(SR)
+                .channels(2)
+                .block_size(4096)
+                .duration(Duration::from_millis(600))
+                .input(InputSource::Constant(0.25))
+                .setup(|p, _| {
+                    let a = &p.params().analysis;
+                    a.heartbeat();
+                    a.commands.request_reset_integrated();
+                })
+                .run()
+        });
+        let a = &result.plugin.params().analysis;
+        assert!(a.pre.written() > 0 && a.post.written() > 0);
+        assert!(a.meters.take().in_peak[0] > 0.0);
     }
 
     fn glue(smoke: impl FnOnce() -> u32) -> u32 {

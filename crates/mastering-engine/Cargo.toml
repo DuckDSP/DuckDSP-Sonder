@@ -10,3 +10,4 @@ publish.workspace = true
 [dependencies]
 mastering-protocol = { workspace = true }
 mastering-dsp = { workspace = true }
+mastering-analysis = { workspace = true }

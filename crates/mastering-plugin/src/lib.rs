@@ -6,7 +6,10 @@
 //! - push changed host values into `Engine` through `set_param`;
 //! - copy host buffers into preallocated stereo scratch, hand them to
 //!   the engine, copy back;
-//! - forward lifecycle (sample rate, block size, latency).
+//! - forward lifecycle (sample rate, block size, latency);
+//! - hand the engine's meters and, while an editor is open, the chain's
+//!   input and output samples to the editor (`SonderParams::analysis`,
+//!   ADR 0004 §3.3).
 //!
 //! No DSP and no parameter smoothing live here: both belong to the
 //! engine, so the plugin and the offline renderer produce the same
@@ -14,6 +17,7 @@
 
 use std::sync::Arc;
 
+use mastering_analysis::share::{FeedGate, MAX_PUSH};
 use mastering_engine::Engine;
 use mastering_protocol::{EngineState, PARAM_SCHEMA_VERSION, ParamId};
 use truce::prelude::*;
@@ -27,6 +31,8 @@ pub use params::{FilterTypeParam, SlopeParam, SonderParams};
 /// Fixed scratch size. Host blocks larger than this are processed in
 /// several passes, so no allocation is ever needed in `process`.
 pub const SCRATCH_FRAMES: usize = 1024;
+// One scratch chunk is one ring push.
+const _: () = assert!(SCRATCH_FRAMES <= MAX_PUSH);
 
 /// Audio-thread state: the engine, scratch buffers, and the last values
 /// pushed to the engine (a fixed array, compared field by field so only
@@ -39,6 +45,11 @@ pub struct SonderDsp {
     needs_snap: bool,
     left: Box<[f32; SCRATCH_FRAMES]>,
     right: Box<[f32; SCRATCH_FRAMES]>,
+    /// Last integrated-loudness reset request handled (generation).
+    reset_seen: u32,
+    /// Whether an editor is drawing (rings fed only then).
+    feed: FeedGate,
+    sample_rate: f64,
 }
 
 impl Default for SonderDsp {
@@ -49,6 +60,9 @@ impl Default for SonderDsp {
             needs_snap: true,
             left: Box::new([0.0; SCRATCH_FRAMES]),
             right: Box::new([0.0; SCRATCH_FRAMES]),
+            reset_seen: 0,
+            feed: FeedGate::default(),
+            sample_rate: 48_000.0,
         }
     }
 }
@@ -79,7 +93,8 @@ impl PluginLogic for Sonder {
             .engine
             .prepare(config.sample_rate, config.max_block_size.max(1));
         state.needs_snap = true;
-        let _ = params;
+        state.sample_rate = config.sample_rate;
+        params.analysis.sample_rate.store(config.sample_rate);
     }
 
     fn process(
@@ -111,8 +126,16 @@ impl PluginLogic for Sonder {
         if ins == 0 || outs == 0 {
             return ProcessStatus::Normal;
         }
+        let analysis = &*params.analysis;
+        if analysis
+            .commands
+            .take_reset_integrated(&mut state.reset_seen)
+        {
+            state.engine.reset_integrated();
+        }
         let total = buffer.num_samples();
-        let (mut in_l, mut in_r) = (0.0f32, 0.0f32);
+        // One load per block: the rings are fed only while an editor draws.
+        let feed = state.feed.should_feed(analysis, total, state.sample_rate);
         let mut offset = 0;
         while offset < total {
             let n = (total - offset).min(SCRATCH_FRAMES);
@@ -123,9 +146,13 @@ impl PluginLogic for Sonder {
             } else {
                 r.copy_from_slice(l);
             }
-            in_l = l.iter().fold(in_l, |m, x| m.max(x.abs()));
-            in_r = r.iter().fold(in_r, |m, x| m.max(x.abs()));
+            if feed {
+                analysis.pre.push(l, r);
+            }
             state.engine.process(l, r);
+            if feed {
+                analysis.post.push(l, r);
+            }
             buffer.output(0)[offset..offset + n].copy_from_slice(l);
             if outs > 1 {
                 buffer.output(1)[offset..offset + n].copy_from_slice(r);
@@ -133,10 +160,13 @@ impl PluginLogic for Sonder {
             offset += n;
         }
 
-        context.set_meter(P::MeterInLeft, in_l);
-        context.set_meter(P::MeterInRight, in_r);
-        context.set_meter(P::MeterLeft, buffer.output_peak(0));
-        context.set_meter(P::MeterRight, buffer.output_peak(outs.min(2) - 1));
+        // Peaks of this block; the editor reads maxima since its last frame.
+        let m = state.engine.take_meters();
+        analysis.meters.publish(&m);
+        context.set_meter(P::MeterInLeft, m.in_peak[0]);
+        context.set_meter(P::MeterInRight, m.in_peak[1]);
+        context.set_meter(P::MeterLeft, m.out_peak[0]);
+        context.set_meter(P::MeterRight, m.out_peak[1]);
         ProcessStatus::Normal
     }
 

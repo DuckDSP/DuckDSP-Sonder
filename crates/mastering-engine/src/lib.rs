@@ -7,14 +7,20 @@
 //! Phase 1 chain, fixed: EQ → output gain, wrapped by the global bypass
 //! (a crossfade between the chain output and the dry input).
 //!
-//! Real-time contract (ADR 0002 §4): `reset`, `set_param`, `apply_state`
-//! and `process` never allocate, lock or block. Output is independent of
-//! block size: every module advances one step per sample.
+//! Real-time contract (ADR 0002 §4): `reset`, `set_param`, `apply_state`,
+//! `process`, `take_meters` and `reset_integrated` never allocate, lock or
+//! block. Output is independent of block size: every module advances one
+//! step per sample.
+//!
+//! Meters (ADR 0004 §3.5): the engine measures its own input and output,
+//! so the plugin and the offline renderer read the same numbers. They
+//! only read the signal: the output does not depend on them.
 
+use mastering_analysis::{LoudnessMeter, MeterFrame};
 use mastering_dsp::smoother::LinearSmoother;
-use mastering_dsp::{GainStage, ParametricEq, StereoProcessor};
+use mastering_dsp::{GainStage, ParametricEq, StereoProcessor, TruePeakDetector};
 use mastering_protocol::{
-    EQ_BAND_COUNT, EngineState, EqBand, GLOBAL_BYPASS, ModuleId, ParamId, ids,
+    EQ_BAND_COUNT, EngineState, EqBand, GLOBAL_BYPASS, ModuleId, ParamId, TpOversampling, ids,
 };
 
 /// Processing order of the modules. Only one order is valid in phase 1;
@@ -37,6 +43,98 @@ pub struct Engine {
     dry_l: Vec<f32>,
     dry_r: Vec<f32>,
     non_finite_samples: u64,
+    meters: Meters,
+}
+
+/// Input and output meters. Peaks are maxima since the last
+/// `take_meters`; loudness runs on the output.
+#[derive(Debug, Clone)]
+struct Meters {
+    in_peak: [f32; 2],
+    out_peak: [f32; 2],
+    out_true_peak: [f32; 2],
+    clipped: u32,
+    true_peak: [TruePeakDetector; 2],
+    loudness: LoudnessMeter,
+}
+
+/// A sample at or above full scale counts as clipped (same rule as
+/// `mastering_analysis::PeakMeter`).
+const CLIP_LEVEL: f32 = 1.0;
+
+impl Meters {
+    /// Allocates (loudness histograms).
+    fn new(sample_rate: f64) -> Self {
+        Self {
+            in_peak: [0.0; 2],
+            out_peak: [0.0; 2],
+            out_true_peak: [0.0; 2],
+            clipped: 0,
+            // BS.1770-4 annex 2 interpolator, as in the offline report.
+            true_peak: [
+                TruePeakDetector::new(TpOversampling::X4),
+                TruePeakDetector::new(TpOversampling::X4),
+            ],
+            loudness: LoudnessMeter::new(sample_rate),
+        }
+    }
+
+    fn input(&mut self, left: &[f32], right: &[f32]) {
+        for (ch, x) in [left, right].into_iter().enumerate() {
+            self.in_peak[ch] = x.iter().fold(self.in_peak[ch], |m, s| m.max(s.abs()));
+        }
+    }
+
+    /// `left` and `right` are finite (the chain only sees sanitized
+    /// samples).
+    fn output(&mut self, left: &[f32], right: &[f32]) {
+        for (ch, x) in [left, right].into_iter().enumerate() {
+            let (mut peak, mut tp) = (self.out_peak[ch], self.out_true_peak[ch]);
+            for &s in x {
+                let a = s.abs();
+                peak = peak.max(a);
+                if a >= CLIP_LEVEL {
+                    self.clipped = self.clipped.saturating_add(1);
+                }
+                // A true peak is never below the sample peak.
+                tp = tp.max(self.true_peak[ch].process_sample(s)).max(a);
+            }
+            (self.out_peak[ch], self.out_true_peak[ch]) = (peak, tp);
+        }
+        self.loudness.process(left, right);
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn take(&mut self) -> MeterFrame {
+        let l = &self.loudness;
+        let f = MeterFrame {
+            in_peak: self.in_peak,
+            out_peak: self.out_peak,
+            out_true_peak: self.out_true_peak,
+            // Compressor and limiter arrive in É6 and É7.
+            comp_gr_db: 0.0,
+            limiter_gr_db: 0.0,
+            momentary_lufs: l.momentary_lufs() as f32,
+            short_term_lufs: l.short_term_lufs() as f32,
+            integrated_lufs: l.integrated_lufs() as f32,
+            loudness_range_lu: l.loudness_range_lu() as f32,
+            clipped_samples: self.clipped,
+        };
+        self.in_peak = [0.0; 2];
+        self.out_peak = [0.0; 2];
+        self.out_true_peak = [0.0; 2];
+        self.clipped = 0;
+        f
+    }
+
+    /// Host stop or relocation: filters and sliding windows restart,
+    /// integrated loudness and range keep counting (ADR 0004 §3.3).
+    fn reset(&mut self) {
+        for d in &mut self.true_peak {
+            d.reset();
+        }
+        self.loudness.reset_windows();
+    }
 }
 
 impl Default for Engine {
@@ -62,6 +160,7 @@ impl Engine {
             dry_l: Vec::new(),
             dry_r: Vec::new(),
             non_finite_samples: 0,
+            meters: Meters::new(DEFAULT_SAMPLE_RATE),
         };
         e.prepare(DEFAULT_SAMPLE_RATE, DEFAULT_MAX_BLOCK);
         let s = e.current;
@@ -71,8 +170,13 @@ impl Engine {
 
     /// Off the audio thread, whenever sample rate or maximum block size
     /// changes. Allocates. Signal state is cleared, parameters are kept.
+    /// The meters start over (integrated loudness included) when the
+    /// sample rate changes.
     pub fn prepare(&mut self, sample_rate: f64, max_block_size: usize) {
         let n = max_block_size.max(1);
+        if sample_rate != self.meters.loudness.sample_rate() {
+            self.meters = Meters::new(sample_rate);
+        }
         self.dry_l = vec![0.0; n];
         self.dry_r = vec![0.0; n];
         self.eq.prepare(sample_rate, n);
@@ -82,12 +186,27 @@ impl Engine {
     }
 
     /// Clear signal state (filters) and finish running ramps. Real-time
-    /// safe.
+    /// safe. Meters: the sliding windows restart; integrated loudness and
+    /// loudness range are kept (see `reset_integrated`).
     pub fn reset(&mut self) {
         self.eq.reset();
         self.output.reset();
         let w = self.wet.target();
         self.wet.snap(w);
+        self.meters.reset();
+    }
+
+    /// Meter readings since the previous call: peaks are maxima over that
+    /// time and restart from zero; loudness values are the current ones.
+    /// Real-time safe.
+    pub fn take_meters(&mut self) -> MeterFrame {
+        self.meters.take()
+    }
+
+    /// Start the integrated loudness and the loudness range over (the
+    /// user's reset button). Real-time safe.
+    pub fn reset_integrated(&mut self) {
+        self.meters.loudness.reset();
     }
 
     /// Set one parameter (plain value). Out-of-range and non-finite values
@@ -164,6 +283,7 @@ impl Engine {
         while start < n {
             let end = (start + chunk).min(n);
             self.process_chunk(&mut left[start..end], &mut right[start..end]);
+            self.meters.output(&left[start..end], &right[start..end]);
             start = end;
         }
     }
@@ -178,6 +298,7 @@ impl Engine {
             *x = sanitize(*x, &mut self.non_finite_samples);
             *d = *x;
         }
+        self.meters.input(left, right);
 
         if !self.wet.is_ramping() && self.wet.current() == 0.0 {
             // Bypassed: the chain still runs so its filters and ramps stay

@@ -5,16 +5,20 @@
 //! resizes, so the UI resizes itself through `request_resize` (zoom
 //! buttons and the corner grip) and egui's zoom factor scales the
 //! content to match (ADR 0003).
+//!
+//! The editor reads the audio through `SonderParams::analysis` (ADR 0004
+//! §3.3): the reader is created with the window and dropped with it, so
+//! the audio thread feeds the sample rings only while an editor is open.
 
 use std::sync::Arc;
 
 use mastering_protocol::ParamId;
-use mastering_ui::{BASE_H, BASE_W, MAX_SCALE, MIN_SCALE, Meters, ParamAccess, UiState};
+use mastering_ui::{AnalysisReader, BASE_H, BASE_W, MAX_SCALE, MIN_SCALE, ParamAccess, UiState};
 use truce::prelude::*;
 use truce_core::editor::{PluginContext, PluginContextReadF64};
 use truce_egui::EguiEditor;
 
-use crate::{P, SonderParams};
+use crate::SonderParams;
 
 /// Host-backed parameter access. Plain values cross the trait; the host
 /// speaks normalized, converted here with the protocol's own mapping.
@@ -47,17 +51,20 @@ impl ParamAccess for HostParams<'_> {
 
 pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
     let mut st = UiState::default();
+    let mut reader: Option<AnalysisReader> = None;
+    let shared = params.analysis.clone();
     let (min_w, min_h) = mastering_ui::size_for_scale(MIN_SCALE);
     let (max_w, max_h) = mastering_ui::size_for_scale(MAX_SCALE);
     EguiEditor::new(params, (BASE_W, BASE_H), move |ui, ctx| {
-        let meters = Meters {
-            in_peak: [
-                ctx.get_meter(P::MeterInLeft),
-                ctx.get_meter(P::MeterInRight),
-            ],
-            out_peak: [ctx.get_meter(P::MeterLeft), ctx.get_meter(P::MeterRight)],
-        };
-        mastering_ui::draw(ui, &HostParams(ctx), &meters, &mut st);
+        // Built on the first frame, so a closure built but never shown
+        // does not keep the rings fed.
+        let reader = reader.get_or_insert_with(|| AnalysisReader::new(shared.clone()));
+        let now = ui.input(|i| i.time);
+        let view = reader.frame(now);
+        mastering_ui::draw(ui, &HostParams(ctx), &view, &mut st);
+        if st.take_meter_reset() {
+            reader.reset();
+        }
     })
     .with_visuals(truce_egui::theme::dark())
     .with_font(truce_font::JETBRAINS_MONO)

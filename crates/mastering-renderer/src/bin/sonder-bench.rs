@@ -4,13 +4,23 @@
 //! for a few fixed configurations, on 2-channel noise. Build with
 //! `--release`. Reports nanoseconds per frame and the share of one core
 //! needed in real time at the given rate.
+//!
+//! Since ADR 0004 É4 the engine always measures its output (true peak
+//! 4× on both channels, loudness): every configuration includes it. The
+//! analysis lines time its parts alone, the audio → editor transport
+//! (two ring pushes and one meter publication per block) and, on the UI
+//! thread, the two spectra of one editor frame.
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use mastering_analysis::share::{MAX_PUSH, ReadResult};
+use mastering_analysis::spectrum::fft_size_for;
+use mastering_analysis::{AnalysisShared, LoudnessMeter, SpectrumAnalyzer};
+use mastering_dsp::TruePeakDetector;
 use mastering_dsp::denormal::ScopedFlushToZero;
 use mastering_engine::Engine;
-use mastering_protocol::{EngineState, EqField, FilterType, ParamId, Slope};
+use mastering_protocol::{EngineState, EqField, FilterType, ParamId, Slope, TpOversampling};
 use mastering_renderer::signal::{SignalKind, generate};
 
 const USAGE: &str = "usage: sonder-bench [--seconds S] [--rate HZ] [--block N]";
@@ -91,6 +101,74 @@ fn time_once(sc: &Scenario, input: &[Vec<f32>; 2], rate: f64, block: usize) -> D
     spent
 }
 
+/// The engine's output meters alone: true peak 4× per channel and
+/// loudness.
+fn time_meters(input: &[Vec<f32>; 2], rate: f64, block: usize) -> Duration {
+    let mut tp = [
+        TruePeakDetector::new(TpOversampling::X4),
+        TruePeakDetector::new(TpOversampling::X4),
+    ];
+    let mut loudness = LoudnessMeter::new(rate);
+    let mut peak = 0.0f32;
+    let start = Instant::now();
+    for (lb, rb) in input[0].chunks(block).zip(input[1].chunks(block)) {
+        for (ch, x) in [lb, rb].into_iter().enumerate() {
+            for &s in x {
+                peak = peak.max(tp[ch].process_sample(s));
+            }
+        }
+        loudness.process(lb, rb);
+    }
+    let t = start.elapsed();
+    std::hint::black_box((peak, loudness.integrated_lufs()));
+    t
+}
+
+/// Audio side of the editor transport, editor open.
+fn time_transport(input: &[Vec<f32>; 2], block: usize) -> Duration {
+    let shared = AnalysisShared::default();
+    let mut engine = Engine::new();
+    let start = Instant::now();
+    for (lb, rb) in input[0].chunks(block).zip(input[1].chunks(block)) {
+        for (l, r) in lb.chunks(MAX_PUSH).zip(rb.chunks(MAX_PUSH)) {
+            shared.pre.push(l, r);
+            shared.post.push(l, r);
+        }
+        shared.meters.publish(&engine.take_meters());
+    }
+    start.elapsed()
+}
+
+/// UI thread: one editor frame (two ring reads, two spectra), in µs.
+fn time_spectrum_frame(input: &[Vec<f32>; 2], rate: f64) -> f64 {
+    let shared = AnalysisShared::default();
+    for (l, r) in input[0]
+        .chunks(MAX_PUSH)
+        .zip(input[1].chunks(MAX_PUSH))
+        .take(64)
+    {
+        shared.pre.push(l, r);
+        shared.post.push(l, r);
+    }
+    let n = fft_size_for(rate);
+    let mut an = [
+        SpectrumAnalyzer::new(n, rate),
+        SpectrumAnalyzer::new(n, rate),
+    ];
+    let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+    let frames = 600;
+    let start = Instant::now();
+    for _ in 0..frames {
+        for (ring, a) in [&shared.pre, &shared.post].into_iter().zip(&mut an) {
+            if let ReadResult::Ok { .. } = ring.read_latest(&mut l, &mut r) {
+                a.update(&l, &r, 1.0 / 60.0);
+            }
+        }
+    }
+    std::hint::black_box(an[0].bins_db());
+    start.elapsed().as_secs_f64() * 1e6 / f64::from(frames)
+}
+
 fn number(it: &mut impl Iterator<Item = String>, flag: &str) -> Result<f64, String> {
     let v = it.next().ok_or(format!("{flag} needs a number"))?;
     v.parse::<f64>()
@@ -152,6 +230,28 @@ fn run(mut it: impl Iterator<Item = String>) -> Result<(), String> {
         let core = best.as_secs_f64() / seconds * 100.0;
         println!("{:<34} {:>10.1} {:>11.3}%", sc.name, ns_per_frame, core);
     }
+    let parts: [(&str, &dyn Fn() -> Duration); 2] = [
+        ("analysis: meters alone", &|| {
+            time_meters(&input, rate, block)
+        }),
+        ("analysis: transport (editor open)", &|| {
+            time_transport(&input, block)
+        }),
+    ];
+    for (name, time) in parts {
+        let best = (0..RUNS).map(|_| time()).min().unwrap_or_default();
+        let ns_per_frame = best.as_secs_f64() * 1e9 / frames as f64;
+        let core = best.as_secs_f64() / seconds * 100.0;
+        println!("{name:<34} {ns_per_frame:>10.1} {core:>11.3}%");
+    }
+    let us = (0..RUNS)
+        .map(|_| time_spectrum_frame(&input, rate))
+        .fold(f64::INFINITY, f64::min);
+    println!(
+        "UI: one editor frame, 2 spectra of {} points: {us:.0} µs ({:.2}% of a core at 60 frames/s)",
+        fft_size_for(rate),
+        us * 60.0 / 1e4
+    );
     Ok(())
 }
 

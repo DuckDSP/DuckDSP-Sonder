@@ -7,8 +7,8 @@ use egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 use mastering_protocol::{EngineState, EqField, FilterType, ParamId};
 use mastering_ui::scale::{self, GraphMap};
 use mastering_ui::{
-    BASE_H, BASE_W, Meters, NodeHit, ParamAccess, UiState, draw, grip_target, hit_test,
-    node_position, read_bands, size_for_scale,
+    AnalysisReader, AnalysisView, BASE_H, BASE_W, NodeHit, ParamAccess, UiState, draw, grip_target,
+    hit_test, node_position, read_bands, size_for_scale,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +65,8 @@ struct Harness {
     ctx: egui::Context,
     st: UiState,
     time: f64,
+    /// Audio side, when a test feeds one.
+    reader: Option<AnalysisReader>,
 }
 
 impl Harness {
@@ -73,6 +75,7 @@ impl Harness {
             ctx: egui::Context::default(),
             st: UiState::default(),
             time: 0.0,
+            reader: None,
         }
     }
 
@@ -88,9 +91,16 @@ impl Harness {
             ..Default::default()
         };
         let st = &mut self.st;
-        let _ = self
-            .ctx
-            .run_ui(input, |ui| draw(ui, host, &Meters::default(), st));
+        let view = self
+            .reader
+            .as_mut()
+            .map_or_else(AnalysisView::default, |r| r.frame(self.time));
+        let _ = self.ctx.run_ui(input, |ui| draw(ui, host, &view, st));
+        if st.take_meter_reset()
+            && let Some(r) = &mut self.reader
+        {
+            r.reset();
+        }
     }
 
     fn idle(&mut self, host: &Host, n: usize) {
@@ -488,4 +498,42 @@ fn curves_are_computed_only_when_something_changes() {
         .set(ParamId::eq(2, EqField::Gain), 5.0);
     h.idle(&host, 5);
     assert_eq!(h.st.curve_computations(), after_layout + 1);
+}
+
+/// With the audio side running: the curve is drawn at the engine's
+/// sample rate, the spectrum and the meters are drawn, and the editor's
+/// frames keep the rings fed.
+#[test]
+fn analysis_is_drawn_and_sets_the_curve_rate() {
+    use std::sync::Arc;
+
+    use mastering_analysis::share::FeedGate;
+    use mastering_analysis::{AnalysisShared, MeterFrame};
+
+    let shared = Arc::new(AnalysisShared::default());
+    shared.sample_rate.store(96_000.0);
+    let tone: Vec<f32> = (0..1024)
+        .map(|i| (0.5 * (std::f64::consts::TAU * 1_000.0 * i as f64 / 96_000.0).sin()) as f32)
+        .collect();
+    for _ in 0..40 {
+        shared.pre.push(&tone, &tone);
+        shared.post.push(&tone, &tone);
+    }
+    shared.meters.publish(&MeterFrame {
+        out_peak: [0.5; 2],
+        out_true_peak: [0.95; 2],
+        integrated_lufs: -14.0,
+        ..MeterFrame::default()
+    });
+
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.reader = Some(AnalysisReader::new(shared.clone()));
+    let mut gate = FeedGate::default();
+    assert!(!gate.should_feed(&shared, 512, 96_000.0));
+    h.idle(&host, 3);
+    assert!(gate.should_feed(&shared, 512, 96_000.0));
+    assert_eq!(h.st.curve_sample_rate, 96_000.0);
+    assert!(h.st.curve_computations() > 0);
+    assert!(host.calls().is_empty(), "drawing edits nothing");
 }

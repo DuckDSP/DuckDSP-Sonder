@@ -9,10 +9,12 @@
 
 use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId, Slope};
 
+mod analysis;
 mod eq_view;
 mod panels;
 pub mod scale;
 
+pub use analysis::{AnalysisReader, AnalysisView, METER_FLOOR_DB, MeterDisplay, SpectrumView};
 pub use eq_view::{NodeHit, hit_test, node_position};
 
 /// Parameter access, implemented by the plugin adapter over the host.
@@ -26,13 +28,6 @@ pub trait ParamAccess {
     fn end_edit(&self, id: ParamId);
     /// Ask the host for a new window size, in logical points.
     fn request_resize(&self, w: u32, h: u32) -> bool;
-}
-
-/// Peak levels (linear, 0 = silence, 1 = full scale) for the meters.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Meters {
-    pub in_peak: [f32; 2],
-    pub out_peak: [f32; 2],
 }
 
 /// Layout size at 100 % zoom, in logical points.
@@ -65,9 +60,12 @@ pub struct UiState {
     /// Resize grip: zoom at drag start and the zoom the drag points at.
     /// The window is resized once, on release (see [`draw_grip`]).
     pub(crate) grip: Option<(f32, f32)>,
-    /// Sample rate used to draw the curve. The UI does not know the
-    /// host's rate; 48 kHz only differs near Nyquist.
+    /// Sample rate used to draw the curve: the engine's, once the host
+    /// has started processing (48 kHz until then).
     pub curve_sample_rate: f64,
+    /// The meters' reset button was pressed this frame (see
+    /// [`UiState::take_meter_reset`]).
+    pub(crate) meter_reset: bool,
     /// Graph area of the last frame (for tests and tooling).
     pub(crate) graph: Option<scale::GraphMap>,
     /// Curves of the last frame, recomputed only when bands, selection,
@@ -91,6 +89,13 @@ impl UiState {
         self.curves.computations
     }
 
+    /// Whether the user asked to reset the loudness meters since the
+    /// last call. The editor glue forwards it to
+    /// [`AnalysisReader::reset`].
+    pub fn take_meter_reset(&mut self) -> bool {
+        std::mem::take(&mut self.meter_reset)
+    }
+
     /// Message currently shown on the graph, if any.
     #[must_use]
     pub fn notice(&self) -> Option<&str> {
@@ -106,6 +111,7 @@ impl Default for UiState {
             node_drag: None,
             grip: None,
             curve_sample_rate: 48_000.0,
+            meter_reset: false,
             graph: None,
             curves: eq_view::CurveCache::default(),
             notice: None,
@@ -140,15 +146,28 @@ pub(crate) fn set_once(params: &dyn ParamAccess, id: ParamId, plain: f64) {
 }
 
 /// Draw the whole editor into `ui` (the window's root).
-pub fn draw(ui: &mut egui::Ui, params: &dyn ParamAccess, meters: &Meters, st: &mut UiState) {
+pub fn draw(
+    ui: &mut egui::Ui,
+    params: &dyn ParamAccess,
+    analysis: &AnalysisView<'_>,
+    st: &mut UiState,
+) {
+    if let Some(sr) = analysis.sample_rate {
+        st.curve_sample_rate = sr;
+    }
     follow_window_size(ui, st);
     panels::header(ui, params, st);
-    panels::chain(ui, params, meters);
+    panels::chain(ui, params, &analysis.meters, st);
     panels::band_panel(ui, params, st);
     egui::CentralPanel::default().show_inside(ui, |ui| {
-        eq_view::graph(ui, params, st);
+        eq_view::graph(ui, params, analysis.spectrum.as_ref(), st);
     });
     draw_grip(ui, params, st);
+    if analysis.spectrum.is_some() {
+        // The analyser moves: about 60 frames per second while shown.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
+    }
 }
 
 /// Follow the real window size, whoever changed it (host or us).
