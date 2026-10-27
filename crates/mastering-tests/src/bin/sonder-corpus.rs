@@ -8,7 +8,8 @@
 //! `--filter TEXT` keeps the cases whose name contains TEXT (not with
 //! `--bless`, which rewrites the whole file). `--strict` (CI, Mac
 //! validation) fails a case with no hash for this platform, so a
-//! metrics-only pass cannot become permanent.
+//! metrics-only pass cannot become permanent; so does the environment
+//! variable `SONDER_CORPUS_STRICT`, as for `cargo test`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -34,7 +35,8 @@ fn usage() -> ExitCode {
 fn main() -> ExitCode {
     let mut mode = Mode::Check;
     let mut filter = None;
-    let mut strict = false;
+    // Same switch as the test suite (CI sets it).
+    let mut strict = std::env::var_os("SONDER_CORPUS_STRICT").is_some();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {

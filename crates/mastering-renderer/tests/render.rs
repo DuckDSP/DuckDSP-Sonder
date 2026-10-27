@@ -74,6 +74,8 @@ fn render_equals_engine_called_directly() {
     let opts = RenderOptions {
         block_size: 4096,
         automation: automation(),
+        // Compared with the engine as called directly, latency included.
+        compensate_latency: false,
     };
     let out = render(&input, SR, &state(), &opts);
 
@@ -112,6 +114,7 @@ fn block_size_does_not_change_the_render() {
             &RenderOptions {
                 block_size: block,
                 automation: automation(),
+                ..RenderOptions::default()
             },
         )
     };
@@ -309,4 +312,57 @@ fn cli_reports_state_errors_readably() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("invalid state file"), "{err}");
     assert!(!err.contains("Parse("), "Display, not Debug: {err}");
+}
+
+/// Latency compensation (ADR 0004 É7): with every module transparent the
+/// output is the input, frame for frame, whatever the sample rate; with
+/// compensation off it is the input delayed by the engine latency.
+#[test]
+fn latency_is_compensated_by_default() {
+    for sr in [44_100.0, 96_000.0, 192_000.0] {
+        let input = signal(10_000);
+        let out = render(
+            &input,
+            sr,
+            &EngineState::default(),
+            &RenderOptions::default(),
+        );
+        assert_eq!(out, input, "{sr} Hz");
+
+        let raw = render(
+            &input,
+            sr,
+            &EngineState::default(),
+            &RenderOptions {
+                compensate_latency: false,
+                ..RenderOptions::default()
+            },
+        );
+        let mut e = Engine::new();
+        e.prepare(sr, 512);
+        let d = e.latency_samples() as usize;
+        assert!(d > 0);
+        assert_eq!(raw.left.len(), input.left.len());
+        assert!(raw.left[..d].iter().all(|&v| v == 0.0));
+        assert_eq!(raw.left[d..], input.left[..input.left.len() - d]);
+    }
+}
+
+/// With the limiter on, the compensated output is aligned with the
+/// input: a quiet impulse (not limited) comes out where it went in.
+#[test]
+fn limited_render_is_aligned_with_the_input() {
+    let mut s = EngineState::default();
+    s.set(
+        ParamId::limiter(mastering_protocol::LimiterField::Bypass),
+        0.0,
+    );
+    let mut input = StereoAudio {
+        left: vec![0.0; 5_000],
+        right: vec![0.0; 5_000],
+    };
+    input.left[1_234] = 0.25;
+    let out = render(&input, SR, &s, &RenderOptions::default());
+    assert_eq!(out.left.len(), 5_000);
+    assert_eq!(out.left[1_234], 0.25);
 }

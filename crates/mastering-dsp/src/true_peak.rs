@@ -123,20 +123,35 @@ impl TruePeakDetector {
     /// interpolated samples it produces. Real-time safe.
     #[inline]
     pub fn process_sample(&mut self, x: f32) -> f32 {
+        #[allow(clippy::cast_possible_truncation)]
+        let p = self.process_f64(f64::from(x)) as f32;
+        p
+    }
+
+    /// [`process_sample`](Self::process_sample) in f64 (the limiter's
+    /// detection). Non-finite input counts as silence.
+    #[inline]
+    pub fn process_f64(&mut self, x: f64) -> f64 {
+        self.push_f64(x);
         let t = self.taps;
-        self.pos = if self.pos == 0 { t - 1 } else { self.pos - 1 };
-        let v = if x.is_finite() { f64::from(x) } else { 0.0 };
-        self.hist[self.pos] = v;
-        self.hist[self.pos + t] = v;
         let h = &self.hist[self.pos..self.pos + t];
         let mut peak = 0.0f64;
         for c in &self.coefs[..self.phases] {
             let y: f64 = c[..t].iter().zip(h).map(|(a, b)| a * b).sum();
             peak = peak.max(y.abs());
         }
-        #[allow(clippy::cast_possible_truncation)]
-        let p = peak as f32;
-        p
+        peak
+    }
+
+    /// Push one sample into the history without interpolating: keeps an
+    /// unused detector ready to take over. Real-time safe.
+    #[inline]
+    pub fn push_f64(&mut self, x: f64) {
+        let t = self.taps;
+        self.pos = if self.pos == 0 { t - 1 } else { self.pos - 1 };
+        let v = if x.is_finite() { x } else { 0.0 };
+        self.hist[self.pos] = v;
+        self.hist[self.pos + t] = v;
     }
 }
 

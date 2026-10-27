@@ -337,3 +337,20 @@ fn non_finite_input_never_comes_out() {
     c.process(&mut l, &mut r);
     assert!(l.iter().chain(&r).all(|x| x.is_finite()));
 }
+
+/// Without the host flushing subnormals, a decaying envelope would sit
+/// on the smallest subnormal forever (and run several times slower):
+/// it must reach exactly zero.
+#[test]
+fn envelope_decays_to_exact_zero() {
+    let mut c = comp(&CompressorSettings {
+        detection: Detection::Rms,
+        ..settings()
+    });
+    let loud = dc(-3.0, 4800);
+    let _ = run(&mut c, &loud, &loud, 512);
+    assert!(c.gain_reduction_db() > 1.0);
+    let silence = vec![0.0f32; 48_000 * 3];
+    let _ = run(&mut c, &silence, &silence, 512);
+    assert_eq!(c.envelope_db(), [0.0; 2]);
+}

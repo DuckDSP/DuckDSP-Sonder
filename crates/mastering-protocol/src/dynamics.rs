@@ -345,7 +345,7 @@ pub(crate) const LIMITER: [ParamSpec; LIMITER_PARAMS] = [
         Unit::Decibels,
         float(-12.0, 0.0, -1.0, Taper::Linear),
         20.0,
-        "Maximum true-peak output level, in dBTP.",
+        "Maximum true-peak output level, in dBTP as BS.1770 measures it (4x); content above 0.45 fs can peak higher between samples.",
     ),
     limiter(
         LimiterField::Release,

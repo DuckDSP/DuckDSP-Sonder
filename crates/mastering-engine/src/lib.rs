@@ -5,9 +5,19 @@
 //! The engine knows nothing of truce, files or GUI.
 //!
 //! Chain (ADR 0004 §3.5): the EQ and the compressor in the order of
-//! `chain.order`, then the output gain, wrapped by the global bypass (a
-//! crossfade between the chain output and the dry input). Changing the
-//! order fades the pair's output out (5 ms), swaps, and fades it back in.
+//! `chain.order`, the true-peak limiter, then the output gain, wrapped by
+//! the global bypass (a crossfade between the chain output and the dry
+//! input, delayed by the chain latency). Changing the order fades the
+//! pair's output out (5 ms), swaps, and fades it back in.
+//!
+//! Output gain (ADR 0004 §3.4, option B): after the limiter, capped at
+//! 0 dB while the limiter is on, so the ceiling holds at the output.
+//!
+//! Latency: the limiter's lookahead, whether it runs or not, so the host
+//! compensation never changes with a parameter. Every parameter acts on
+//! the input frame where it changes: the output gain and the global
+//! bypass, applied after the lookahead, are computed per input frame and
+//! delayed with the audio.
 //!
 //! Real-time contract (ADR 0002 §4): `reset`, `set_param`, `apply_state`,
 //! `process`, `take_meters` and `reset_integrated` never allocate, lock or
@@ -20,10 +30,12 @@
 
 use mastering_analysis::{LoudnessMeter, MeterFrame};
 use mastering_dsp::smoother::LinearSmoother;
-use mastering_dsp::{Compressor, GainStage, ParametricEq, StereoProcessor, TruePeakDetector};
+use mastering_dsp::{
+    Compressor, GainStage, ParametricEq, StereoProcessor, TruePeakDetector, TruePeakLimiter,
+};
 use mastering_protocol::{
-    ChainOrder, CompressorSettings, EQ_BAND_COUNT, EngineState, EqBand, GLOBAL_BYPASS, ModuleId,
-    ParamId, TpOversampling, ids,
+    ChainOrder, CompressorSettings, EQ_BAND_COUNT, EngineState, EqBand, GLOBAL_BYPASS,
+    LimiterField, LimiterSettings, ModuleId, ParamId, TpOversampling, ids,
 };
 
 /// Length of each half of the order change: fade out, swap, fade in.
@@ -37,6 +49,7 @@ const DEFAULT_MAX_BLOCK: usize = 1024;
 pub struct Engine {
     eq: ParametricEq,
     comp: Compressor,
+    limiter: TruePeakLimiter,
     output: GainStage,
     /// Order the pair runs in now.
     order: ChainOrder,
@@ -52,6 +65,13 @@ pub struct Engine {
     /// `prepare`; longer blocks are processed in chunks.
     dry_l: Vec<f32>,
     dry_r: Vec<f32>,
+    /// Delays the dry copy by the chain latency.
+    dry_delay: DelayLine,
+    /// Per-frame output gain and global wet, computed at input time
+    /// (sized like the dry copy), then delayed by the chain latency.
+    ctrl_gain: Vec<f32>,
+    ctrl_wet: Vec<f32>,
+    ctrl_delay: DelayLine,
     non_finite_samples: u64,
     meters: Meters,
 }
@@ -65,6 +85,7 @@ struct Meters {
     out_true_peak: [f32; 2],
     clipped: u32,
     comp_gr_db: f32,
+    limiter_gr_db: f32,
     true_peak: [TruePeakDetector; 2],
     loudness: LoudnessMeter,
 }
@@ -82,6 +103,7 @@ impl Meters {
             out_true_peak: [0.0; 2],
             clipped: 0,
             comp_gr_db: 0.0,
+            limiter_gr_db: 0.0,
             // BS.1770-4 annex 2 interpolator, as in the offline report.
             true_peak: [
                 TruePeakDetector::new(TpOversampling::X4),
@@ -124,8 +146,7 @@ impl Meters {
             out_peak: self.out_peak,
             out_true_peak: self.out_true_peak,
             comp_gr_db: self.comp_gr_db,
-            // The limiter arrives in É7.
-            limiter_gr_db: 0.0,
+            limiter_gr_db: self.limiter_gr_db,
             momentary_lufs: l.momentary_lufs() as f32,
             short_term_lufs: l.short_term_lufs() as f32,
             integrated_lufs: l.integrated_lufs() as f32,
@@ -137,6 +158,7 @@ impl Meters {
         self.out_true_peak = [0.0; 2];
         self.clipped = 0;
         self.comp_gr_db = 0.0;
+        self.limiter_gr_db = 0.0;
         f
     }
 
@@ -160,6 +182,55 @@ fn wet_for(bypass: f64) -> f64 {
     if bypass >= 0.5 { 0.0 } else { 1.0 }
 }
 
+/// Output gain actually applied (option B): capped at 0 dB while the
+/// limiter is on.
+fn output_gain_db(s: &EngineState) -> f64 {
+    let gain = s.get(ParamId::OUTPUT_GAIN);
+    if LimiterSettings::from_state(s).bypass {
+        gain
+    } else {
+        gain.min(0.0)
+    }
+}
+
+/// Fixed stereo delay, for the dry path. Allocated in `resize`.
+#[derive(Debug, Clone, Default)]
+struct DelayLine {
+    l: Vec<f32>,
+    r: Vec<f32>,
+    pos: usize,
+}
+
+impl DelayLine {
+    fn resize(&mut self, samples: usize) {
+        self.l = vec![0.0; samples];
+        self.r = vec![0.0; samples];
+        self.pos = 0;
+    }
+
+    fn fill(&mut self, l: f32, r: f32) {
+        self.l.fill(l);
+        self.r.fill(r);
+        self.pos = 0;
+    }
+
+    /// Delay `left` and `right` in place.
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let len = self.l.len();
+        if len == 0 {
+            return;
+        }
+        for (x, y) in left.iter_mut().zip(right.iter_mut()) {
+            std::mem::swap(x, &mut self.l[self.pos]);
+            std::mem::swap(y, &mut self.r[self.pos]);
+            self.pos += 1;
+            if self.pos == len {
+                self.pos = 0;
+            }
+        }
+    }
+}
+
 impl Engine {
     /// Chain at protocol defaults, prepared for 48 kHz. May allocate.
     #[must_use]
@@ -169,6 +240,7 @@ impl Engine {
         let mut e = Self {
             eq: ParametricEq::new(),
             comp: Compressor::new(),
+            limiter: TruePeakLimiter::new(),
             output: GainStage::new(),
             order,
             desired_order: order,
@@ -177,6 +249,10 @@ impl Engine {
             current,
             dry_l: Vec::new(),
             dry_r: Vec::new(),
+            dry_delay: DelayLine::default(),
+            ctrl_gain: Vec::new(),
+            ctrl_wet: Vec::new(),
+            ctrl_delay: DelayLine::default(),
             non_finite_samples: 0,
             meters: Meters::new(DEFAULT_SAMPLE_RATE),
         };
@@ -199,7 +275,13 @@ impl Engine {
         self.dry_r = vec![0.0; n];
         self.eq.prepare(sample_rate, n);
         self.comp.prepare(sample_rate, n);
+        self.limiter.prepare(sample_rate, n);
         self.output.prepare(sample_rate, n);
+        self.ctrl_gain = vec![0.0; n];
+        self.ctrl_wet = vec![0.0; n];
+        let d = self.latency_samples() as usize;
+        self.dry_delay.resize(d);
+        self.ctrl_delay.resize(d);
         self.order_fade.set_ramp(sample_rate, ORDER_FADE_MS);
         self.wet.set_ramp(sample_rate, GLOBAL_BYPASS.smoothing_ms);
         self.reset();
@@ -211,12 +293,15 @@ impl Engine {
     pub fn reset(&mut self) {
         self.eq.reset();
         self.comp.reset();
+        self.limiter.reset();
         self.output.reset();
+        self.dry_delay.fill(0.0, 0.0);
         // A pending order change completes at once.
         self.order = self.desired_order;
         self.order_fade.snap(1.0);
         let w = self.wet.target();
         self.wet.snap(w);
+        self.settle_controls();
         self.meters.reset();
     }
 
@@ -248,10 +333,14 @@ impl Engine {
             ModuleId::Compressor => self
                 .comp
                 .set_params(&CompressorSettings::from_state(&self.current)),
-            // Not built yet (É7): the value is kept in `current`, nothing
-            // is processed.
-            ModuleId::Limiter => {}
-            ModuleId::Output => self.output.set_gain_db(v),
+            ModuleId::Limiter => {
+                self.limiter
+                    .set_params(&LimiterSettings::from_state(&self.current));
+                if id == ParamId::limiter(LimiterField::Bypass) {
+                    self.output.set_gain_db(output_gain_db(&self.current));
+                }
+            }
+            ModuleId::Output => self.output.set_gain_db(output_gain_db(&self.current)),
             ModuleId::Eq if spec.host_id == ids::EQ_BYPASS => self.eq.set_bypass(v >= 0.5),
             ModuleId::Eq => {
                 let band = ((spec.host_id - ids::EQ_BAND_BASE) / ids::EQ_BAND_STRIDE) as usize;
@@ -271,11 +360,13 @@ impl Engine {
             let bands: [EqBand; EQ_BAND_COUNT] = std::array::from_fn(|b| EqBand::from_state(c, b));
             self.eq.snap(&bands, c.get(ParamId::EQ_BYPASS) >= 0.5);
             self.comp.snap(&CompressorSettings::from_state(c));
+            self.limiter.snap(&LimiterSettings::from_state(c));
             self.order = ChainOrder::from_plain(c.get(ParamId::CHAIN_ORDER));
             self.desired_order = self.order;
             self.order_fade.snap(1.0);
-            self.output.snap(c.get(ParamId::OUTPUT_GAIN), false);
+            self.output.snap(output_gain_db(c), false);
             self.wet.snap(wet_for(c.get(ParamId::GLOBAL_BYPASS)));
+            self.settle_controls();
             return;
         }
         for id in ParamId::all() {
@@ -292,10 +383,14 @@ impl Engine {
         &self.current
     }
 
-    /// Total latency of the chain. Constant whatever the bypass states.
+    /// Total latency of the chain: the limiter's lookahead. Constant
+    /// whatever the parameters; depends on the sample rate only.
     #[must_use]
     pub fn latency_samples(&self) -> u32 {
-        self.eq.latency_samples() + self.comp.latency_samples() + self.output.latency_samples()
+        self.eq.latency_samples()
+            + self.comp.latency_samples()
+            + self.limiter.latency_samples()
+            + self.output.latency_samples()
     }
 
     /// Non-finite input samples replaced by silence since creation.
@@ -330,30 +425,54 @@ impl Engine {
         }
         self.meters.input(left, right);
 
-        if !self.wet.is_ramping() && self.wet.current() == 0.0 {
-            // Bypassed: the chain still runs so its filters and ramps stay
-            // in time and un-bypassing never clicks; output is the input.
-            self.run_chain(left, right);
-            left.copy_from_slice(&self.dry_l[..n]);
-            right.copy_from_slice(&self.dry_r[..n]);
-            return;
-        }
-        self.run_chain(left, right);
-        if !self.wet.is_ramping() {
-            return; // wet == 1: chain output as is.
-        }
-        for i in 0..n {
-            let w = self.wet.next_value();
+        // Output gain and global wet at input time, then late like the
+        // audio. The gain stage run on ones yields its per-frame factor.
+        let (gain, wet) = (&mut self.ctrl_gain[..n], &mut self.ctrl_wet[..n]);
+        gain.fill(1.0);
+        wet.fill(1.0);
+        self.output.process(gain, wet);
+        if self.wet.is_ramping() {
+            for w in wet.iter_mut() {
+                #[allow(clippy::cast_possible_truncation)]
+                let v = self.wet.next_value() as f32;
+                *w = v;
+            }
+        } else {
             #[allow(clippy::cast_possible_truncation)]
-            let w = w as f32;
-            if w == 1.0 {
-                // Same as the steady path: chain output untouched, so the
-                // result does not depend on where the ramp ends in a block.
+            wet.fill(self.wet.current() as f32);
+        }
+        self.ctrl_delay.process(gain, wet);
+        self.dry_delay
+            .process(&mut self.dry_l[..n], &mut self.dry_r[..n]);
+
+        // The chain always runs, bypassed or not, so its filters and ramps
+        // stay in time and un-bypassing never clicks.
+        self.run_chain(left, right);
+        for i in 0..n {
+            let (k, w) = (self.ctrl_gain[i], self.ctrl_wet[i]);
+            if w == 0.0 {
+                // Bypassed: the input, delayed like the chain.
+                left[i] = self.dry_l[i];
+                right[i] = self.dry_r[i];
                 continue;
             }
-            left[i] = self.dry_l[i] + w * (left[i] - self.dry_l[i]);
-            right[i] = self.dry_r[i] + w * (right[i] - self.dry_r[i]);
+            left[i] *= k;
+            right[i] *= k;
+            if w != 1.0 {
+                left[i] = self.dry_l[i] + w * (left[i] - self.dry_l[i]);
+                right[i] = self.dry_r[i] + w * (right[i] - self.dry_r[i]);
+            }
         }
+    }
+
+    /// Fill the control delay with the current (settled) output gain and
+    /// global wet: a reset or a snapped state acts at once.
+    fn settle_controls(&mut self) {
+        let (mut k, mut one) = ([1.0f32], [1.0f32]);
+        self.output.process(&mut k, &mut one);
+        #[allow(clippy::cast_possible_truncation)]
+        let w = self.wet.current() as f32;
+        self.ctrl_delay.fill(k[0], w);
     }
 
     /// Ask for an order of the pair. A change fades the pair out, swaps
@@ -384,7 +503,11 @@ impl Engine {
             self.run_pair(&mut left[pos..end], &mut right[pos..end]);
             pos = end;
         }
-        self.output.process(left, right);
+        self.limiter.process(left, right);
+        self.meters.limiter_gr_db = self
+            .meters
+            .limiter_gr_db
+            .max(self.limiter.gain_reduction_db());
     }
 
     fn run_pair(&mut self, left: &mut [f32], right: &mut [f32]) {

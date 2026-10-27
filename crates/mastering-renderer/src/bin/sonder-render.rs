@@ -122,6 +122,7 @@ fn run(args: &Args) -> Result<(), String> {
     let opts = RenderOptions {
         block_size: args.block,
         automation: args.automation.clone(),
+        ..RenderOptions::default()
     };
     let out = render(&input, sr, &state, &opts);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

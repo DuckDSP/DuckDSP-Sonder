@@ -28,6 +28,11 @@ pub const RMS_WINDOW_MS: f64 = 10.0;
 /// Level of silence, dB: keeps the arithmetic finite.
 const FLOOR_DB: f64 = -200.0;
 
+/// Below this, envelope and window values are set to zero: decaying
+/// toward zero they would otherwise reach subnormal numbers, several
+/// times slower to compute when the host does not flush them.
+const FLUSH: f64 = 1e-30;
+
 /// Highest sample rate the RMS buffer is sized for without reallocating
 /// in `prepare` (larger rates allocate there, never in `process`).
 const MAX_RMS_RATE: f64 = 192_000.0;
@@ -83,7 +88,7 @@ impl MeanSquare {
 
     #[inline]
     fn push(&mut self, x: f64) -> f64 {
-        let sq = x * x;
+        let sq = if x * x < FLUSH { 0.0 } else { x * x };
         self.sum += sq - self.buf[self.pos];
         self.buf[self.pos] = sq;
         self.pos += 1;
@@ -236,6 +241,13 @@ impl Compressor {
         g
     }
 
+    /// Current gain reduction of each channel, dB, unrounded. For tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn envelope_db(&self) -> [f64; 2] {
+        self.gr
+    }
+
     fn update_sc_filter(&mut self) {
         let d = design(
             FilterType::HighPass,
@@ -327,6 +339,7 @@ impl Compressor {
                 self.release
             };
             let y = a * prev + (1.0 - a) * target;
+            let y = if y < FLUSH { 0.0 } else { y };
             self.gr[ch] = y;
             self.gr_max = self.gr_max.max(y);
             gain[ch] = 10f64.powf((makeup - y) / 20.0);
