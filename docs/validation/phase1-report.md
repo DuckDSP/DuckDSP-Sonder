@@ -6,7 +6,7 @@ automatisation précise à l'échantillon active. Protocole :
 `docs/phase1-logic-checklist.md` ; outils : `sonder-signal`,
 `sonder-render --set`, `sonder-compare`, `sonder-bench`,
 `scripts/phase1-validation.sh`. Signal : bruit blanc stéréo, 12 s, crête
--12 dBFS. Réglages : `docs/validation/phase1-reference.json`.
+-12 dBFS. Réglages : `crates/mastering-tests/corpus/states/phase1-reference.json`.
 
 ## Résultats
 

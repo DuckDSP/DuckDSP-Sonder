@@ -18,7 +18,7 @@ Livrable de phase 2 (cahier §10) : **première chaîne de mastering utilisable*
 
 ## 2. Découpage en étapes (une PR vers `main` par étape)
 
-Même règle qu'en phase 1 : chaque étape se termine par `cargo test --workspace --all-features`, clippy `-D warnings`, aucune régression (les 112 tests existants et la référence `docs/validation/phase1-reference.json` restent verts), et pour les étapes **Mac** : build AU, `auval -strict`, vérifications dans Logic via Remote Control sur `~/AI/mastering/sonder` (code transmis par bundle git). Le coordinateur vérifie indépendamment avant chaque fusion.
+Même règle qu'en phase 1 : chaque étape se termine par `cargo test --workspace --all-features`, clippy `-D warnings`, aucune régression (les 112 tests existants et la référence `docs/validation/phase1-reference.json` restent verts ; depuis É5, cette référence vit dans `crates/mastering-tests/corpus/states/` et le corpus d'É5 la couvre), et pour les étapes **Mac** : build AU, `auval -strict`, vérifications dans Logic via Remote Control sur `~/AI/mastering/sonder` (code transmis par bundle git). Le coordinateur vérifie indépendamment avant chaque fusion.
 
 | # | Étape | Contenu | Preuve de fin |
 |---|---|---|---|
@@ -250,6 +250,15 @@ impl Engine {
 
 - `RenderOptions` gagne `compensate_latency: bool` (vrai par défaut : sortie alignée sur l'entrée, même longueur ; c'est ce qui garde la référence de phase 1 identique au bit près).
 - `sonder-render --report out.json` écrit le rapport de mesures de la sortie (et de l'entrée) ; `sonder-measure` mesure un fichier seul.
+
+### 3.9 `mastering-tests` (É5, précisé à l'implémentation)
+
+- **Corpus** (`corpus.rs`) : 16 signaux synthétiques déterministes (`signals.rs` : bruits blanc et rose, sinus, balayage, multitons, impulsions, salves à niveaux variables, gauche seule, opposition de phase, crête inter-échantillons fs/4 à 45°, carré, « master » saturé, très faible, silence), chacun rendu par trois états (`default`, `phase1-reference`, `eight-bands`), plus des cas ciblés : EQ extrême, sortie +6 dB (écrêtage), bypass global et d'EQ, 44,1 et 96 kHz, blocs 1 / 37 / 4096, automatisation, et les deux rendus de la validation Logic de phase 1 (bruit blanc 12 s, statique et bande 2 coupée à la trame 216000). 65 cas, environ 2,5 s en `cargo test`. Aucun WAV dans le dépôt ; `sonder-corpus --write-wav DIR` les écrit à la demande.
+- **États** : fichiers JSON versionnés dans `corpus/states/`. La référence de phase 1 y migre (`git mv`), les outils et la documentation qui la lisaient pointent vers le nouveau chemin.
+- **Valeurs attendues** (`corpus/expected/corpus.json`) : pour chaque cas, sa définition en clair (un changement de définition échoue), les métriques d'É3 (intégré, LRA, M et S max, true peak et crête par canal, RMS, facteur de crête, PLR, échantillons écrêtés) et le RMS par canal sur 8 segments de temps, comparés à **±0,001 dB** sur toutes les plateformes ; et un **hachage FNV-1a 64** des échantillons de sortie, exact, **rangé par plateforme** (`linux-x86_64`, `macos-aarch64`…). Raison : `sin`, `tan`, `powf` viennent de la bibliothèque mathématique du système, qui peut différer d'un ulp entre Linux et macOS ; un hachage commun échouerait sans régression réelle. Une plateforme sans hachage est signalée (métriques seules), pas en échec.
+- **Mise à jour** : `sonder-corpus --bless` réécrit le fichier. Un cas dont les métriques et le hachage de la plateforme courante sont inchangés garde ses valeurs et les hachages des autres plateformes ; sinon, les hachages des autres plateformes sont retirés (ils ne s'appliquent plus) et doivent être ré-enregistrés sur ces plateformes. `CORPUS_VERSION` change si un cas est modifié ou retiré.
+- **Preuve d'É5** : `deliberate_gain_change_is_caught` (gain de sortie +0,01 dB : échec des métriques seules, donc sur toute plateforme, et du hachage) ; invariants vérifiés sur les valeurs attendues (chaîne neutre et bypass global = entrée au bit près, blocs 37 et 4096 = bloc 512). Mutation à la main : un Q de cloche multiplié par 1,0001 fait échouer 44 cas par le hachage.
+- **Suite** : É6 et É7 ajoutent leurs cas (compresseur, limiteur) ; la preuve « état de phase 1 rendu identique au bit près » d'É6 est le passage des cas `*/phase1-reference` et `phase1/*` sans re-bless.
 
 ## 4. Contrat temps réel
 

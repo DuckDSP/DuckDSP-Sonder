@@ -1,0 +1,294 @@
+//! The corpus: which signal goes through which settings, at which rate.
+//!
+//! Adding, removing or changing a case changes the corpus: bump
+//! [`CORPUS_VERSION`] when the change is not just an addition, and
+//! re-bless the expected values (`sonder-corpus --bless`).
+
+use mastering_protocol::{EngineState, ParamId};
+use mastering_renderer::{AutomationPoint, RenderOptions, StereoAudio, render};
+
+use crate::signals::Signal;
+
+/// Version of the corpus definition, stored with the expected values.
+pub const CORPUS_VERSION: u32 = 1;
+
+/// Length of most cases: long enough for a few short-term (3 s)
+/// loudness windows.
+const SECONDS: f64 = 4.0;
+
+/// Reference states, versioned in `corpus/states/`.
+pub const STATES: &[(&str, &str)] = &[
+    (
+        "phase1-reference",
+        include_str!("../corpus/states/phase1-reference.json"),
+    ),
+    (
+        "eight-bands",
+        include_str!("../corpus/states/eight-bands.json"),
+    ),
+    (
+        "eq-extreme",
+        include_str!("../corpus/states/eq-extreme.json"),
+    ),
+];
+
+/// A named state: `"default"` or one of [`STATES`], optionally followed
+/// by `+key=value` overrides (`"phase1-reference+eq.bypass=1"`).
+///
+/// # Panics
+/// Unknown state or key, invalid JSON: a broken corpus definition.
+#[must_use]
+pub fn state(spec: &str) -> EngineState {
+    let mut parts = spec.split('+');
+    let name = parts.next().unwrap_or_default();
+    let mut s = if name == "default" {
+        EngineState::default()
+    } else {
+        let json = STATES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("unknown corpus state {name}"))
+            .1;
+        let loaded = EngineState::from_json(json).expect("corpus state JSON");
+        assert!(
+            loaded.unknown_keys.is_empty() && loaded.adjusted_keys.is_empty(),
+            "corpus state {name}: unknown {:?}, adjusted {:?}",
+            loaded.unknown_keys,
+            loaded.adjusted_keys
+        );
+        loaded.state
+    };
+    for o in parts {
+        let (key, value) = o.split_once('=').expect("override key=value");
+        let id = ParamId::from_key(key).unwrap_or_else(|| panic!("unknown key {key}"));
+        s.set(id, value.parse().expect("override value"));
+    }
+    s
+}
+
+/// One rendering of the corpus.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Case {
+    /// Stable name, the key of the expected values.
+    pub name: String,
+    pub signal: Signal,
+    /// See [`state`].
+    pub state: String,
+    pub sample_rate: f64,
+    pub frames: usize,
+    pub block_size: usize,
+    /// `(frame, key, plain value)`.
+    pub automation: Vec<(u64, &'static str, f64)>,
+}
+
+impl Case {
+    fn new(name: &str, signal: Signal, state: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            signal,
+            state: state.to_owned(),
+            sample_rate: 48_000.0,
+            frames: frames(48_000.0, SECONDS),
+            block_size: 512,
+            automation: Vec::new(),
+        }
+    }
+
+    fn at(mut self, sample_rate: f64) -> Self {
+        self.sample_rate = sample_rate;
+        self.frames = frames(sample_rate, SECONDS);
+        self
+    }
+
+    /// The input signal.
+    #[must_use]
+    pub fn input(&self) -> StereoAudio {
+        self.signal.generate(self.sample_rate, self.frames)
+    }
+
+    /// The render options of the case.
+    ///
+    /// # Panics
+    /// Unknown automation key.
+    #[must_use]
+    pub fn options(&self) -> RenderOptions {
+        RenderOptions {
+            block_size: self.block_size,
+            automation: self
+                .automation
+                .iter()
+                .map(|&(frame, key, plain)| AutomationPoint {
+                    frame,
+                    id: ParamId::from_key(key).expect("automation key"),
+                    plain,
+                })
+                .collect(),
+        }
+    }
+
+    /// Render the case through `state` (normally [`state`]`(&self.state)`;
+    /// tests pass a modified one).
+    #[must_use]
+    pub fn render_with(&self, state: &EngineState) -> StereoAudio {
+        render(&self.input(), self.sample_rate, state, &self.options())
+    }
+
+    #[must_use]
+    pub fn render(&self) -> StereoAudio {
+        self.render_with(&state(&self.state))
+    }
+
+    /// Human-readable definition, stored next to the expected values so
+    /// a change of definition shows in review.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let mut s = format!(
+            "{} | {} | {} Hz | {} frames | block {}",
+            self.signal.describe(),
+            self.state,
+            self.sample_rate,
+            self.frames,
+            self.block_size
+        );
+        for (frame, key, v) in &self.automation {
+            s.push_str(&format!(" | @{frame} {key}={v}"));
+        }
+        s
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn frames(sample_rate: f64, seconds: f64) -> usize {
+    (sample_rate * seconds).round() as usize
+}
+
+/// Every case, in a fixed order with unique names.
+#[must_use]
+pub fn cases() -> Vec<Case> {
+    let signals: [(&str, Signal); 16] = [
+        ("white", Signal::White { peak_dbfs: -12.0 }),
+        ("pink", Signal::Pink { peak_dbfs: -6.0 }),
+        (
+            "sine-997",
+            Signal::Sine {
+                freq_hz: 997.0,
+                peak_dbfs: -6.0,
+            },
+        ),
+        (
+            "sine-50",
+            Signal::Sine {
+                freq_hz: 50.0,
+                peak_dbfs: -6.0,
+            },
+        ),
+        (
+            "sine-10k",
+            Signal::Sine {
+                freq_hz: 10_000.0,
+                peak_dbfs: -6.0,
+            },
+        ),
+        (
+            "sweep",
+            Signal::Sweep {
+                from_hz: 20.0,
+                to_hz: 20_000.0,
+                peak_dbfs: -6.0,
+            },
+        ),
+        ("multitone", Signal::Multitone { peak_dbfs: -3.0 }),
+        (
+            "impulses",
+            Signal::Impulses {
+                period_s: 0.25,
+                peak_dbfs: -1.0,
+            },
+        ),
+        ("bursts", Signal::Bursts { peak_dbfs: -3.0 }),
+        ("left-only", Signal::LeftOnly { peak_dbfs: -6.0 }),
+        ("anti-phase", Signal::AntiPhase { peak_dbfs: -6.0 }),
+        ("isp", Signal::InterSamplePeak { peak_dbfs: -0.5 }),
+        (
+            "square-100",
+            Signal::Square {
+                freq_hz: 100.0,
+                peak_dbfs: -12.0,
+            },
+        ),
+        ("loud-master", Signal::LoudMaster { peak_dbfs: -0.3 }),
+        ("quiet", Signal::Pink { peak_dbfs: -70.0 }),
+        ("silence", Signal::Silence),
+    ];
+
+    let mut out = Vec::new();
+    for state in ["default", "phase1-reference", "eight-bands"] {
+        for (sig_name, signal) in signals {
+            out.push(Case::new(&format!("{sig_name}/{state}"), signal, state));
+        }
+    }
+
+    let pink = signals[1].1;
+    let sweep = signals[5].1;
+    let master = signals[13].1;
+    let mut more = vec![
+        Case::new("pink/eq-extreme", pink, "eq-extreme"),
+        Case::new("sweep/eq-extreme", sweep, "eq-extreme"),
+        Case::new("loud-master/hot-output", master, "default+output.gain_db=6"),
+        Case::new(
+            "loud-master/phase1-hot",
+            master,
+            "phase1-reference+output.gain_db=6",
+        ),
+        Case::new("pink/global-bypass", pink, "eight-bands+global.bypass=1"),
+        Case::new("pink/eq-bypass", pink, "eight-bands+eq.bypass=1"),
+        Case::new("pink/phase1-reference@44100", pink, "phase1-reference").at(44_100.0),
+        Case::new("pink/phase1-reference@96000", pink, "phase1-reference").at(96_000.0),
+        Case::new("sweep/eight-bands@44100", sweep, "eight-bands").at(44_100.0),
+        Case::new("sweep/eight-bands@96000", sweep, "eight-bands").at(96_000.0),
+        Case::new("sweep/eq-extreme@96000", sweep, "eq-extreme").at(96_000.0),
+    ];
+    for block in [1, 37, 4096] {
+        let mut c = Case::new(
+            &format!("pink/eight-bands/block-{block}"),
+            pink,
+            "eight-bands",
+        );
+        c.block_size = block;
+        // Block 1 is slow: keep it short.
+        if block == 1 {
+            c.frames = 48_000;
+        }
+        more.push(c);
+    }
+
+    // Parameter changes during the render: gain steps (ramped), a band
+    // switched off and on, the EQ and the whole chain bypassed.
+    let mut automation = Case::new("pink/automation", pink, "eight-bands");
+    automation.automation = vec![
+        (24_000, "output.gain_db", -6.0),
+        (48_123, "eq.band5.enabled", 0.0),
+        (72_000, "eq.band3.gain_db", 6.0),
+        (96_001, "eq.bypass", 1.0),
+        (120_000, "eq.bypass", 0.0),
+        (144_000, "global.bypass", 1.0),
+        (168_000, "global.bypass", 0.0),
+    ];
+    more.push(automation);
+
+    // Phase 1 host validation (docs/phase1-logic-checklist.md): 12 s of
+    // white noise at -12 dBFS through the reference settings, static and
+    // with band 2 switched off at bar 3 beat 2 (frame 216000). Logic's
+    // bounces matched these renders within -90 dBFS.
+    let white = signals[0].1;
+    let mut p1 = Case::new("phase1/static", white, "phase1-reference");
+    p1.frames = 576_000;
+    let mut p1a = p1.clone();
+    p1a.name = "phase1/automation".into();
+    p1a.automation = vec![(216_000, "eq.band2.enabled", 0.0)];
+    more.push(p1);
+    more.push(p1a);
+
+    out.extend(more);
+    out
+}

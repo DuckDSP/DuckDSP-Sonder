@@ -135,7 +135,7 @@ fn lag_is_found_in_both_directions() {
 /// (docs/phase1-logic-checklist.md). Bands are numbered from 1 there.
 #[test]
 fn reference_state_is_valid_and_as_documented() {
-    let json = include_str!("../../../docs/validation/phase1-reference.json");
+    let json = include_str!("../../mastering-tests/corpus/states/phase1-reference.json");
     let loaded = EngineState::from_json(json).unwrap();
     assert!(loaded.unknown_keys.is_empty(), "{:?}", loaded.unknown_keys);
     assert!(
@@ -304,7 +304,7 @@ fn render_cli_rejects_bad_set() {
 /// correct plugin would fail it.
 #[test]
 fn f32_host_rounding_stays_under_the_null_threshold() {
-    let json = include_str!("../../../docs/validation/phase1-reference.json");
+    let json = include_str!("../../mastering-tests/corpus/states/phase1-reference.json");
     let reference = EngineState::from_json(json).unwrap().state;
     let mut rounded = EngineState::default();
     for id in ParamId::all() {

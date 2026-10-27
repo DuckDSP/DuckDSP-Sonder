@@ -26,7 +26,7 @@ Logic, macOS, taille de buffer, et toute anomalie (clic, CPU, crash).
 Sélectionner la bande par son numéro, puis cliquer sur une valeur, taper
 le nombre et valider par Entrée. Ne pas glisser : un pixel de glissement
 décale la fréquence de 0,3 Hz (l'interface l'affiche au dixième de Hz). Ces réglages sont ceux de
-`docs/validation/phase1-reference.json`.
+`crates/mastering-tests/corpus/states/phase1-reference.json`.
 
 | Bande | On | Type | Fréquence | Gain | Q | Pente |
 |-------|----|------|-----------|------|---|-------|

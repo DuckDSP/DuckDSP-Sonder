@@ -857,6 +857,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mastering-tests"
+version = "0.0.1"
+dependencies = [
+ "mastering-analysis",
+ "mastering-protocol",
+ "mastering-renderer",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mastering-ui"
 version = "0.0.1"
 dependencies = [
