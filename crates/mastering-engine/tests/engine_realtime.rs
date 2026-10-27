@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mastering_engine::Engine;
-use mastering_protocol::{CompField, EngineState, PARAM_COUNT, ParamId};
+use mastering_protocol::{CompField, EngineState, LimiterField, PARAM_COUNT, ParamId};
 
 struct Counting;
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
@@ -58,6 +58,7 @@ fn set_param_apply_state_process_and_reset_never_allocate() {
         match i % 50 {
             // Keep the compressor running (its default is bypassed).
             5 => e.set_param(ParamId::comp(CompField::Bypass), 0.0),
+            6 => e.set_param(ParamId::limiter(LimiterField::Bypass), 0.0),
             10 => e.apply_state(&other, false),
             20 => e.apply_state(&other, true),
             30 => e.reset(),

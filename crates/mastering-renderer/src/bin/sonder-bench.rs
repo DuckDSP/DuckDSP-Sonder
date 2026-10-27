@@ -21,7 +21,7 @@ use mastering_dsp::TruePeakDetector;
 use mastering_dsp::denormal::ScopedFlushToZero;
 use mastering_engine::Engine;
 use mastering_protocol::{
-    CompField, EngineState, EqField, FilterType, ParamId, Slope, TpOversampling,
+    CompField, EngineState, EqField, FilterType, LimiterField, ParamId, Slope, TpOversampling,
 };
 use mastering_renderer::signal::{SignalKind, generate};
 
@@ -79,6 +79,19 @@ fn with_compressor(mut s: EngineState) -> EngineState {
         (CompField::Mix, 80.0),
     ] {
         s.set(ParamId::comp(f), v);
+    }
+    s
+}
+
+/// The limiter on and limiting (noise at -12 dBFS, +12 dB in), with
+/// 4× or 8× detection.
+fn with_limiter(mut s: EngineState, x8: bool) -> EngineState {
+    for (f, v) in [
+        (LimiterField::Bypass, 0.0),
+        (LimiterField::Input, 12.0),
+        (LimiterField::TpOversampling, if x8 { 1.0 } else { 0.0 }),
+    ] {
+        s.set(ParamId::limiter(f), v);
     }
     s
 }
@@ -235,6 +248,16 @@ fn run(mut it: impl Iterator<Item = String>) -> Result<(), String> {
         Scenario {
             name: "8 bands + compressor (RMS)",
             state: with_compressor(all_bands()),
+            automate: false,
+        },
+        Scenario {
+            name: "8 bands + comp + limiter 4x",
+            state: with_limiter(with_compressor(all_bands()), false),
+            automate: false,
+        },
+        Scenario {
+            name: "8 bands + comp + limiter 8x",
+            state: with_limiter(with_compressor(all_bands()), true),
             automate: false,
         },
     ];

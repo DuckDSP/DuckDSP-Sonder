@@ -1,0 +1,11 @@
+{
+  "schema_version": 3,
+  "params": {
+    "limiter.bypass": 0,
+    "limiter.input_db": 6,
+    "limiter.ceiling_db": -1,
+    "limiter.release_ms": 200,
+    "limiter.auto_release": 0,
+    "limiter.tp_oversampling": 1
+  }
+}

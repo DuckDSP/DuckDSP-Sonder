@@ -205,3 +205,22 @@
   (CI via `SONDER_CORPUS_STRICT`, `validate-macos.sh`) et
   `scripts/mac-import-bundle.sh` (remet `corpus.json` en place avant le
   checkout d'un bundle sur le Mac).
+- 2026-10-27 — Phase 2, É7 : limiteur true peak.
+  `mastering-dsp::TruePeakLimiter` : lookahead 2 ms, détection 4×
+  toujours active (+ 8× en option), minimum glissant et rampe alignés sur
+  l'interpolateur du compteur, marge de 0,005 dB, pince finale ; contourné
+  par défaut, alors retard pur au bit près. Moteur : limiteur après la
+  paire, gain de sortie après lui et plafonné à 0 dB tant qu'il tourne
+  (option B), latence constante `round(0,002 · fs)`, chemin sec du bypass
+  global retardé, gain de sortie et fondu global calculés à l'entrée puis
+  retardés (chaque automation agit sur son échantillon d'entrée),
+  réduction de gain dans les relevés. Renderer : `compensate_latency`
+  (vrai par défaut). Tests : plafond true peak (compteur 4× d'É3) sur
+  signaux piégeux de 44,1 à 192 kHz, en 4× et 8× ; crête d'échantillon ;
+  dépassement 16× publié (ADR §3.4) ; latence = retard d'une impulsion ;
+  bypass sans clic ; blocs 1…4096 identiques ; sans allocation ; THD+N
+  gelés. Corpus : les 117 cas existants passent sans re-bless (hachages
+  inchangés), 52 cas limiteur (169 au total), tous sous leur plafond
+  mesuré sur le rendu. Suivis d'É6 inclus : flush de l'enveloppe du
+  compresseur sous 1e-30, migration v2→v3 qui écarte les clés `comp.*`
+  et `limiter.*`, `sonder-corpus` lit `SONDER_CORPUS_STRICT`.

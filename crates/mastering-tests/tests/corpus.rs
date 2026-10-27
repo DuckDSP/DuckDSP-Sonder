@@ -233,3 +233,31 @@ fn expected_file_round_trips_exactly() {
     again.push('\n');
     assert!(again == text, "corpus.json does not round-trip");
 }
+
+/// É7 acceptance: every corpus case through a running limiter stays
+/// under its ceiling, measured on the rendered output with the É3 meter
+/// (4×).
+#[test]
+fn limiter_cases_hold_their_ceiling() {
+    use mastering_protocol::LimiterSettings;
+
+    let mut checked = 0;
+    for case in cases() {
+        let s = corpus::state(&case.state);
+        let lim = LimiterSettings::from_state(&s);
+        if lim.bypass || !case.automation.is_empty() || case.block_size == 1 {
+            continue;
+        }
+        let r = mastering_renderer::measure(&case.render(), case.sample_rate);
+        if let Some(tp) = r.max_true_peak_dbtp {
+            assert!(
+                tp <= lim.ceiling_db,
+                "{}: {tp} dBTP > {} dB",
+                case.name,
+                lim.ceiling_db
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 40, "{checked} cases");
+}

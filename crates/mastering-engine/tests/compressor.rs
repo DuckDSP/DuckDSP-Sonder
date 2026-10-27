@@ -2,6 +2,7 @@
 //! on its own, both orders of the pair, click-free order change, gain
 //! reduction in the meters.
 
+use mastering_dsp::limiter::latency_for;
 use mastering_dsp::{Compressor, ParametricEq, StereoProcessor};
 use mastering_engine::{Engine, ORDER_FADE_MS};
 use mastering_protocol::{
@@ -75,7 +76,14 @@ fn render(e: &mut Engine, input: &(Vec<f32>, Vec<f32>), block: usize, events: &E
     l.into_iter().chain(r).collect()
 }
 
-/// The pair run by hand, module by module.
+/// `x` delayed by `d` samples (same length).
+fn delayed(x: Vec<f32>, d: usize) -> Vec<f32> {
+    let n = x.len();
+    std::iter::repeat_n(0.0, d).chain(x).take(n).collect()
+}
+
+/// The pair run by hand, module by module, then the (bypassed)
+/// limiter's delay.
 fn by_hand(s: &EngineState, input: &(Vec<f32>, Vec<f32>)) -> Vec<f32> {
     let mut eq = ParametricEq::new();
     eq.prepare(SR, 4096);
@@ -95,7 +103,8 @@ fn by_hand(s: &EngineState, input: &(Vec<f32>, Vec<f32>)) -> Vec<f32> {
             eq.process(&mut l, &mut r);
         }
     }
-    l.into_iter().chain(r).collect()
+    let d = latency_for(SR);
+    delayed(l, d).into_iter().chain(delayed(r, d)).collect()
 }
 
 #[test]
@@ -131,14 +140,16 @@ fn order_change_dips_for_10_ms_without_a_click() {
         &vec![],
     );
 
-    // Left channel only: the halves of the output vector.
+    // Left channel only: the halves of the output vector. The output is
+    // late by the limiter's lookahead.
     let (g, b, a) = (&got[..n], &before[..n], &after[..n]);
-    assert_eq!(&g[..at], &b[..at], "untouched before the change");
+    let out = at + latency_for(SR);
+    assert_eq!(&g[..out], &b[..out], "untouched before the change");
     let fade = (ORDER_FADE_MS / 1000.0 * SR).round() as usize;
-    let bottom = at + fade - 1;
+    let bottom = out + fade - 1;
     assert_eq!(g[bottom], 0.0, "silent at the swap");
     let limit = max_step(b).max(max_step(a)) * 1.05;
-    let step = max_step(&g[at - 1..at + 2 * fade + 1]);
+    let step = max_step(&g[out - 1..out + 2 * fade + 1]);
     assert!(step <= limit, "step {step} > {limit}");
     // Half a second later (envelopes settled), the new order is running.
     let tail = n - 2_400..n;

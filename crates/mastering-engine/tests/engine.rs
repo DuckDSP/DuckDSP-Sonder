@@ -2,6 +2,7 @@
 //! state application, sanitizing.
 
 use mastering_dsp::db_to_gain;
+use mastering_dsp::limiter::latency_for;
 use mastering_engine::Engine;
 use mastering_protocol::{EngineState, EqField, FilterType, ParamId, Slope};
 
@@ -71,6 +72,19 @@ fn automation() -> Events {
     ]
 }
 
+/// `input` as one vector (left then right), each channel delayed by the
+/// chain latency: what a chain that does nothing outputs.
+fn delayed(input: &(Vec<f32>, Vec<f32>)) -> Vec<f32> {
+    let d = latency_for(SR);
+    let ch = |x: &Vec<f32>| -> Vec<f32> {
+        std::iter::repeat_n(0.0, d)
+            .chain(x.iter().copied())
+            .take(x.len())
+            .collect()
+    };
+    ch(&input.0).into_iter().chain(ch(&input.1)).collect()
+}
+
 /// Render `input` with blocks of `block`, splitting at event positions
 /// as the plugin adapter and renderer do.
 fn render(e: &mut Engine, input: &(Vec<f32>, Vec<f32>), block: usize, events: &Events) -> Vec<f32> {
@@ -106,9 +120,8 @@ fn defaults_pass_through_bit_exact() {
     let input = signal(10_000);
     let mut e = engine_with(&EngineState::default(), 512);
     let out = render(&mut e, &input, 512, &vec![]);
-    let expected: Vec<f32> = input.0.iter().chain(&input.1).copied().collect();
-    assert_eq!(out, expected);
-    assert_eq!(e.latency_samples(), 0);
+    assert_eq!(out, delayed(&input));
+    assert_eq!(e.latency_samples() as usize, latency_for(SR));
 }
 
 #[test]
@@ -118,8 +131,7 @@ fn global_bypass_outputs_exact_input() {
     s.set(ParamId::GLOBAL_BYPASS, 1.0);
     let mut e = engine_with(&s, 256);
     let out = render(&mut e, &input, 256, &vec![]);
-    let expected: Vec<f32> = input.0.iter().chain(&input.1).copied().collect();
-    assert_eq!(out, expected);
+    assert_eq!(out, delayed(&input));
 }
 
 #[test]
@@ -194,11 +206,13 @@ fn snapped_state_has_no_ramp() {
     s.set(ParamId::OUTPUT_GAIN, 6.0);
     let mut e = engine_with(&EngineState::default(), 64);
     e.apply_state(&s, true);
-    let (mut l, mut r) = (vec![0.5f32; 4], vec![-0.5f32; 4]);
+    // The first input sample comes out after the chain latency.
+    let d = latency_for(SR);
+    let (mut l, mut r) = (vec![0.5f32; d + 4], vec![-0.5f32; d + 4]);
     e.process(&mut l, &mut r);
     let k = db_to_gain(6.0) as f32;
-    assert_eq!(l, vec![0.5 * k; 4]);
-    assert_eq!(r, vec![-0.5 * k; 4]);
+    assert_eq!(l[d..], vec![0.5 * k; 4]);
+    assert_eq!(r[d..], vec![-0.5 * k; 4]);
 }
 
 #[test]
@@ -239,10 +253,10 @@ fn reset_keeps_parameters() {
     assert!(render(&mut e, &input, 128, &vec![]) == render(&mut f, &input, 128, &vec![]));
 }
 
-/// ADR 0004 É2 and É6: with the compressor bypassed (its default) and
-/// the limiter not built yet (É7), phase 2 settings leave the phase 1
-/// output untouched, bit for bit, whatever their values (set at once or
-/// changed while running).
+/// ADR 0004 É2, É6 and É7: with the compressor and the limiter bypassed
+/// (their defaults), phase 2 settings leave the phase 1 output untouched
+/// but for the constant latency, bit for bit, whatever their values (set
+/// at once or changed while running).
 #[test]
 fn inactive_phase2_modules_leave_the_phase1_output_untouched() {
     use mastering_protocol::{CompField, LimiterField};
@@ -255,7 +269,6 @@ fn inactive_phase2_modules_leave_the_phase1_output_untouched() {
         (ParamId::comp(CompField::Threshold), -40.0),
         (ParamId::comp(CompField::Ratio), 10.0),
         (ParamId::comp(CompField::Makeup), 12.0),
-        (ParamId::limiter(LimiterField::Bypass), 0.0),
         (ParamId::limiter(LimiterField::Input), 18.0),
         (ParamId::limiter(LimiterField::Ceiling), -6.0),
     ] {
@@ -265,10 +278,11 @@ fn inactive_phase2_modules_leave_the_phase1_output_untouched() {
     let want = render(&mut engine_with(&phase1, 512), &input, 512, &events);
     let mut moving = events.clone();
     moving.push((7_000, ParamId::comp(CompField::Ratio), 2.0));
-    moving.push((9_000, ParamId::limiter(LimiterField::Bypass), 1.0));
+    moving.push((9_000, ParamId::limiter(LimiterField::Release), 3.0));
+    moving.push((11_000, ParamId::limiter(LimiterField::TpOversampling), 1.0));
     moving.sort_by_key(|e| e.0);
     let mut e = engine_with(&phase2, 512);
     assert_eq!(render(&mut e, &input, 512, &moving), want);
-    assert_eq!(e.latency_samples(), 0);
+    assert_eq!(e.latency_samples() as usize, latency_for(SR));
     assert_eq!(e.state().get(ParamId::comp(CompField::Ratio)), 2.0);
 }

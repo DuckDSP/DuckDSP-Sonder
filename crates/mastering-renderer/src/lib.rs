@@ -46,6 +46,12 @@ pub struct RenderOptions {
     /// Changes applied in frame order; points at the same frame apply in
     /// the order given.
     pub automation: Vec<AutomationPoint>,
+    /// Compensate the engine latency, as a host does: the input is
+    /// followed by that many frames of silence and as many frames are
+    /// dropped from the start of the output, so output frame `i` lines up
+    /// with input frame `i`. Automation frames stay input frames. True by
+    /// default; false returns the output as the engine produces it.
+    pub compensate_latency: bool,
 }
 
 impl Default for RenderOptions {
@@ -53,12 +59,14 @@ impl Default for RenderOptions {
         Self {
             block_size: 512,
             automation: Vec::new(),
+            compensate_latency: true,
         }
     }
 }
 
 /// Render `input` through a fresh engine set to `state` (snapped, no
-/// ramp), applying `opts.automation`.
+/// ramp), applying `opts.automation`. The output has as many frames as
+/// the input.
 #[must_use]
 pub fn render(
     input: &StereoAudio,
@@ -72,10 +80,22 @@ pub fn render(
     engine.prepare(sample_rate, block);
     engine.apply_state(state, true);
 
-    let n = input.frames();
+    let frames = input.frames();
+    let latency = if opts.compensate_latency {
+        engine.latency_samples() as usize
+    } else {
+        0
+    };
+    let n = frames + latency;
+    let padded = |x: &[f32]| -> Vec<f32> {
+        let mut v = Vec::with_capacity(n);
+        v.extend_from_slice(&x[..frames]);
+        v.resize(n, 0.0);
+        v
+    };
     let mut out = StereoAudio {
-        left: input.left[..n].to_vec(),
-        right: input.right[..n].to_vec(),
+        left: padded(&input.left),
+        right: padded(&input.right),
     };
     let mut points = opts.automation.clone();
     points.sort_by_key(|p| p.frame); // stable: same-frame order kept
@@ -93,6 +113,8 @@ pub fn render(
         engine.process(&mut out.left[pos..end], &mut out.right[pos..end]);
         pos = end;
     }
+    out.left.drain(..latency);
+    out.right.drain(..latency);
     out
 }
 

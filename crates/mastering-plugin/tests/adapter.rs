@@ -448,6 +448,9 @@ fn offline(input: &[Vec<f32>], changes: &[(usize, ParamId, f64)]) -> StereoAudio
         &RenderOptions {
             block_size: 4096,
             automation,
+            // The plugin's output is late by the latency it reports: the
+            // test host does not compensate.
+            compensate_latency: false,
         },
     )
 }
@@ -599,8 +602,14 @@ fn every_output_channel_is_written() {
         );
 
         let gain = 10f32.powf(-6.0 / 20.0);
+        // Late by the reported latency (the limiter's lookahead).
+        let d = mastering_dsp::limiter::latency_for(SR);
+        let late: Vec<f32> = std::iter::repeat_n(0.0, d)
+            .chain(mono.iter().copied())
+            .take(n)
+            .collect();
         for (ch, out) in out_store.iter().enumerate() {
-            for (i, (&y, &x)) in out.iter().zip(&mono).enumerate() {
+            for (i, (&y, &x)) in out.iter().zip(&late).enumerate() {
                 assert!(
                     (y - x * gain).abs() < 1e-5,
                     "{ins} in / {outs} out, ch {ch}, frame {i}: {y} vs {}",
@@ -833,5 +842,25 @@ mod realtime {
     #[test]
     fn au_wrapper_glue_allocates_nothing() {
         assert_eq!(glue(truce_au::rt_paranoid_smoke::<Plugin>), 0);
+    }
+}
+
+/// The latency reported to the host is the limiter's lookahead at the
+/// host's rate, whatever the parameters (ADR 0004 É7).
+#[test]
+fn reported_latency_is_the_lookahead() {
+    use mastering_plugin::{Sonder, SonderDsp, SonderParams};
+    use mastering_protocol::LimiterField;
+    use truce::prelude::{AudioConfig, PluginLogic};
+
+    for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        let params = SonderParams::default();
+        let mut dsp = SonderDsp::default();
+        Sonder::reset(&mut dsp, &params, &AudioConfig::new(sr, 512));
+        let d = mastering_dsp::limiter::latency_for(sr) as u32;
+        assert_eq!(Sonder::latency(&dsp), d, "{sr} Hz");
+        params.set_plain(ParamId::limiter(LimiterField::Bypass).spec().host_id, 0.0);
+        Sonder::reset(&mut dsp, &params, &AudioConfig::new(sr, 512));
+        assert_eq!(Sonder::latency(&dsp), d, "{sr} Hz, limiter on");
     }
 }

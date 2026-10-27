@@ -37,6 +37,19 @@ pub const STATES: &[(&str, &str)] = &[
         include_str!("../corpus/states/comp-parallel.json"),
     ),
     ("eq-comp", include_str!("../corpus/states/eq-comp.json")),
+    ("limiter", include_str!("../corpus/states/limiter.json")),
+    (
+        "limiter-hot",
+        include_str!("../corpus/states/limiter-hot.json"),
+    ),
+    (
+        "limiter-8x",
+        include_str!("../corpus/states/limiter-8x.json"),
+    ),
+    (
+        "master-chain",
+        include_str!("../corpus/states/master-chain.json"),
+    ),
 ];
 
 /// A named state: `"default"` or one of [`STATES`], optionally followed
@@ -130,6 +143,7 @@ impl Case {
                     plain,
                 })
                 .collect(),
+            ..RenderOptions::default()
         }
     }
 
@@ -298,6 +312,7 @@ pub fn cases() -> Vec<Case> {
 
     out.extend(more);
     out.extend(compressor_cases(&signals));
+    out.extend(limiter_cases(&signals));
     out
 }
 
@@ -360,6 +375,81 @@ fn compressor_cases(signals: &[(&str, Signal)]) -> Vec<Case> {
         (144_000, "chain.order", 0.0),
         (150_000, "comp.mix", 30.0),
         (168_000, "comp.stereo_link", 0.0),
+    ];
+    out.push(automation);
+    out
+}
+
+/// Limiter cases (É7). Every signal through the default and the hot
+/// settings, the loud ones through 8× detection and the whole chain; the
+/// rates 44.1 to 192 kHz; block sizes; the limiter switched and changed
+/// while running, with the output gain pushed up (capped, option B).
+fn limiter_cases(signals: &[(&str, Signal)]) -> Vec<Case> {
+    let mut out = Vec::new();
+    for state in ["limiter", "limiter-hot"] {
+        for (sig_name, signal) in signals {
+            out.push(Case::new(&format!("{sig_name}/{state}"), *signal, state));
+        }
+    }
+    let by_name = |n: &str| signals.iter().find(|(s, _)| *s == n).expect("signal").1;
+    for sig in [
+        "isp",
+        "sine-10k",
+        "bursts",
+        "impulses",
+        "square-100",
+        "loud-master",
+        "white",
+    ] {
+        out.push(Case::new(
+            &format!("{sig}/limiter-8x"),
+            by_name(sig),
+            "limiter-8x",
+        ));
+    }
+    for sig in ["pink", "bursts", "sweep", "loud-master", "multitone"] {
+        out.push(Case::new(
+            &format!("{sig}/master-chain"),
+            by_name(sig),
+            "master-chain",
+        ));
+    }
+    let master = by_name("loud-master");
+    for rate in [44_100.0, 96_000.0, 192_000.0] {
+        out.push(
+            Case::new(
+                &format!("loud-master/limiter-hot@{rate}"),
+                master,
+                "limiter-hot",
+            )
+            .at(rate),
+        );
+    }
+    out.push(Case::new("isp/limiter-hot@44100", by_name("isp"), "limiter-hot").at(44_100.0));
+    for block in [1, 37, 4096] {
+        let mut c = Case::new(
+            &format!("loud-master/master-chain/block-{block}"),
+            master,
+            "master-chain",
+        );
+        c.block_size = block;
+        if block == 1 {
+            c.frames = 48_000;
+        }
+        out.push(c);
+    }
+    let mut automation = Case::new("loud-master/limiter-automation", master, "master-chain");
+    automation.automation = vec![
+        (24_000, "limiter.bypass", 1.0),
+        (48_123, "limiter.bypass", 0.0),
+        (72_000, "limiter.ceiling_db", -3.0),
+        (96_001, "limiter.tp_oversampling", 1.0),
+        (110_000, "limiter.input_db", 12.0),
+        (120_000, "output.gain_db", 6.0),
+        (144_000, "limiter.release_ms", 10.0),
+        (150_000, "limiter.auto_release", 0.0),
+        (168_000, "global.bypass", 1.0),
+        (180_000, "global.bypass", 0.0),
     ];
     out.push(automation);
     out
