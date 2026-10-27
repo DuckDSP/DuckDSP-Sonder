@@ -269,3 +269,11 @@
   - Captures de l'éditeur réel dans `docs/design/phase2/editor/`.
   - Coût d'une frame d'éditeur (Linux, release) : EQ 237 µs, compresseur 109 µs, limiteur 80 µs.
   - Audio inchangé : le corpus strict passe sans re-bless.
+
+- É10b : EQ restylé comme dans la maquette, et suivis de la revue d'É10a.
+  - Graphe : grille et libellés des axes hors du tracé, spectre discret, remplissage par bande, courbe totale lumineuse, nœuds avec halo. La grille est tessellée une seule fois (clé : rect du tracé et zoom) ; les remplissages et la courbe aussi, reconstruits seulement quand les bandes, la sélection, le bypass ou le zoom changent. Les gestes du graphe ne changent pas.
+  - Pastilles de bandes (clic : sélection ; double-clic : marche/arrêt ; « + » : première bande libre en cloche à 1 kHz) et panneau de détail : icône de forme (clic : marche/arrêt), menus type et pente, boutons Fréquence / Q / Gain avec cases de valeur. Un réglage que le type n'utilise pas est inerte.
+  - Contrôles partagés dans `controls.rs` : un glisser = une édition hôte (begin au clic, end au relâchement), molette et double-clic (valeur par défaut) = une édition chacun. Chaque bouton rotatif est tessellé une fois par aspect.
+  - Suivis : un zoom NaN ou absent redonne 100 % (le zoom est maintenant écrit avec la version de schéma, donc un état de phase 1 repart à 1,0) ; fermer l'éditeur pendant un glisser termine l'édition ouverte ; « Range » affiche « – » sans signal ; test rt-paranoid avec l'éditeur qui dessine pendant le traitement audio.
+  - Coût d'une frame (Linux, release, meilleur de 10 lots de 100 frames) : EQ 253 µs contre 133 µs sur main (1,5 % d'un cœur à 60 images/s), compresseur 104 µs, limiteur 76 µs.
+  - Audio inchangé : le corpus strict passe sans re-bless.

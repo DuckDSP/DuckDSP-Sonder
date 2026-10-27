@@ -1,27 +1,23 @@
 //! EQ graph: grid, response curves and one draggable node per band.
 
-use egui::{Color32, Pos2, Sense, Stroke, Vec2};
-use mastering_dsp::eq::eq_magnitude_db;
-use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId};
+use std::sync::Arc;
 
+use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, Vec2, pos2, vec2};
+use mastering_dsp::eq::eq_magnitude_db;
+use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId, Slope};
+
+use crate::controls;
+use crate::paint::{fill_shape, glow, glowing_shapes, rounded, text, value, well};
 use crate::scale::{self, GraphMap};
+use crate::theme::{self, color, radius, size, space};
 use crate::{ParamAccess, SpectrumView, UiState, read_bands, set_once};
 
 /// Node grab radius, in points.
-pub const NODE_RADIUS: f32 = 7.0;
+pub const NODE_RADIUS: f32 = 8.0;
 const HIT_RADIUS: f32 = 11.0;
 
-/// Band colours, also used by the band panel.
-pub(crate) const BAND_COLORS: [Color32; EQ_BAND_COUNT] = [
-    Color32::from_rgb(0xE5, 0x5B, 0x5B),
-    Color32::from_rgb(0xE5, 0x9A, 0x4B),
-    Color32::from_rgb(0xD9, 0xC8, 0x4A),
-    Color32::from_rgb(0x7C, 0xC8, 0x5A),
-    Color32::from_rgb(0x4B, 0xC0, 0xB0),
-    Color32::from_rgb(0x55, 0x9C, 0xE5),
-    Color32::from_rgb(0x8E, 0x7B, 0xE5),
-    Color32::from_rgb(0xD0, 0x6E, 0xC8),
-];
+/// Band colours, the mock's.
+pub(crate) use crate::mock::BAND_COLORS;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct NodeDrag {
@@ -32,36 +28,104 @@ pub(crate) struct NodeDrag {
     gain: bool,
 }
 
+/// Curve computation count, zoom bits, selected band, EQ on.
+type MeshKey = (u64, u32, usize, bool);
+
 /// Curves for one set of inputs. Recomputed only when the key changes.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CurveCache {
-    key: Option<([EqBand; EQ_BAND_COUNT], usize, u64, egui::Rect)>,
+    key: Option<([EqBand; EQ_BAND_COUNT], u64, Rect)>,
     total: Vec<Pos2>,
-    single: Vec<Pos2>,
+    /// Each enabled band alone (empty when off).
+    bands: Vec<Vec<Pos2>>,
     pub(crate) computations: u64,
+    /// Band fills and the glowing total curve, tessellated: rebuilt when
+    /// the curves, the zoom, the selection or the EQ bypass change.
+    mesh: Option<(MeshKey, Arc<egui::Mesh>)>,
 }
 
 impl CurveCache {
-    fn update(
-        &mut self,
-        map: &GraphMap,
-        bands: &[EqBand; EQ_BAND_COUNT],
-        selected: usize,
-        sr: f64,
-    ) {
-        let key = (*bands, selected, sr.to_bits(), map.rect);
+    fn update(&mut self, map: &GraphMap, bands: &[EqBand; EQ_BAND_COUNT], sr: f64) {
+        let key = (*bands, sr.to_bits(), map.rect);
         if self.key == Some(key) {
             return;
         }
         self.key = Some(key);
         self.total = curve(map, bands, None, sr);
-        self.single = if bands[selected].enabled {
-            curve(map, bands, Some(selected), sr)
-        } else {
-            Vec::new()
-        };
+        self.bands = (0..EQ_BAND_COUNT)
+            .map(|b| {
+                if bands[b].enabled {
+                    curve(map, bands, Some(b), sr)
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
         self.computations += 1;
     }
+
+    fn mesh(
+        &mut self,
+        ctx: &egui::Context,
+        zero: f32,
+        selected: usize,
+        eq_on: bool,
+    ) -> Arc<egui::Mesh> {
+        let key = (
+            self.computations,
+            ctx.pixels_per_point().to_bits(),
+            selected,
+            eq_on,
+        );
+        if let Some((k, m)) = &self.mesh
+            && *k == key
+        {
+            return Arc::clone(m);
+        }
+        let fade = if eq_on { 1.0 } else { 0.4 };
+        let mut shapes = Vec::new();
+        for (b, pts) in self.bands.iter().enumerate() {
+            if pts.is_empty() {
+                continue;
+            }
+            let c = BAND_COLORS[b];
+            let k = if b == selected { 0.42 } else { 0.28 } * fade;
+            shapes.push(fill_shape(
+                pts,
+                zero,
+                c.gamma_multiply(k),
+                c.gamma_multiply(0.04),
+            ));
+        }
+        shapes.extend(glowing_shapes(
+            self.total.clone(),
+            2.0,
+            if eq_on {
+                color::TEXT
+            } else {
+                color::TEXT_FAINT
+            },
+        ));
+        let m = Arc::new(tessellate(ctx, shapes));
+        self.mesh = Some((key, Arc::clone(&m)));
+        m
+    }
+}
+
+/// Shapes without text, tessellated into one mesh at the current zoom.
+pub(crate) fn tessellate(ctx: &egui::Context, shapes: Vec<Shape>) -> egui::Mesh {
+    let mut tess = egui::epaint::Tessellator::new(
+        ctx.pixels_per_point(),
+        ctx.tessellation_options(|o| *o),
+        // No glyphs, so the font atlas size does not matter.
+        [1, 1],
+        Vec::new(),
+    );
+    let mut mesh = egui::Mesh::default();
+    for s in shapes {
+        tess.tessellate_shape(s, &mut mesh);
+    }
+    mesh
 }
 
 /// Where band `b`'s node sits: its frequency, and its gain (0 dB for
@@ -162,7 +226,7 @@ fn draw_spectrum(painter: &egui::Painter, map: &GraphMap, s: &SpectrumView<'_>) 
     let post = pts(s.post_db);
     // Filled area under the curve: one quad per segment (the shape is not
     // convex, so not a polygon).
-    let fill = Color32::from_rgba_unmultiplied(0x55, 0x9C, 0xE5, 40);
+    let fill = color::EQ.gamma_multiply(0.08);
     let mut mesh = egui::Mesh::default();
     for p in &post {
         let i = mesh.vertices.len() as u32;
@@ -176,168 +240,221 @@ fn draw_spectrum(painter: &egui::Painter, map: &GraphMap, s: &SpectrumView<'_>) 
     painter.add(egui::Shape::mesh(mesh));
     painter.add(egui::Shape::line(
         post,
-        Stroke::new(
-            1.0_f32,
-            Color32::from_rgba_unmultiplied(0x55, 0x9C, 0xE5, 150),
-        ),
+        Stroke::new(1.0_f32, color::EQ.gamma_multiply(0.35)),
     ));
     painter.add(egui::Shape::line(
         pts(s.pre_db),
-        Stroke::new(
-            1.0_f32,
-            Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xC8, 70),
-        ),
+        Stroke::new(1.0_f32, color::TEXT_FAINT.gamma_multiply(0.5)),
     ));
 }
 
-pub(crate) fn graph(
+/// Grid lines tessellated once into one mesh, and the axis labels laid
+/// out once; rebuilt only when the plot rect or the zoom changes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GridCache {
+    key: Option<(Rect, u32)>,
+    mesh: Option<Arc<egui::Mesh>>,
+    labels: Vec<(Pos2, Arc<egui::Galley>)>,
+    pub(crate) builds: u64,
+}
+
+impl GridCache {
+    fn update(&mut self, ctx: &egui::Context, p: &Painter, plot: Rect, map: &GraphMap) {
+        let ppp = ctx.pixels_per_point();
+        let key = (plot, ppp.to_bits());
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        self.builds += 1;
+        let inner = map.rect;
+        let line = |a: Pos2, b: Pos2, strong: bool| {
+            Shape::line_segment(
+                [a, b],
+                Stroke::new(
+                    1.0_f32,
+                    if strong {
+                        color::GRID_STRONG
+                    } else {
+                        color::GRID
+                    },
+                ),
+            )
+        };
+        let mut shapes = Vec::new();
+        for &f in &scale::FREQ_GRID {
+            let x = map.x(f);
+            let decade = [100.0, 1_000.0, 10_000.0].contains(&f);
+            shapes.push(line(pos2(x, inner.top()), pos2(x, inner.bottom()), decade));
+        }
+        for g in scale::GAIN_LABELS {
+            let y = map.y(g);
+            shapes.push(line(
+                pos2(inner.left(), y),
+                pos2(inner.right(), y),
+                g == 0.0,
+            ));
+        }
+        self.mesh = Some(Arc::new(tessellate(ctx, shapes)));
+
+        self.labels.clear();
+        let font = theme::value_font(size::CAPTION);
+        let mut label = |anchor: Pos2, align: Align2, s: String| {
+            let g = p.layout_no_wrap(s, font.clone(), color::TEXT_FAINT);
+            let at = align.anchor_size(anchor, g.size()).min;
+            self.labels.push((at, g));
+        };
+        for g in scale::GAIN_LABELS {
+            let s = if g > 0.0 {
+                format!("+{g:.0}")
+            } else {
+                format!("{g:.0}")
+            };
+            label(
+                pos2(plot.left() - space::S, map.y(g)),
+                Align2::RIGHT_CENTER,
+                s,
+            );
+        }
+        for f in scale::FREQ_LABELS {
+            let align = if f >= scale::FREQ_MAX {
+                Align2::RIGHT_CENTER
+            } else if f <= scale::FREQ_MIN {
+                Align2::LEFT_CENTER
+            } else {
+                Align2::CENTER_CENTER
+            };
+            label(
+                pos2(map.x(f), plot.bottom() + 12.0),
+                align,
+                scale::axis_label(f),
+            );
+        }
+    }
+
+    fn paint(&self, p: &Painter) {
+        if let Some(m) = &self.mesh {
+            p.add(Shape::mesh(Arc::clone(m)));
+        }
+        for (at, g) in &self.labels {
+            p.galley(*at, Arc::clone(g), color::TEXT_FAINT);
+        }
+    }
+}
+
+/// EQ page under the editor title (at `ty`): graph, band pills and the
+/// selected band's controls.
+pub(crate) fn page(
     ui: &mut egui::Ui,
+    p: &Painter,
+    r: Rect,
+    ty: f32,
     params: &dyn ParamAccess,
     spectrum: Option<&SpectrumView<'_>>,
     st: &mut UiState,
 ) {
-    let size = ui.available_size();
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
-    // Room for the axis labels.
-    let map = GraphMap {
-        rect: egui::Rect::from_min_max(
-            rect.min + egui::vec2(30.0, 6.0),
-            rect.max - egui::vec2(6.0, 18.0),
+    let detail_h = 84.0;
+    let pills_h = 38.0;
+    let gutter = 34.0;
+    let plot = Rect::from_min_max(
+        pos2(r.left() + space::L + gutter, ty + 28.0),
+        pos2(
+            r.right() - space::L,
+            r.bottom() - space::L - detail_h - space::M - pills_h - space::M - 22.0,
         ),
+    );
+    graph(ui, p, plot, params, spectrum, st);
+    let bands = read_bands(params);
+    let row = Rect::from_min_size(
+        pos2(r.left() + space::L, plot.bottom() + 22.0 + space::M),
+        vec2(r.width() - 2.0 * space::L, pills_h),
+    );
+    pills(ui, p, row, params, st, &bands);
+    let det = Rect::from_min_max(
+        pos2(r.left() + space::L, row.bottom() + space::M),
+        pos2(r.right() - space::L, r.bottom() - space::L),
+    );
+    detail(ui, p, det, params, st, &bands);
+}
+
+fn graph(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    plot: Rect,
+    params: &dyn ParamAccess,
+    spectrum: Option<&SpectrumView<'_>>,
+    st: &mut UiState,
+) {
+    well(p, plot);
+    let map = GraphMap {
+        rect: plot.shrink(1.0),
     };
+    let inner = map.rect;
     st.graph = Some(map);
+    let resp = ui.interact(
+        inner,
+        ui.id().with("sonder-eq-graph"),
+        Sense::click_and_drag(),
+    );
     let bands = read_bands(params);
     let eq_on = params.get_plain(ParamId::EQ_BYPASS) < 0.5;
 
     interact(ui, params, st, &map, &bands, &resp);
 
-    let painter = ui.painter_at(rect);
-    let v = ui.visuals();
-    painter.rect_filled(map.rect, 4.0, v.extreme_bg_color);
-    let grid = Stroke::new(1.0_f32, v.faint_bg_color.gamma_multiply(2.0));
-    let label_color = v.weak_text_color();
-    let font = egui::FontId::proportional(crate::theme::size::CAPTION);
-    let minor = Stroke::new(1.0_f32, v.faint_bg_color.gamma_multiply(1.2));
-    for f in scale::FREQ_GRID {
-        let x = map.x(f);
-        let s = if scale::FREQ_LABELS.contains(&f) {
-            grid
-        } else {
-            minor
-        };
-        painter.line_segment(
-            [
-                egui::pos2(x, map.rect.top()),
-                egui::pos2(x, map.rect.bottom()),
-            ],
-            s,
-        );
-    }
-    for f in scale::FREQ_LABELS {
-        let x = map.x(f);
-        let align = if f >= scale::FREQ_MAX {
-            egui::Align2::RIGHT_TOP
-        } else if f <= scale::FREQ_MIN {
-            egui::Align2::LEFT_TOP
-        } else {
-            egui::Align2::CENTER_TOP
-        };
-        painter.text(
-            egui::pos2(x, map.rect.bottom() + 3.0),
-            align,
-            scale::axis_label(f),
-            font.clone(),
-            label_color,
-        );
-    }
-    for g in scale::GAIN_LABELS {
-        let y = map.y(g);
-        let s = if g == 0.0 {
-            Stroke::new(1.0_f32, v.weak_text_color())
-        } else {
-            grid
-        };
-        painter.line_segment(
-            [
-                egui::pos2(map.rect.left(), y),
-                egui::pos2(map.rect.right(), y),
-            ],
-            s,
-        );
-        painter.text(
-            egui::pos2(map.rect.left() - 4.0, y),
-            egui::Align2::RIGHT_CENTER,
-            format!("{g:+.0}").replace("+0", "0"),
-            font.clone(),
-            label_color,
-        );
-    }
-
-    let clip = painter.with_clip_rect(map.rect);
+    st.grid.update(ui.ctx(), p, plot, &map);
+    st.grid.paint(p);
+    let clip = p.with_clip_rect(inner);
     if let Some(s) = spectrum {
         draw_spectrum(&clip, &map, s);
     }
-    st.curves
-        .update(&map, &bands, st.selected_band, st.curve_sample_rate);
-    let sel = st.selected_band;
-    if !st.curves.single.is_empty() {
-        clip.add(egui::Shape::line(
-            st.curves.single.clone(),
-            Stroke::new(1.0_f32, BAND_COLORS[sel].gamma_multiply(0.7)),
-        ));
-    }
-    let total_color = if eq_on {
-        v.strong_text_color()
-    } else {
-        v.weak_text_color()
-    };
-    clip.add(egui::Shape::line(
-        st.curves.total.clone(),
-        Stroke::new(2.0_f32, total_color),
-    ));
+    st.curves.update(&map, &bands, st.curve_sample_rate);
+    let zero = map.y(0.0);
+    let fade = if eq_on { 1.0 } else { 0.4 };
+    clip.add(Shape::mesh(st.curves.mesh(
+        ui.ctx(),
+        zero,
+        st.selected_band,
+        eq_on,
+    )));
 
+    let sel = st.selected_band;
     for (b, band) in bands.iter().enumerate() {
-        let p = node_position(&map, band);
-        let c = BAND_COLORS[b];
+        let c = node_position(&map, band);
+        let col = BAND_COLORS[b];
         if band.enabled {
-            painter.circle_filled(p, NODE_RADIUS, c);
-        } else {
-            painter.circle_stroke(
-                p,
+            glow(&clip, c, NODE_RADIUS, col.gamma_multiply(fade));
+            clip.circle_filled(c, NODE_RADIUS, col.gamma_multiply(fade));
+            clip.circle_stroke(
+                c,
+                NODE_RADIUS,
+                Stroke::new(1.5_f32, Color32::from_white_alpha(200)),
+            );
+        } else if b == sel {
+            clip.circle_stroke(
+                c,
                 NODE_RADIUS - 1.0,
-                Stroke::new(1.0_f32, c.gamma_multiply(0.5)),
+                Stroke::new(1.5_f32, col.gamma_multiply(0.6)),
             );
         }
         if b == sel {
-            painter.circle_stroke(
-                p,
-                NODE_RADIUS + 2.5,
-                Stroke::new(1.5_f32, v.strong_text_color()),
+            clip.circle_stroke(
+                c,
+                NODE_RADIUS + 5.0,
+                Stroke::new(1.5_f32, col.gamma_multiply(0.8)),
             );
         }
-        let text = if band.enabled {
-            Color32::BLACK
-        } else {
-            c.gamma_multiply(0.6)
-        };
-        painter.text(
-            p,
-            egui::Align2::CENTER_CENTER,
-            (b + 1).to_string(),
-            egui::FontId::proportional(crate::theme::size::CAPTION),
-            text,
-        );
     }
 
     let now = ui.input(|i| i.time);
     if let Some((msg, until)) = &st.notice {
         if now < *until {
-            painter.text(
-                map.rect.center_top() + egui::vec2(0.0, 8.0),
-                egui::Align2::CENTER_TOP,
+            text(
+                p,
+                inner.center_top() + vec2(0.0, space::M),
+                Align2::CENTER_TOP,
                 msg,
-                egui::FontId::proportional(crate::theme::size::CAPTION),
-                v.warn_fg_color,
+                size::LABEL,
+                color::METER_HOT,
             );
             ui.ctx().request_repaint();
         } else {
@@ -346,20 +463,304 @@ pub(crate) fn graph(
     }
 
     // Hover read-out: frequency and gain under the pointer.
-    if let Some(p) = resp.hover_pos().filter(|p| map.rect.contains(*p)) {
-        let txt = format!(
-            "{}  {:+.1} dB",
-            scale::format_hz(map.freq_at(p.x)),
-            map.gain_at(p.y)
-        );
-        painter.text(
-            map.rect.right_top() + egui::vec2(-6.0, 4.0),
-            egui::Align2::RIGHT_TOP,
-            txt,
-            egui::FontId::proportional(crate::theme::size::CAPTION),
-            v.text_color(),
+    if let Some(at) = resp.hover_pos().filter(|at| inner.contains(*at)) {
+        value(
+            p,
+            inner.right_top() + vec2(-space::M, space::S),
+            Align2::RIGHT_TOP,
+            &format!(
+                "{}  {:+.1} dB",
+                scale::format_hz(map.freq_at(at.x)),
+                map.gain_at(at.y)
+            ),
+            size::CAPTION,
+            color::TEXT_DIM,
         );
     }
+}
+
+/// Short name for a pill.
+fn short_name(kind: FilterType) -> &'static str {
+    match kind {
+        FilterType::Bell => "Bell",
+        FilterType::LowShelf | FilterType::HighShelf => "Shelf",
+        FilterType::LowPass => "High cut",
+        FilterType::HighPass => "Low cut",
+    }
+}
+
+/// One pill per band (click: select, double-click: on/off) and "+",
+/// which turns on the first unused band as a bell at 1 kHz.
+fn pills(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    row: Rect,
+    params: &dyn ParamAccess,
+    st: &mut UiState,
+    bands: &[EqBand; EQ_BAND_COUNT],
+) {
+    let plus_w = 40.0;
+    #[allow(clippy::cast_precision_loss)]
+    let n = EQ_BAND_COUNT as f32;
+    let w = (row.width() - plus_w - space::S * n) / n;
+    for (b, band) in bands.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let pr = Rect::from_min_size(
+            pos2(row.left() + b as f32 * (w + space::S), row.top()),
+            vec2(w, row.height()),
+        );
+        st.pills[b] = pr;
+        let resp = ui.interact(pr, ui.id().with(("sonder-pill", b)), Sense::click());
+        if resp.clicked() {
+            st.selected_band = b;
+        }
+        if resp.double_clicked() {
+            let id = ParamId::eq(b, EqField::Enabled);
+            set_once(params, id, if band.enabled { 0.0 } else { 1.0 });
+        }
+        let col = BAND_COLORS[b];
+        if b == st.selected_band {
+            rounded(p, pr, radius::CONTROL, col.gamma_multiply(0.14), col);
+        } else {
+            rounded(
+                p,
+                pr,
+                radius::CONTROL,
+                color::RAISED,
+                if resp.hovered() {
+                    color::GRID_STRONG
+                } else {
+                    color::BORDER
+                },
+            );
+        }
+        let clip = p.with_clip_rect(pr.shrink(2.0));
+        // The band number in its colour stands for the dot: room for
+        // "Low cut" at the narrowest pill.
+        let (num_c, fg) = if band.enabled {
+            (col, color::TEXT)
+        } else {
+            (color::TEXT_FAINT, color::TEXT_FAINT)
+        };
+        let num = value(
+            &clip,
+            pos2(pr.left() + space::M, pr.center().y),
+            Align2::LEFT_CENTER,
+            &format!("{}", b + 1),
+            size::BODY,
+            num_c,
+        );
+        text(
+            &clip,
+            pos2(num.right() + space::S, pr.center().y),
+            Align2::LEFT_CENTER,
+            if band.enabled {
+                short_name(band.kind)
+            } else {
+                "Off"
+            },
+            size::BODY,
+            fg,
+        );
+    }
+    let plus = Rect::from_min_size(
+        pos2(row.right() - plus_w, row.top()),
+        vec2(plus_w, row.height()),
+    );
+    st.pills[EQ_BAND_COUNT] = plus;
+    let resp = ui.interact(plus, ui.id().with("sonder-pill-add"), Sense::click());
+    rounded(
+        p,
+        plus,
+        radius::CONTROL,
+        color::RAISED,
+        if resp.hovered() {
+            color::GRID_STRONG
+        } else {
+            color::BORDER
+        },
+    );
+    text(
+        p,
+        plus.center(),
+        Align2::CENTER_CENTER,
+        "+",
+        20.0,
+        color::TEXT_DIM,
+    );
+    if resp.clicked() {
+        if let Some(b) = bands.iter().position(|x| !x.enabled) {
+            add_band(params, b, 1_000.0, 0.0);
+            st.selected_band = b;
+        } else {
+            let until = ui.input(|i| i.time) + 2.5;
+            st.notice = Some((ALL_BANDS_ON.into(), until));
+        }
+    }
+}
+
+const ALL_BANDS_ON: &str =
+    "Les 8 bandes sont actives : double-cliquez sur un point pour en couper une";
+
+/// Selected band: on/off, shape icon, type and slope, and its
+/// frequency, Q and gain knobs.
+fn detail(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    det: Rect,
+    params: &dyn ParamAccess,
+    st: &mut UiState,
+    bands: &[EqBand; EQ_BAND_COUNT],
+) {
+    rounded(p, det, radius::PANEL, color::BG, color::BORDER);
+    let b = st.selected_band;
+    let band = bands[b];
+    let col = BAND_COLORS[b];
+    let dim = if band.enabled {
+        col
+    } else {
+        col.gamma_multiply(0.45)
+    };
+    let icon = Rect::from_min_size(
+        det.left_top() + vec2(space::L, (det.height() - 56.0) / 2.0),
+        vec2(56.0, 56.0),
+    );
+    // The icon is the band's on/off switch.
+    let resp = ui.interact(icon, ui.id().with(("sonder-band-on", b)), Sense::click());
+    if resp.clicked() {
+        let id = ParamId::eq(b, EqField::Enabled);
+        set_once(params, id, if band.enabled { 0.0 } else { 1.0 });
+    }
+    rounded(
+        p,
+        icon,
+        radius::CONTROL,
+        dim.gamma_multiply(0.12),
+        if resp.hovered() {
+            col
+        } else {
+            dim.gamma_multiply(0.7)
+        },
+    );
+    shape_icon(p, icon.shrink(8.0), &band, dim);
+
+    let cy = det.center().y;
+    let x = icon.right() + space::L;
+    let names = FilterType::NAMES;
+    let w = controls::chip_rect(p, Pos2::ZERO, None, names[band.kind as usize]).width();
+    controls::dropdown(
+        ui,
+        p,
+        params,
+        ParamId::eq(b, EqField::Type),
+        pos2(x + w, cy - 16.0),
+        None,
+        names,
+    );
+    if band.kind.uses_slope() {
+        let w = controls::chip_rect(p, Pos2::ZERO, None, Slope::NAMES[band.slope as usize]).width();
+        controls::dropdown(
+            ui,
+            p,
+            params,
+            ParamId::eq(b, EqField::Slope),
+            pos2(x + w, cy + 18.0),
+            None,
+            Slope::NAMES,
+        );
+    } else {
+        text(
+            p,
+            pos2(x + space::S, cy + 18.0),
+            Align2::LEFT_CENTER,
+            &format!(
+                "Bande {}{}",
+                b + 1,
+                if band.enabled { "" } else { " · off" }
+            ),
+            size::LABEL,
+            color::TEXT_DIM,
+        );
+    }
+    let sep = icon.right() + 190.0;
+    p.line_segment(
+        [pos2(sep, det.top() + 14.0), pos2(sep, det.bottom() - 14.0)],
+        Stroke::new(1.0_f32, color::BORDER),
+    );
+
+    let fmt_hz = |v: f64| scale::format_hz(v);
+    let fmt_q = |v: f64| format!("{v:.2}");
+    let fmt_db = |v: f64| format!("{v:+.1} dB").replace("+0.0", "0.0");
+    let groups: [(&str, EqField, bool, controls::Format<'_>); 3] = [
+        ("FREQUENCY", EqField::Freq, true, &fmt_hz),
+        ("Q", EqField::Q, !band.kind.uses_slope(), &fmt_q),
+        ("GAIN", EqField::Gain, band.kind.uses_gain(), &fmt_db),
+    ];
+    let gw = (det.right() - sep - space::L) / 3.0;
+    for (k, (label, field, enabled, fmt)) in groups.into_iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let x0 = sep + space::L + k as f32 * gw;
+        let id = ParamId::eq(b, field);
+        controls::knob(
+            ui,
+            p,
+            params,
+            st,
+            id,
+            pos2(x0 + 30.0, cy),
+            24.0,
+            dim,
+            enabled,
+        );
+        text(
+            p,
+            pos2(x0 + 66.0, cy - 15.0),
+            Align2::LEFT_CENTER,
+            label,
+            size::LABEL,
+            color::TEXT_FAINT,
+        );
+        let vb = Rect::from_min_size(pos2(x0 + 66.0, cy - 2.0), vec2(gw - 90.0, 28.0));
+        controls::value_box(ui, p, params, st, id, vb, enabled, fmt);
+    }
+}
+
+/// The band's own response, drawn small in `r` (20 Hz–20 kHz, ±18 dB).
+fn shape_icon(p: &Painter, r: Rect, band: &EqBand, col: Color32) {
+    // Drawn at a frequency where each shape reads: mid-range for a bell,
+    // low for a low shelf or cut, high for the others.
+    let freq = match band.kind {
+        FilterType::Bell => 1_000.0,
+        FilterType::LowShelf | FilterType::HighPass => 150.0,
+        FilterType::HighShelf | FilterType::LowPass => 5_000.0,
+    };
+    let mut one = [EqBand {
+        enabled: false,
+        freq_hz: freq,
+        ..*band
+    }; EQ_BAND_COUNT];
+    one[0].enabled = true;
+    if !one[0].kind.uses_gain() {
+        one[0].gain_db = 0.0;
+    } else if one[0].gain_db.abs() < 6.0 {
+        // A flat band would draw a flat line: show its shape at +9 dB.
+        one[0].gain_db = 9.0_f64.copysign(one[0].gain_db);
+    }
+    let n = 32;
+    let pts: Vec<Pos2> = (0..=n)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let u = i as f64 / f64::from(n);
+            let f = scale::unit_to_freq(u);
+            let db = eq_magnitude_db(&one, 48_000.0, f).clamp(-18.0, 18.0);
+            #[allow(clippy::cast_possible_truncation)]
+            pos2(
+                r.left() + u as f32 * r.width(),
+                r.center().y - (db / 18.0) as f32 * r.height() * 0.5,
+            )
+        })
+        .collect();
+    p.add(Shape::line(pts, Stroke::new(2.0_f32, col)));
 }
 
 /// Graph gestures. Drag a node: frequency and gain. Click: select.
@@ -433,10 +834,7 @@ fn interact(
                 }
                 (Some(_), None) => {
                     let until = ui.input(|i| i.time) + 2.5;
-                    st.notice = Some((
-                            "Les 8 bandes sont actives : double-cliquez sur un point pour en couper une".into(),
-                            until,
-                        ));
+                    st.notice = Some((ALL_BANDS_ON.into(), until));
                 }
                 (None, _) => {}
             },

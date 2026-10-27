@@ -2,13 +2,9 @@
 //! limiter's (plain rows until their panels, É10c and É10d).
 
 use egui::RichText;
-use mastering_protocol::{
-    CompField, EqField, FilterType, LimiterField, ParamId, ParamKind, Slope, Unit,
-};
+use mastering_protocol::{CompField, LimiterField, ParamId, ParamKind, Unit};
 
-use crate::eq_view::BAND_COLORS;
-use crate::scale;
-use crate::{ParamAccess, UiState, read_band, set_once};
+use crate::{ParamAccess, set_once};
 
 /// A numeric control bound to a parameter. Dragging is one host edit
 /// from press to release; a typed value is one edit on its own.
@@ -79,99 +75,14 @@ fn param_combo(
         });
 }
 
-/// A loudness or level value, `-` while there is none.
+/// A loudness or level value, `–` while there is none.
 #[must_use]
 pub(crate) fn format_level(v: f32) -> String {
     if v.is_finite() {
         format!("{v:.1}")
     } else {
-        "-".to_owned()
+        "–".to_owned()
     }
-}
-
-pub(crate) fn band_panel(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut UiState) {
-    egui::Panel::bottom("sonder-bands")
-        .exact_size(78.0)
-        .show_inside(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                for (b, &band_color) in BAND_COLORS.iter().enumerate() {
-                    let on = read_band(params, b).enabled;
-                    let color = if on {
-                        band_color
-                    } else {
-                        band_color.gamma_multiply(0.45)
-                    };
-                    let text = RichText::new(format!(" {} ", b + 1)).color(color).strong();
-                    if ui.selectable_label(st.selected_band == b, text).clicked() {
-                        st.selected_band = b;
-                    }
-                }
-                ui.label(
-                    RichText::new("Double-clic : ajouter / couper · molette : Q")
-                        .weak()
-                        .small(),
-                );
-            });
-            ui.add_space(4.0);
-            let b = st.selected_band;
-            let band = read_band(params, b);
-            ui.horizontal(|ui| {
-                param_toggle(
-                    ui,
-                    params,
-                    ParamId::eq(b, EqField::Enabled),
-                    &format!("Bande {}", b + 1),
-                    false,
-                );
-                param_combo(
-                    ui,
-                    params,
-                    ParamId::eq(b, EqField::Type),
-                    FilterType::NAMES,
-                    92.0,
-                );
-                ui.label("Fréq.");
-                param_drag(ui, params, ParamId::eq(b, EqField::Freq), |v| {
-                    // Speed proportional to the value: even feel on a log axis.
-                    let speed = (*v * 0.004).max(0.05);
-                    egui::DragValue::new(v)
-                        .range(scale::FREQ_MIN..=scale::FREQ_MAX)
-                        .speed(speed)
-                        .custom_formatter(|v, _| scale::format_hz_value(v))
-                        .custom_parser(scale::parse_hz)
-                });
-                ui.add_enabled_ui(band.kind.uses_gain(), |ui| {
-                    ui.label("Gain");
-                    param_drag(ui, params, ParamId::eq(b, EqField::Gain), |v| {
-                        egui::DragValue::new(v)
-                            .range(-18.0..=18.0)
-                            .speed(0.05)
-                            .fixed_decimals(1)
-                            .suffix(" dB")
-                    });
-                });
-                ui.add_enabled_ui(!band.kind.uses_slope(), |ui| {
-                    ui.label("Q");
-                    param_drag(ui, params, ParamId::eq(b, EqField::Q), |v| {
-                        let speed = (*v * 0.01).max(0.001);
-                        egui::DragValue::new(v)
-                            .range(0.1..=18.0)
-                            .speed(speed)
-                            .fixed_decimals(2)
-                    });
-                });
-                ui.add_enabled_ui(band.kind.uses_slope(), |ui| {
-                    param_combo(
-                        ui,
-                        params,
-                        ParamId::eq(b, EqField::Slope),
-                        Slope::NAMES,
-                        86.0,
-                    );
-                });
-            });
-        });
 }
 
 fn unit_suffix(unit: Unit) -> &'static str {

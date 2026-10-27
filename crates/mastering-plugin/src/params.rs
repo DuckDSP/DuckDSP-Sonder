@@ -27,12 +27,21 @@ use truce::prelude::*;
 /// instance current ([`SonderParams::migrate_loaded_state`], ADR 0004
 /// §3.1). An atomic rather than a lock, so the audio thread can check it
 /// every block without blocking.
+///
+/// The same entry carries the editor zoom (É10), as an `f32` after the
+/// version: one entry, read whole on every load, so a state written
+/// before É10 (version only) puts the zoom back to 100 % instead of
+/// keeping the instance's, and readers of the version alone still find
+/// it first. Not a parameter: no automation, no undo.
 #[derive(Debug)]
-pub struct SchemaVersionCell(AtomicU32);
+pub struct SchemaVersionCell(AtomicU32, AtomicU32);
 
 impl Default for SchemaVersionCell {
     fn default() -> Self {
-        Self(AtomicU32::new(PARAM_SCHEMA_VERSION))
+        Self(
+            AtomicU32::new(PARAM_SCHEMA_VERSION),
+            AtomicU32::new(1.0f32.to_bits()),
+        )
     }
 }
 
@@ -44,6 +53,18 @@ impl SchemaVersionCell {
 
     pub fn set(&self, version: u32) {
         self.0.store(version, Ordering::Release);
+    }
+
+    /// Editor zoom saved with the state: finite and positive, 1.0
+    /// otherwise (the editor clamps it to its zoom range).
+    #[must_use]
+    pub fn ui_scale(&self) -> f32 {
+        let s = f32::from_bits(self.1.load(Ordering::Relaxed));
+        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+    }
+
+    pub fn set_ui_scale(&self, scale: f32) {
+        self.1.store(scale.to_bits(), Ordering::Relaxed);
     }
 
     /// Mark the instance current if it still holds `loaded`. `false` if
@@ -63,45 +84,12 @@ impl SchemaVersionCell {
 impl PersistField for SchemaVersionCell {
     fn persist_write(&self, buf: &mut Vec<u8>) {
         self.get().write_field(buf);
+        self.ui_scale().write_field(buf);
     }
     fn persist_read(&self, cursor: &mut StateCursor) {
         if let Some(v) = u32::read_field(cursor) {
             self.set(v);
-        }
-    }
-}
-
-/// Editor zoom saved with the host state (persist key `ui_scale`, an
-/// `f32`). A state without it (written before É10) leaves the default,
-/// 100 %. Read by the editor only; the value is clamped to the editor's
-/// zoom range where it is used.
-#[derive(Debug)]
-pub struct UiScaleCell(AtomicU32);
-
-impl Default for UiScaleCell {
-    fn default() -> Self {
-        Self(AtomicU32::new(1.0f32.to_bits()))
-    }
-}
-
-impl UiScaleCell {
-    #[must_use]
-    pub fn get(&self) -> f32 {
-        f32::from_bits(self.0.load(Ordering::Relaxed))
-    }
-
-    pub fn set(&self, scale: f32) {
-        self.0.store(scale.to_bits(), Ordering::Relaxed);
-    }
-}
-
-impl PersistField for UiScaleCell {
-    fn persist_write(&self, buf: &mut Vec<u8>) {
-        self.get().write_field(buf);
-    }
-    fn persist_read(&self, cursor: &mut StateCursor) {
-        if let Some(v) = f32::read_field(cursor) {
-            self.set(v);
+            self.set_ui_scale(f32::read_field(cursor).unwrap_or(1.0));
         }
     }
 }
@@ -713,11 +701,6 @@ pub struct SonderParams {
     /// migrate projects written by this one (see [`SchemaVersionCell`]).
     #[persist = "schema_version"]
     pub schema_version: SchemaVersionCell,
-
-    /// Editor zoom, saved with the project so it reopens at the same
-    /// size (É10). Not a parameter: no automation, no undo.
-    #[persist = "ui_scale"]
-    pub ui_scale: UiScaleCell,
 
     /// Output peaks.
     #[meter]

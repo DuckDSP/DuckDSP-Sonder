@@ -195,31 +195,27 @@ pub(crate) fn arc_point(c: Pos2, r: f32, t: f32) -> Pos2 {
     c + vec2(a.cos(), a.sin()) * r
 }
 
-pub(crate) fn arc(p: &Painter, c: Pos2, r: f32, from: f32, to: f32, stroke: Stroke) {
+fn arc_shape(c: Pos2, r: f32, from: f32, to: f32, stroke: Stroke) -> Shape {
     let (from, to) = (from.min(to), from.max(to));
     let n = ((to - from) * 64.0).ceil().max(2.0) as usize;
     let pts: Vec<Pos2> = (0..=n)
         .map(|i| arc_point(c, r, from + (to - from) * i as f32 / n as f32))
         .collect();
-    p.add(Shape::line(pts, stroke));
+    Shape::line(pts, stroke)
 }
 
 /// Rotary control without its texts: track, value arc with a soft
 /// glow, shaded body, pointer. A bipolar knob fills from the centre.
 pub(crate) fn knob(p: &Painter, c: Pos2, r: f32, t: f32, bipolar: bool, accent: Color32) {
-    arc(p, c, r, 0.0, 1.0, Stroke::new(3.5_f32, color::WELL));
+    for s in knob_shapes(c, r, t, bipolar, accent) {
+        p.add(s);
+    }
+}
+
+/// The shapes [`knob`] paints (no text).
+pub(crate) fn knob_shapes(c: Pos2, r: f32, t: f32, bipolar: bool, accent: Color32) -> Vec<Shape> {
     let from = if bipolar { 0.5 } else { 0.0 };
-    arc(
-        p,
-        c,
-        r,
-        from,
-        t,
-        Stroke::new(7.0_f32, accent.gamma_multiply(0.18)),
-    );
-    arc(p, c, r, from, t, Stroke::new(3.0_f32, accent));
     let body = r - 6.0;
-    p.circle_filled(c + vec2(0.0, 2.0), body, Color32::from_black_alpha(90));
     let mut mesh = Mesh::default();
     let top = Color32::from_rgb(0x2A, 0x34, 0x44);
     let bottom = Color32::from_rgb(0x12, 0x18, 0x22);
@@ -234,12 +230,24 @@ pub(crate) fn knob(p: &Painter, c: Pos2, r: f32, t: f32, bipolar: bool, accent: 
     for i in 0..n {
         mesh.add_triangle(0, i + 1, i + 2);
     }
-    p.add(Shape::mesh(mesh));
-    p.circle_stroke(c, body, Stroke::new(1.0_f32, Color32::from_white_alpha(14)));
-    p.line_segment(
-        [arc_point(c, body * 0.35, t), arc_point(c, body * 0.85, t)],
-        Stroke::new(2.0_f32, color::TEXT),
-    );
+    vec![
+        arc_shape(c, r, 0.0, 1.0, Stroke::new(3.5_f32, color::WELL)),
+        arc_shape(
+            c,
+            r,
+            from,
+            t,
+            Stroke::new(7.0_f32, accent.gamma_multiply(0.18)),
+        ),
+        arc_shape(c, r, from, t, Stroke::new(3.0_f32, accent)),
+        Shape::circle_filled(c + vec2(0.0, 2.0), body, Color32::from_black_alpha(90)),
+        Shape::mesh(mesh),
+        Shape::circle_stroke(c, body, Stroke::new(1.0_f32, Color32::from_white_alpha(14))),
+        Shape::line_segment(
+            [arc_point(c, body * 0.35, t), arc_point(c, body * 0.85, t)],
+            Stroke::new(2.0_f32, color::TEXT),
+        ),
+    ]
 }
 
 /// Knob with its label above and its value in a box below.
@@ -323,6 +331,11 @@ pub(crate) fn editor_title(p: &Painter, r: Rect, name: &str, accent: Color32) ->
 /// Area between a polyline and the line `y = base`, as vertical quads
 /// with a gradient from `at_curve` to `at_base`.
 pub(crate) fn fill_to(p: &Painter, pts: &[Pos2], base: f32, at_curve: Color32, at_base: Color32) {
+    p.add(fill_shape(pts, base, at_curve, at_base));
+}
+
+/// The shape [`fill_to`] paints.
+pub(crate) fn fill_shape(pts: &[Pos2], base: f32, at_curve: Color32, at_base: Color32) -> Shape {
     let mut mesh = Mesh::default();
     for w in pts.windows(2) {
         let i = mesh.vertices.len() as u32;
@@ -333,20 +346,29 @@ pub(crate) fn fill_to(p: &Painter, pts: &[Pos2], base: f32, at_curve: Color32, a
         mesh.add_triangle(i, i + 1, i + 2);
         mesh.add_triangle(i, i + 2, i + 3);
     }
-    p.add(Shape::mesh(mesh));
+    Shape::mesh(mesh)
 }
 
 /// A curve over a wide, faint stroke.
 pub(crate) fn glowing_line(p: &Painter, pts: Vec<Pos2>, width: f32, c: Color32) {
-    p.add(Shape::line(
-        pts.clone(),
-        Stroke::new(width * 4.0, c.gamma_multiply(0.08)),
-    ));
-    p.add(Shape::line(
-        pts.clone(),
-        Stroke::new(width * 2.2, c.gamma_multiply(0.16)),
-    ));
-    p.add(Shape::line(pts, Stroke::new(width, c)));
+    for s in glowing_shapes(pts, width, c) {
+        p.add(s);
+    }
+}
+
+/// The shapes [`glowing_line`] paints, widest first.
+pub(crate) fn glowing_shapes(pts: Vec<Pos2>, width: f32, c: Color32) -> [Shape; 3] {
+    [
+        Shape::line(
+            pts.clone(),
+            Stroke::new(width * 4.0, c.gamma_multiply(0.08)),
+        ),
+        Shape::line(
+            pts.clone(),
+            Stroke::new(width * 2.2, c.gamma_multiply(0.16)),
+        ),
+        Shape::line(pts, Stroke::new(width, c)),
+    ]
 }
 
 /// Plot of `db` in `lo..=hi` on the vertical axis of `r` (top = `hi`).

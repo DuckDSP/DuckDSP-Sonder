@@ -10,7 +10,7 @@ mod support;
 use std::cell::RefCell;
 
 use egui::{Color32, Pos2, Rect, pos2, vec2};
-use mastering_protocol::{EngineState, ParamId};
+use mastering_protocol::{EngineState, EqField, FilterType, ParamId};
 use mastering_ui::mock::{MOCK_H, MOCK_W, MockLayout, MockPage, draw_mock};
 use mastering_ui::theme::{self, color};
 use mastering_ui::{AnalysisView, BASE_H, BASE_W, Page, ParamAccess, UiState};
@@ -247,8 +247,24 @@ impl ParamAccess for Values {
 /// reads its zoom from the window, like in a host.
 fn capture_editor(page: Page, zoom: f32) -> Canvas {
     let values = Values(RefCell::new(EngineState::default()));
+    // A typical master: low cut, low shelf, a cut in the mids, air.
+    for (b, kind, freq, gain, q) in [
+        (0, FilterType::HighPass, 28.0, 0.0, 0.71),
+        (1, FilterType::LowShelf, 110.0, 1.5, 0.71),
+        (2, FilterType::Bell, 340.0, -2.5, 1.4),
+        (3, FilterType::Bell, 2_800.0, 1.2, 0.9),
+        (4, FilterType::HighShelf, 11_000.0, 2.0, 0.71),
+    ] {
+        let set = |f: EqField, v: f64| values.set_plain(ParamId::eq(b, f), v);
+        set(EqField::Type, f64::from(kind as u32));
+        set(EqField::Freq, freq);
+        set(EqField::Gain, gain);
+        set(EqField::Q, q);
+        set(EqField::Enabled, 1.0);
+    }
     let mut st = UiState::default();
     st.page = page;
+    st.selected_band = 2;
     let view = AnalysisView::default();
     raster::render_window(
         &themed_ctx(),

@@ -10,6 +10,7 @@
 use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId, Slope};
 
 mod analysis;
+mod controls;
 mod eq_view;
 pub mod mock;
 mod paint;
@@ -51,7 +52,8 @@ pub const ZOOM_STEPS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 /// Window size for a zoom factor, aspect locked to the base layout.
 #[must_use]
 pub fn size_for_scale(scale: f32) -> (u32, u32) {
-    let s = scale.clamp(MIN_SCALE, MAX_SCALE);
+    // NaN would clamp to NaN and give a 0 × 0 window.
+    let s = if scale.is_finite() { scale } else { 1.0 }.clamp(MIN_SCALE, MAX_SCALE);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     (
         (BASE_W as f32 * s).round() as u32,
@@ -87,6 +89,12 @@ pub struct UiState {
     pub(crate) card_drag: Option<(usize, f32)>,
     /// Output gain at the start of a drag on its box.
     pub(crate) gain_drag: Option<f64>,
+    /// Host edits begun and not yet ended (a drag in progress).
+    pub(crate) open_edits: Vec<ParamId>,
+    /// Knob or value box being dragged, with its normalized value at press.
+    pub(crate) knob_drag: Option<(ParamId, f64)>,
+    /// Each knob's tessellated look, rebuilt when it changes.
+    pub(crate) knob_meshes: Vec<(controls::KnobKey, std::sync::Arc<egui::Mesh>)>,
     /// Band shown in the band panel (0-based).
     pub selected_band: usize,
     /// Node being dragged on the graph.
@@ -105,11 +113,41 @@ pub struct UiState {
     /// Curves of the last frame, recomputed only when bands, selection,
     /// sample rate or graph size change.
     pub(crate) curves: eq_view::CurveCache,
+    /// Grid and axis labels of the graph, rebuilt on resize or zoom.
+    pub(crate) grid: eq_view::GridCache,
+    /// Knobs and value boxes drawn in the last frame (for tests and
+    /// tooling); the knob comes before its box.
+    pub(crate) controls: Vec<(ParamId, egui::Rect)>,
+    /// Band pills of the last frame, then the "+" pill.
+    pub(crate) pills: [egui::Rect; EQ_BAND_COUNT + 1],
     /// Short message shown on the graph, and the egui time it expires.
     pub(crate) notice: Option<(String, f64)>,
 }
 
 impl UiState {
+    /// Knob (`box_ == false`) or value box of `id` drawn in the last
+    /// frame.
+    #[must_use]
+    pub fn control_rect(&self, id: ParamId, box_: bool) -> Option<egui::Rect> {
+        self.controls
+            .iter()
+            .filter(|(c, _)| *c == id)
+            .nth(usize::from(box_))
+            .map(|(_, r)| *r)
+    }
+
+    /// How many times the graph grid was built (tessellated).
+    #[must_use]
+    pub fn grid_builds(&self) -> u64 {
+        self.grid.builds
+    }
+
+    /// Band pill `b` of the last frame; `EQ_BAND_COUNT` is the "+" pill.
+    #[must_use]
+    pub fn pill_rect(&self, b: usize) -> egui::Rect {
+        self.pills[b]
+    }
+
     /// Graph area drawn in the last frame.
     #[must_use]
     pub fn graph_map(&self) -> Option<scale::GraphMap> {
@@ -130,6 +168,24 @@ impl UiState {
         std::mem::take(&mut self.meter_reset)
     }
 
+    /// Host edits begun by a gesture and not ended yet.
+    #[must_use]
+    pub fn open_edits(&self) -> &[ParamId] {
+        &self.open_edits
+    }
+
+    /// End every open host edit: the editor is closing in the middle of
+    /// a drag, and the host must not be left inside a gesture.
+    pub fn end_open_edits(&mut self, params: &dyn ParamAccess) {
+        self.gain_drag = None;
+        self.card_drag = None;
+        self.knob_drag = None;
+        self.node_drag = None;
+        for id in self.open_edits.drain(..) {
+            params.end_edit(id);
+        }
+    }
+
     /// Message currently shown on the graph, if any.
     #[must_use]
     pub fn notice(&self) -> Option<&str> {
@@ -146,6 +202,9 @@ impl Default for UiState {
             measured: None,
             card_drag: None,
             gain_drag: None,
+            open_edits: Vec::new(),
+            knob_drag: None,
+            knob_meshes: Vec::new(),
             selected_band: 0,
             node_drag: None,
             grip: None,
@@ -153,6 +212,9 @@ impl Default for UiState {
             meter_reset: false,
             graph: None,
             curves: eq_view::CurveCache::default(),
+            grid: eq_view::GridCache::default(),
+            controls: Vec::new(),
+            pills: [egui::Rect::NOTHING; EQ_BAND_COUNT + 1],
             notice: None,
         }
     }
@@ -184,6 +246,41 @@ pub(crate) fn set_once(params: &dyn ParamAccess, id: ParamId, plain: f64) {
     params.end_edit(id);
 }
 
+/// Records which host edits are open, so none is left open.
+struct Tracked<'a> {
+    inner: &'a dyn ParamAccess,
+    open: std::cell::RefCell<Vec<ParamId>>,
+}
+
+impl ParamAccess for Tracked<'_> {
+    fn get_plain(&self, id: ParamId) -> f64 {
+        self.inner.get_plain(id)
+    }
+    fn begin_edit(&self, id: ParamId) {
+        self.open.borrow_mut().push(id);
+        self.inner.begin_edit(id);
+    }
+    fn set_plain(&self, id: ParamId, plain: f64) {
+        self.inner.set_plain(id, plain);
+    }
+    fn end_edit(&self, id: ParamId) {
+        let mut open = self.open.borrow_mut();
+        if let Some(i) = open.iter().position(|&o| o == id) {
+            open.swap_remove(i);
+        }
+        self.inner.end_edit(id);
+    }
+    fn request_resize(&self, w: u32, h: u32) -> bool {
+        self.inner.request_resize(w, h)
+    }
+    fn saved_scale(&self) -> f32 {
+        self.inner.saved_scale()
+    }
+    fn save_scale(&self, scale: f32) {
+        self.inner.save_scale(scale);
+    }
+}
+
 /// Draw the whole editor into `ui` (the window's root).
 pub fn draw(
     ui: &mut egui::Ui,
@@ -194,9 +291,22 @@ pub fn draw(
     if let Some(sr) = analysis.sample_rate {
         st.curve_sample_rate = sr;
     }
+    let host = params;
+    let tracked = Tracked {
+        inner: host,
+        open: std::cell::RefCell::new(std::mem::take(&mut st.open_edits)),
+    };
+    let params: &dyn ParamAccess = &tracked;
+    st.controls.clear();
     follow_window_size(ui, params, st);
     shell::draw(ui, params, analysis, st);
     draw_grip(ui, params, st);
+    st.open_edits = tracked.open.into_inner();
+    if !st.open_edits.is_empty() && !ui.input(|i| i.pointer.any_down()) {
+        // A gesture whose release never reached its widget (the window
+        // closed or lost the pointer mid-drag): end it.
+        st.end_open_edits(host);
+    }
     if analysis.spectrum.is_some() {
         // The analyser moves: about 60 frames per second while shown.
         ui.ctx()
