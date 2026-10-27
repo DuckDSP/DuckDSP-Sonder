@@ -6,11 +6,14 @@
 //! is measured by the other with the same filter.
 //!
 //! 4x uses the 48-tap filter published in BS.1770-4 annex 2 (12 taps per
-//! phase). 8x uses a 128-tap Kaiser-windowed sinc designed here (16 taps
-//! per phase, beta 8), for detection closer to the analog peak near
-//! Nyquist.
+//! phase). 8x uses a 512-tap equiripple filter (64 taps per phase,
+//! `scripts/design-x8-filter.py`): flat within ±0.012 dB up to 0.47 fs,
+//! 78 dB of rejection from 0.53 fs, for detection closer to the analog
+//! peak near Nyquist.
 
 use mastering_protocol::TpOversampling;
+
+use crate::true_peak_x8::X8_COEFS;
 
 /// Taps per phase, BS.1770-4 annex 2 (4 phases × 12 = 48 taps).
 const BS1770_TAPS: usize = 12;
@@ -47,8 +50,7 @@ const BS1770_PHASE1: [f64; BS1770_TAPS] = [
 ];
 
 /// Taps per phase of the 8x filter.
-const X8_TAPS: usize = 16;
-const X8_KAISER_BETA: f64 = 8.0;
+const X8_TAPS: usize = 64;
 
 /// Largest phase count and taps per phase, for fixed storage.
 const MAX_PHASES: usize = 8;
@@ -58,8 +60,11 @@ const MAX_TAPS: usize = X8_TAPS;
 pub struct TruePeakDetector {
     phases: usize,
     taps: usize,
-    /// `coefs[p][k]` multiplies `x[n - k]` for output phase `p`.
-    coefs: [[f64; MAX_TAPS]; MAX_PHASES],
+    /// `coefs[k][p]` multiplies `x[n - k]` for output phase `p`: taps
+    /// outer, phases inner, so every phase accumulates side by side in
+    /// one vectorizable loop (each phase still sums in tap order, so the
+    /// result is the same as phase by phase).
+    coefs: [[f64; MAX_PHASES]; MAX_TAPS],
     /// Input history, stored twice so the newest `taps` samples are
     /// always contiguous: `hist[pos..pos + taps]`, newest first.
     hist: [f64; 2 * MAX_TAPS],
@@ -67,23 +72,26 @@ pub struct TruePeakDetector {
 }
 
 impl TruePeakDetector {
-    /// Allocation free; the 8x filter is designed here (a few hundred
-    /// operations), so call it off the audio thread.
+    /// Allocation free (the filters are constant tables).
     #[must_use]
     pub fn new(oversampling: TpOversampling) -> Self {
-        let mut coefs = [[0.0; MAX_TAPS]; MAX_PHASES];
+        let mut coefs = [[0.0; MAX_PHASES]; MAX_TAPS];
         let (phases, taps) = match oversampling {
             TpOversampling::X4 => {
                 for k in 0..BS1770_TAPS {
-                    coefs[0][k] = BS1770_PHASE0[k];
-                    coefs[1][k] = BS1770_PHASE1[k];
-                    coefs[2][k] = BS1770_PHASE1[BS1770_TAPS - 1 - k];
-                    coefs[3][k] = BS1770_PHASE0[BS1770_TAPS - 1 - k];
+                    coefs[k][0] = BS1770_PHASE0[k];
+                    coefs[k][1] = BS1770_PHASE1[k];
+                    coefs[k][2] = BS1770_PHASE1[BS1770_TAPS - 1 - k];
+                    coefs[k][3] = BS1770_PHASE0[BS1770_TAPS - 1 - k];
                 }
                 (4, BS1770_TAPS)
             }
             TpOversampling::X8 => {
-                design_x8(&mut coefs);
+                for (p, phase) in X8_COEFS.iter().enumerate() {
+                    for (k, &c) in phase.iter().enumerate() {
+                        coefs[k][p] = c;
+                    }
+                }
                 (8, X8_TAPS)
             }
         };
@@ -135,12 +143,22 @@ impl TruePeakDetector {
         self.push_f64(x);
         let t = self.taps;
         let h = &self.hist[self.pos..self.pos + t];
-        let mut peak = 0.0f64;
-        for c in &self.coefs[..self.phases] {
-            let y: f64 = c[..t].iter().zip(h).map(|(a, b)| a * b).sum();
-            peak = peak.max(y.abs());
+        if self.phases == 4 {
+            Self::peak_of::<4>(&self.coefs[..t], h)
+        } else {
+            Self::peak_of::<8>(&self.coefs[..t], h)
         }
-        peak
+    }
+
+    #[inline(always)]
+    fn peak_of<const P: usize>(coefs: &[[f64; MAX_PHASES]], h: &[f64]) -> f64 {
+        let mut y = [0.0f64; P];
+        for (c, &x) in coefs.iter().zip(h) {
+            for p in 0..P {
+                y[p] += c[p] * x;
+            }
+        }
+        y.iter().fold(0.0f64, |m, v| m.max(v.abs()))
     }
 
     /// Push one sample into the history without interpolating: keeps an
@@ -153,48 +171,6 @@ impl TruePeakDetector {
         self.hist[self.pos] = v;
         self.hist[self.pos + t] = v;
     }
-}
-
-/// Kaiser-windowed sinc, cutoff at the input Nyquist, gain 8 split over
-/// 8 phases of 16 taps.
-fn design_x8(coefs: &mut [[f64; MAX_TAPS]; MAX_PHASES]) {
-    const L: usize = 8;
-    const N: usize = L * X8_TAPS;
-    let center = (N - 1) as f64 / 2.0;
-    let i0_beta = bessel_i0(X8_KAISER_BETA);
-    for i in 0..N {
-        let t = (i as f64 - center) / L as f64; // in input samples
-        let sinc = if t == 0.0 {
-            1.0
-        } else {
-            (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t)
-        };
-        let r = (i as f64 - center) / center;
-        let w = bessel_i0(X8_KAISER_BETA * (1.0 - r * r).max(0.0).sqrt()) / i0_beta;
-        coefs[i % L][i / L] = sinc * w;
-    }
-    // Each phase passes DC at unity, so a constant reads as itself.
-    for phase in coefs.iter_mut().take(L) {
-        let s: f64 = phase[..X8_TAPS].iter().sum();
-        for c in &mut phase[..X8_TAPS] {
-            *c /= s;
-        }
-    }
-}
-
-/// Modified Bessel function of the first kind, order 0 (power series).
-fn bessel_i0(x: f64) -> f64 {
-    let mut sum = 1.0;
-    let mut term = 1.0;
-    let q = x * x / 4.0;
-    for k in 1..50 {
-        term *= q / (k * k) as f64;
-        sum += term;
-        if term < sum * 1e-17 {
-            break;
-        }
-    }
-    sum
 }
 
 #[cfg(test)]
@@ -244,7 +220,8 @@ mod tests {
                             // an internal tolerance, ADR 0004 §3.3.
                             TpOversampling::X4 if sr == 48_000.0 => (-0.4, 0.2),
                             TpOversampling::X4 => (-0.4, 0.25),
-                            TpOversampling::X8 => (-0.01, 0.01),
+                            // Within the 8x filter's ±0.012 dB ripple.
+                            TpOversampling::X8 => (-0.015, 0.015),
                         };
                         assert!(
                             (lo..=hi).contains(&err),
@@ -279,14 +256,14 @@ mod tests {
         );
         assert_eq!(
             TruePeakDetector::new(TpOversampling::X8).latency_samples(),
-            8
+            32
         );
         // An impulse is reported within the declared latency.
         for os in TpOversampling::ALL {
             let mut d = TruePeakDetector::new(os);
             let lat = d.latency_samples() as usize;
             let mut seen = None;
-            for i in 0..64 {
+            for i in 0..128 {
                 let p = d.process_sample(if i == 0 { 1.0 } else { 0.0 });
                 if p > 0.9 && seen.is_none() {
                     seen = Some(i);
@@ -294,6 +271,73 @@ mod tests {
             }
             let at = seen.expect("impulse detected");
             assert!(at <= lat, "{os:?}: {at} > {lat}");
+        }
+    }
+
+    /// Response of the 8x prototype filter at `f` (fraction of the
+    /// input rate), normalized to 1 in the passband.
+    fn x8_response_db(f: f64) -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for i in 0..8 * X8_TAPS {
+            let c = X8_COEFS[i % 8][i / 8];
+            let w = std::f64::consts::TAU * f * i as f64 / 8.0;
+            re += c * w.cos();
+            im -= c * w.sin();
+        }
+        20.0 * (re.hypot(im) / 8.0).log10()
+    }
+
+    #[test]
+    fn x8_table_is_flat_to_047_fs_and_rejects_images_from_053_fs() {
+        // The table is checked here, not trusted from its generator.
+        let mut worst_pass: f64 = 0.0;
+        for k in 0..=470 {
+            worst_pass = worst_pass.max(x8_response_db(k as f64 / 1000.0).abs());
+        }
+        assert!(worst_pass < 0.012, "passband ripple {worst_pass:.4} dB");
+        let mut worst_stop = f64::NEG_INFINITY;
+        for k in 530..=4000 {
+            worst_stop = worst_stop.max(x8_response_db(k as f64 / 1000.0));
+        }
+        assert!(worst_stop < -75.0, "stopband {worst_stop:.1} dB");
+    }
+
+    #[test]
+    fn x8_table_is_linear_phase_with_unity_dc_per_phase_within_the_ripple() {
+        let n = 8 * X8_TAPS;
+        for i in 0..n {
+            let j = n - 1 - i;
+            let (a, b) = (X8_COEFS[i % 8][i / 8], X8_COEFS[j % 8][j / 8]);
+            assert!((a - b).abs() < 1e-15, "tap {i}: {a} vs {b}");
+        }
+        for (p, phase) in X8_COEFS.iter().enumerate() {
+            let s: f64 = phase.iter().sum();
+            // ±0.012 dB.
+            assert!((s - 1.0).abs() < 1.4e-3, "phase {p}: DC {s}");
+        }
+    }
+
+    #[test]
+    fn x8_reads_sines_up_to_047_fs() {
+        // 4x and the old 8x read low near Nyquist; the new 8x stays
+        // within its passband ripple plus the 8-point sampling of the
+        // peak (cos(π/8·f/fs) at worst, under 0.2 dB at 0.47 fs).
+        for sr in [44_100.0, 48_000.0, 96_000.0] {
+            for frac in [0.40, 0.45, 0.47] {
+                let freq = frac * sr;
+                let mut worst: f64 = 0.0;
+                for k in 0..16 {
+                    let mut d = TruePeakDetector::new(TpOversampling::X8);
+                    let err = tp_db(&mut d, freq, sr, k as f64 * 0.39, 0.8) - 20.0 * 0.8f64.log10();
+                    assert!(err < 0.015, "{sr} Hz, {freq} Hz: over-reads {err:+.3} dB");
+                    worst = worst.min(err);
+                }
+                let bound = 20.0 * (std::f64::consts::PI / 8.0 * frac).cos().log10() - 0.015;
+                assert!(
+                    worst >= bound,
+                    "{sr} Hz, {freq} Hz: {worst:+.3} dB < {bound:+.3}"
+                );
+            }
         }
     }
 }

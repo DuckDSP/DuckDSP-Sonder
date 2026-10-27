@@ -32,11 +32,20 @@ pub const LOOKAHEAD_MS: f64 = 2.0;
 pub const SPAN: usize = 6;
 
 /// Detector delay in input samples (rounded up): 4× and 8×.
-const DETECTOR_DELAY_MIN: usize = 6;
-const DETECTOR_DELAY_MAX: usize = 8;
+const DETECTOR_DELAY_X4: usize = 6;
+const DETECTOR_DELAY_X8: usize = 32;
+
+/// Detector delay the 4× attack ramp is sized for. Two samples more than
+/// the 4× filter needs: the delay of the 16-tap 8× filter it shared its
+/// ramp with until the 64-tap one, kept so 4× output is unchanged.
+const ATTACK_DELAY_X4: usize = 8;
 
 /// History kept beyond the lookahead, so the detection can be rebuilt
-/// from the delay line when the limiter wakes up.
+/// from the delay line when the limiter wakes up. It covers the 4×
+/// detector; the 8× one needs more than the line keeps, so for the first
+/// samples out after a wake its reading is short of a few samples of
+/// history. The ceiling does not depend on it: the 4× reading always
+/// counts (see `detectors`).
 const EXTRA: usize = 16;
 
 /// Overs shorter than this release fast in auto mode.
@@ -60,7 +69,7 @@ const FLUSH: f64 = 1e-12;
 pub fn latency_for(sample_rate: f64) -> usize {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let d = (LOOKAHEAD_MS / 1000.0 * sample_rate).round() as usize;
-    d.max(SPAN + DETECTOR_DELAY_MAX)
+    d.max(SPAN + DETECTOR_DELAY_X8)
 }
 
 /// One frame of the delay line: the input and the settings it met, so
@@ -221,7 +230,9 @@ pub struct TruePeakLimiter {
     /// Slot of the newest frame.
     pos: usize,
     hold: MinHold,
-    smooth: BoxAverage,
+    /// Attack ramps sized for the 4× and the 8× detector delays; both
+    /// run, [`fine`](Self::fine) picks one.
+    smooth: [BoxAverage; 2],
     env: f64,
     /// Index of the next input sample.
     n: u64,
@@ -267,7 +278,7 @@ impl TruePeakLimiter {
             ring: Vec::new(),
             pos: 0,
             hold: MinHold::default(),
-            smooth: BoxAverage::default(),
+            smooth: [BoxAverage::default(), BoxAverage::default()],
             env: 1.0,
             n: 0,
             over_run: 0,
@@ -377,7 +388,7 @@ impl TruePeakLimiter {
         }
         // The sample itself, at the detector's delay: the interpolation
         // does not pass through the samples exactly.
-        let s = self.frame(DETECTOR_DELAY_MIN);
+        let s = self.frame(DETECTOR_DELAY_X4);
         peak = peak
             .max((s.l * s.input_gain).abs())
             .max((s.r * s.input_gain).abs());
@@ -403,7 +414,9 @@ impl TruePeakLimiter {
             let gap = (held - self.env) * a;
             self.env = if gap < FLUSH { held } else { held - gap };
         }
-        self.smooth.push(self.env)
+        let [x4, x8] = &mut self.smooth;
+        let (a4, a8) = (x4.push(self.env), x8.push(self.env));
+        if self.fine { a8 } else { a4 }
     }
 
     /// Start the gain path from rest and rebuild it from the frames in
@@ -413,7 +426,9 @@ impl TruePeakLimiter {
             d.reset();
         }
         self.hold.clear();
-        self.smooth.fill(1.0);
+        for s in &mut self.smooth {
+            s.fill(1.0);
+        }
         self.env = 1.0;
         self.over_run = 0;
         self.last_over = 0;
@@ -457,8 +472,9 @@ impl StereoProcessor for TruePeakLimiter {
         }
         // See the module docs: A and H against D, the interpolator span
         // and the detector delays.
-        self.smooth.prepare(d + 1 - SPAN - DETECTOR_DELAY_MAX);
-        self.hold.prepare(d + 1 + SPAN - DETECTOR_DELAY_MIN);
+        self.smooth[0].prepare(d + 1 - SPAN - ATTACK_DELAY_X4);
+        self.smooth[1].prepare(d + 1 - SPAN - DETECTOR_DELAY_X8);
+        self.hold.prepare(d + 1 + SPAN - DETECTOR_DELAY_X4);
         self.reset();
     }
 

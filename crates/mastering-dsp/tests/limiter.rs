@@ -310,8 +310,14 @@ fn overshoot_at_16x_is_measured() {
             let over = peak_16x_db(&yl).max(peak_16x_db(&yr)) - ceiling;
             println!("  {os:?} {name:>12}: {over:+.3} dB");
             // Measured 27/10/2026; the sines above 0.45 fs are where the
-            // 4x interpolator is blind.
-            let bound = 2.5;
+            // 4x interpolator is blind. The 64-tap 8x filter (É9) brings
+            // every signal under +0.16 dB on this meter, but this Kaiser
+            // 16x meter itself rolls off near 0.45 fs: the ideal (FFT)
+            // reconstruction reads more, see ADR 0004 §3.4.
+            let bound = match os {
+                TpOversampling::X4 => 2.5,
+                TpOversampling::X8 => 0.25,
+            };
             assert!(over < bound, "{os:?} {name}: {over:+.3} dB");
         }
     }

@@ -256,3 +256,5 @@
   de Vincent avant É10.
 
 - É9 (PR A, révision) : maquette refaite dans une direction plus « premium » demandée par Vincent (inspiration FabFilter) : fenêtre 1100 × 660, en-tête aéré, cartes de chaîne, panneau de détail de bande, boutons rotatifs avec cases de valeur, échelle GR unique par graphe, spectre plus discret.
+
+- É9 (PR B) : filtre 8× plus plat. Table équiripple de 64 coefficients par phase (scripts/design-x8-filter.py, Remez 512 coefficients) : ondulation ±0,011 dB jusqu'à 0,47 fs, réjection −78 dB dès 0,53 fs. Le 4× reste identique au bit près, et le limiteur garde une rampe d'attaque séparée pour le 8×. Dépassement analogique (reconstruction idéale par FFT, pire cas sur la matrice fréquences × plafonds × réglages, ADR 0004 §3.4) : jusqu'à environ +1,2 dB en 8× (bruit écrêté, 0,49 fs), contre +2,6 dB en 4×. Le « < +0,16 dB » d'abord publié venait d'un compteur Kaiser 16× qui coupe vers 0,45 fs. Corpus macOS béni par Vincent (hashes identiques à Linux) ; bench Mac 48k/512 : limiteur 4× 101 ns/trame, 8× 196 ns/trame. Six cas 8× du corpus ont été rebénis sur Linux ; il reste à les bénir sur Mac.
