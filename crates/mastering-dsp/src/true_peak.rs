@@ -60,8 +60,11 @@ const MAX_TAPS: usize = X8_TAPS;
 pub struct TruePeakDetector {
     phases: usize,
     taps: usize,
-    /// `coefs[p][k]` multiplies `x[n - k]` for output phase `p`.
-    coefs: [[f64; MAX_TAPS]; MAX_PHASES],
+    /// `coefs[k][p]` multiplies `x[n - k]` for output phase `p`: taps
+    /// outer, phases inner, so every phase accumulates side by side in
+    /// one vectorizable loop (each phase still sums in tap order, so the
+    /// result is the same as phase by phase).
+    coefs: [[f64; MAX_PHASES]; MAX_TAPS],
     /// Input history, stored twice so the newest `taps` samples are
     /// always contiguous: `hist[pos..pos + taps]`, newest first.
     hist: [f64; 2 * MAX_TAPS],
@@ -72,20 +75,22 @@ impl TruePeakDetector {
     /// Allocation free (the filters are constant tables).
     #[must_use]
     pub fn new(oversampling: TpOversampling) -> Self {
-        let mut coefs = [[0.0; MAX_TAPS]; MAX_PHASES];
+        let mut coefs = [[0.0; MAX_PHASES]; MAX_TAPS];
         let (phases, taps) = match oversampling {
             TpOversampling::X4 => {
                 for k in 0..BS1770_TAPS {
-                    coefs[0][k] = BS1770_PHASE0[k];
-                    coefs[1][k] = BS1770_PHASE1[k];
-                    coefs[2][k] = BS1770_PHASE1[BS1770_TAPS - 1 - k];
-                    coefs[3][k] = BS1770_PHASE0[BS1770_TAPS - 1 - k];
+                    coefs[k][0] = BS1770_PHASE0[k];
+                    coefs[k][1] = BS1770_PHASE1[k];
+                    coefs[k][2] = BS1770_PHASE1[BS1770_TAPS - 1 - k];
+                    coefs[k][3] = BS1770_PHASE0[BS1770_TAPS - 1 - k];
                 }
                 (4, BS1770_TAPS)
             }
             TpOversampling::X8 => {
-                for (dst, src) in coefs.iter_mut().zip(&X8_COEFS) {
-                    dst[..X8_TAPS].copy_from_slice(src);
+                for (p, phase) in X8_COEFS.iter().enumerate() {
+                    for (k, &c) in phase.iter().enumerate() {
+                        coefs[k][p] = c;
+                    }
                 }
                 (8, X8_TAPS)
             }
@@ -138,12 +143,22 @@ impl TruePeakDetector {
         self.push_f64(x);
         let t = self.taps;
         let h = &self.hist[self.pos..self.pos + t];
-        let mut peak = 0.0f64;
-        for c in &self.coefs[..self.phases] {
-            let y: f64 = c[..t].iter().zip(h).map(|(a, b)| a * b).sum();
-            peak = peak.max(y.abs());
+        if self.phases == 4 {
+            Self::peak_of::<4>(&self.coefs[..t], h)
+        } else {
+            Self::peak_of::<8>(&self.coefs[..t], h)
         }
-        peak
+    }
+
+    #[inline(always)]
+    fn peak_of<const P: usize>(coefs: &[[f64; MAX_PHASES]], h: &[f64]) -> f64 {
+        let mut y = [0.0f64; P];
+        for (c, &x) in coefs.iter().zip(h) {
+            for p in 0..P {
+                y[p] += c[p] * x;
+            }
+        }
+        y.iter().fold(0.0f64, |m, v| m.max(v.abs()))
     }
 
     /// Push one sample into the history without interpolating: keeps an
