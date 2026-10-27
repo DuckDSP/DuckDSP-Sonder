@@ -67,13 +67,14 @@ pub mod radius {
 
 /// Type sizes, in points.
 pub mod size {
-    /// Units, scales, captions.
-    pub const CAPTION: f32 = 11.0;
+    /// Units, scales, captions. The smallest text: at the smallest
+    /// zoom (75 %) it is still 10 logical pixels.
+    pub const CAPTION: f32 = 13.5;
     /// Control labels.
-    pub const LABEL: f32 = 12.5;
+    pub const LABEL: f32 = 13.5;
     pub const BODY: f32 = 14.0;
     /// Numeric read-outs under controls.
-    pub const VALUE: f32 = 12.5;
+    pub const VALUE: f32 = 13.5;
     /// Module and section titles.
     pub const TITLE: f32 = 18.0;
     /// Large meter read-outs (LUFS, TP).

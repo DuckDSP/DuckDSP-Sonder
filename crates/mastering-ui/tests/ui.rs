@@ -4,11 +4,12 @@
 use std::cell::RefCell;
 
 use egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
-use mastering_protocol::{EngineState, EqField, FilterType, ParamId};
+use mastering_protocol::{ChainOrder, CompField, EngineState, EqField, FilterType, ParamId};
 use mastering_ui::scale::{self, GraphMap};
 use mastering_ui::{
-    AnalysisReader, AnalysisView, BASE_H, BASE_W, NodeHit, ParamAccess, UiState, draw, grip_target,
-    hit_test, node_position, read_bands, size_for_scale,
+    AnalysisReader, AnalysisView, BASE_H, BASE_W, MIN_SCALE, NodeHit, Page, ParamAccess, UiState,
+    card_rects, chain_pages, draw, grip_target, hit_test, node_position, order_after_drag,
+    output_gain_rect, power_rect, read_bands, size_for_scale,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +24,8 @@ enum Call {
 struct Host {
     state: RefCell<EngineState>,
     calls: RefCell<Vec<Call>>,
+    /// Zoom saved with the plugin state.
+    scale: RefCell<f32>,
 }
 
 impl Host {
@@ -30,6 +33,7 @@ impl Host {
         Self {
             state: RefCell::new(EngineState::default()),
             calls: RefCell::new(Vec::new()),
+            scale: RefCell::new(1.0),
         }
     }
     fn calls(&self) -> Vec<Call> {
@@ -58,6 +62,12 @@ impl ParamAccess for Host {
         self.calls.borrow_mut().push(Call::Resize(w, h));
         true
     }
+    fn saved_scale(&self) -> f32 {
+        *self.scale.borrow()
+    }
+    fn save_scale(&self, scale: f32) {
+        *self.scale.borrow_mut() = scale;
+    }
 }
 
 /// Headless editor: one egui context at 100 % zoom.
@@ -71,8 +81,10 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        let ctx = egui::Context::default();
+        mastering_ui::theme::apply(&ctx, truce_font::JETBRAINS_MONO);
         Self {
-            ctx: egui::Context::default(),
+            ctx,
             st: UiState::default(),
             time: 0.0,
             reader: None,
@@ -414,13 +426,13 @@ fn grip_resizes_once_on_release() {
     for i in 1..=10 {
         h.frame(
             &host,
-            vec![Event::PointerMoved(corner + vec2(19.0 * i as f32, 0.0))],
+            vec![Event::PointerMoved(corner + vec2(27.5 * i as f32, 0.0))],
         );
         assert!(host.calls().is_empty(), "no resize while dragging");
     }
-    h.release(&host, corner + vec2(190.0, 0.0));
-    assert_eq!(host.calls(), vec![Call::Resize(950, 575)]);
-    assert_eq!(size_for_scale(1.25), (950, 575));
+    h.release(&host, corner + vec2(275.0, 0.0));
+    assert_eq!(host.calls(), vec![Call::Resize(1375, 825)]);
+    assert_eq!(size_for_scale(1.25), (1375, 825));
 }
 
 #[test]
@@ -536,4 +548,250 @@ fn analysis_is_drawn_and_sets_the_curve_rate() {
     assert_eq!(h.st.curve_sample_rate, 96_000.0);
     assert!(h.st.curve_computations() > 0);
     assert!(host.calls().is_empty(), "drawing edits nothing");
+}
+
+// --- É10a: frame, chain, meter column -----------------------------------
+
+fn full() -> Rect {
+    Rect::from_min_size(Pos2::ZERO, vec2(BASE_W as f32, BASE_H as f32))
+}
+
+fn chain_row() -> Rect {
+    mastering_ui::mock::MockLayout::new(full()).chain
+}
+
+#[test]
+fn clicking_a_card_shows_its_module_without_editing() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    host.clear();
+    let cards = card_rects(chain_row());
+    h.click(&host, cards[1].center());
+    assert_eq!(h.st.page, Page::Compressor);
+    h.click(&host, cards[2].center());
+    assert_eq!(h.st.page, Page::Limiter);
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+}
+
+#[test]
+fn power_button_toggles_the_module_bypass_in_one_edit() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    host.clear();
+    let id = ParamId::comp(CompField::Bypass);
+    assert_eq!(host.get_plain(id), 1.0, "compressor bypassed by default");
+    h.click(&host, power_rect(card_rects(chain_row())[1]).center());
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(id), Call::Set(id, 0.0), Call::End(id)]
+    );
+    assert_eq!(h.st.page, Page::Eq, "the power button does not select");
+}
+
+#[test]
+fn dragging_a_card_past_the_other_writes_the_chain_order_only() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let cards = card_rects(chain_row());
+    host.clear();
+    // Not far enough: nothing changes.
+    h.drag(
+        &host,
+        cards[0].center(),
+        cards[0].center() + vec2(60.0, 0.0),
+    );
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+    // Past the compressor's centre: one edit of the order.
+    h.drag(
+        &host,
+        cards[0].center(),
+        cards[1].center() + vec2(10.0, 0.0),
+    );
+    let id = ParamId::CHAIN_ORDER;
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(id), Call::Set(id, 1.0), Call::End(id)]
+    );
+    assert_eq!(
+        chain_pages(ChainOrder::from_plain(host.get_plain(id))),
+        [Page::Compressor, Page::Eq, Page::Limiter]
+    );
+    // And back, dragging the EQ (now second) to the left.
+    host.clear();
+    h.drag(&host, cards[1].center(), cards[0].center());
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(id), Call::Set(id, 0.0), Call::End(id)]
+    );
+}
+
+#[test]
+fn order_after_drag_swaps_past_half_a_card() {
+    use ChainOrder::*;
+    let half = (card_rects(chain_row())[1].left() - card_rects(chain_row())[0].left()) / 2.0;
+    assert_eq!(order_after_drag(EqThenComp, 0, half - 1.0), EqThenComp);
+    assert_eq!(order_after_drag(EqThenComp, 0, half + 1.0), CompThenEq);
+    assert_eq!(order_after_drag(EqThenComp, 1, -half - 1.0), CompThenEq);
+    assert_eq!(order_after_drag(CompThenEq, 1, -half - 1.0), EqThenComp);
+    assert_eq!(order_after_drag(EqThenComp, 0, -500.0), EqThenComp);
+    assert_eq!(order_after_drag(EqThenComp, 2, -500.0), EqThenComp);
+}
+
+#[test]
+fn output_gain_drags_in_one_gesture_and_steps_by_half_a_db() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    host.clear();
+    let g = output_gain_rect(full());
+    let at = g.left_center() + vec2(30.0, 0.0);
+    h.drag(&host, at, at - vec2(0.0, 20.0));
+    let calls = host.calls();
+    let id = ParamId::OUTPUT_GAIN;
+    assert_eq!(calls.first(), Some(&Call::Begin(id)));
+    assert_eq!(calls.last(), Some(&Call::End(id)));
+    assert!(
+        calls[1..calls.len() - 1]
+            .iter()
+            .all(|c| matches!(c, Call::Set(i, _) if *i == id))
+    );
+    assert!(
+        (host.get_plain(id) - 2.0).abs() < 1e-9,
+        "{}",
+        host.get_plain(id)
+    );
+    // Up arrow: +0.5 dB, one edit.
+    host.clear();
+    h.click(&host, g.right_center() + vec2(-13.0, -7.0));
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(id), Call::Set(id, 2.5), Call::End(id)]
+    );
+}
+
+#[test]
+fn the_editor_reopens_at_the_saved_zoom() {
+    let host = Host::new();
+    *host.scale.borrow_mut() = 1.5;
+    let mut h = Harness::new();
+    h.idle(&host, 1);
+    assert_eq!(host.calls(), vec![Call::Resize(1650, 990)]);
+    // Out of range (or a corrupt value): clamped to the zoom range,
+    // never under the minimum size.
+    for (saved, expect) in [
+        (9.0, (2200, 1320)),
+        (0.1, (825, 495)),
+        (f32::NAN, (1100, 660)),
+    ] {
+        let host = Host::new();
+        *host.scale.borrow_mut() = saved;
+        let mut h = Harness::new();
+        h.idle(&host, 1);
+        let want = if expect == (1100, 660) {
+            vec![]
+        } else {
+            vec![Call::Resize(expect.0, expect.1)]
+        };
+        assert_eq!(host.calls(), want, "saved {saved}");
+    }
+}
+
+#[test]
+fn a_zoom_change_is_saved() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let corner = pos2(BASE_W as f32 - 6.0, BASE_H as f32 - 6.0);
+    h.drag(&host, corner, corner + vec2(275.0, 0.0));
+    assert_eq!(*host.scale.borrow(), 1.25);
+}
+
+/// Every text the editor draws, with its size in points.
+fn text_sizes(shapes: &[egui::epaint::ClippedShape]) -> Vec<(f32, String)> {
+    fn walk(s: &egui::Shape, out: &mut Vec<(f32, String)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => {
+                for sec in &t.galley.job.sections {
+                    let txt = t.galley.job.text[sec.byte_range.clone()].to_owned();
+                    if !txt.trim().is_empty() {
+                        out.push((sec.format.font_id.size, txt));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in shapes {
+        walk(&c.shape, &mut out);
+    }
+    out
+}
+
+/// Coordinator follow-up of É9: no text under 10 logical pixels at the
+/// smallest zoom, on every page.
+#[test]
+fn no_text_is_smaller_than_10_px_at_the_smallest_zoom() {
+    for page in Page::ALL {
+        let host = Host::new();
+        let mut h = Harness::new();
+        h.st.page = page;
+        h.idle(&host, 2);
+        let input = RawInput {
+            screen_rect: Some(full()),
+            time: Some(1.0),
+            ..Default::default()
+        };
+        let st = &mut h.st;
+        let out = h
+            .ctx
+            .run_ui(input, |ui| draw(ui, &host, &AnalysisView::default(), st));
+        let sizes = text_sizes(&out.shapes);
+        assert!(sizes.len() > 20, "{page:?}: {} texts", sizes.len());
+        for (size, txt) in sizes {
+            assert!(
+                size * MIN_SCALE >= 10.0 - 1e-3,
+                "{page:?}: {txt:?} at {size} pt is {:.1} px at {MIN_SCALE}",
+                size * MIN_SCALE
+            );
+        }
+    }
+}
+
+/// Cost of one editor frame per page (layout, drawing and
+/// tessellation; the analysis is costed by `sonder-bench`). Run with
+/// `cargo test --release -p mastering-ui --test ui -- --ignored
+/// editor_frame_cost --nocapture`.
+#[test]
+#[ignore = "benchmark"]
+fn editor_frame_cost() {
+    for page in Page::ALL {
+        let host = Host::new();
+        let mut h = Harness::new();
+        h.st.page = page;
+        h.idle(&host, 5);
+        let frames = 300;
+        let start = std::time::Instant::now();
+        for i in 0..frames {
+            let input = RawInput {
+                screen_rect: Some(full()),
+                time: Some(1.0 + f64::from(i) / 60.0),
+                ..Default::default()
+            };
+            let st = &mut h.st;
+            let out = h
+                .ctx
+                .run_ui(input, |ui| draw(ui, &host, &AnalysisView::default(), st));
+            std::hint::black_box(h.ctx.tessellate(out.shapes, out.pixels_per_point));
+        }
+        let us = start.elapsed().as_secs_f64() * 1e6 / f64::from(frames);
+        println!(
+            "editor frame, {page:?}: {us:.0} µs ({:.2}% of a core at 60 frames/s)",
+            us * 60.0 / 1e4
+        );
+    }
 }

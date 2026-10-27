@@ -12,12 +12,15 @@ use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId, Sl
 mod analysis;
 mod eq_view;
 pub mod mock;
+mod paint;
 mod panels;
 pub mod scale;
+mod shell;
 pub mod theme;
 
 pub use analysis::{AnalysisReader, AnalysisView, METER_FLOOR_DB, MeterDisplay, SpectrumView};
 pub use eq_view::{NodeHit, hit_test, node_position};
+pub use shell::{card_rects, chain_pages, order_after_drag, output_gain_rect, power_rect};
 
 /// Parameter access, implemented by the plugin adapter over the host.
 pub trait ParamAccess {
@@ -30,11 +33,17 @@ pub trait ParamAccess {
     fn end_edit(&self, id: ParamId);
     /// Ask the host for a new window size, in logical points.
     fn request_resize(&self, w: u32, h: u32) -> bool;
+    /// Zoom saved with the plugin state (not a parameter: no
+    /// automation, no undo), restored when the editor opens.
+    fn saved_scale(&self) -> f32 {
+        1.0
+    }
+    fn save_scale(&self, _scale: f32) {}
 }
 
 /// Layout size at 100 % zoom, in logical points.
-pub const BASE_W: u32 = 760;
-pub const BASE_H: u32 = 460;
+pub const BASE_W: u32 = 1100;
+pub const BASE_H: u32 = 660;
 pub const MIN_SCALE: f32 = 0.75;
 pub const MAX_SCALE: f32 = 2.0;
 pub const ZOOM_STEPS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
@@ -50,11 +59,34 @@ pub fn size_for_scale(scale: f32) -> (u32, u32) {
     )
 }
 
+/// The module shown in the editor area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Eq,
+    Compressor,
+    Limiter,
+}
+
+impl Page {
+    pub const ALL: [Self; 3] = [Self::Eq, Self::Compressor, Self::Limiter];
+}
+
 /// Editor state that is not a parameter. Lives with the editor, not the
 /// plugin, and is not saved.
 #[derive(Debug, Clone)]
 pub struct UiState {
     pub scale: f32,
+    /// Module shown in the editor area.
+    pub page: Page,
+    /// Whether the saved zoom was applied (first frame).
+    pub(crate) restored: bool,
+    /// Zoom measured from the window size in the last frame.
+    pub(crate) measured: Option<f32>,
+    /// Chain card being dragged: its slot and the horizontal offset.
+    pub(crate) card_drag: Option<(usize, f32)>,
+    /// Output gain at the start of a drag on its box.
+    pub(crate) gain_drag: Option<f64>,
     /// Band shown in the band panel (0-based).
     pub selected_band: usize,
     /// Node being dragged on the graph.
@@ -109,6 +141,11 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             scale: 1.0,
+            page: Page::Eq,
+            restored: false,
+            measured: None,
+            card_drag: None,
+            gain_drag: None,
             selected_band: 0,
             node_drag: None,
             grip: None,
@@ -157,13 +194,8 @@ pub fn draw(
     if let Some(sr) = analysis.sample_rate {
         st.curve_sample_rate = sr;
     }
-    follow_window_size(ui, st);
-    panels::header(ui, params, st);
-    panels::chain(ui, params, &analysis.meters, st);
-    panels::band_panel(ui, params, st);
-    egui::CentralPanel::default().show_inside(ui, |ui| {
-        eq_view::graph(ui, params, analysis.spectrum.as_ref(), st);
-    });
+    follow_window_size(ui, params, st);
+    shell::draw(ui, params, analysis, st);
     draw_grip(ui, params, st);
     if analysis.spectrum.is_some() {
         // The analyser moves: about 60 frames per second while shown.
@@ -173,12 +205,27 @@ pub fn draw(
 }
 
 /// Follow the real window size, whoever changed it (host or us).
-fn follow_window_size(ui: &egui::Ui, st: &mut UiState) {
+fn follow_window_size(ui: &egui::Ui, params: &dyn ParamAccess, st: &mut UiState) {
     let rect = ui.ctx().content_rect();
     let zoom = ui.ctx().zoom_factor();
     let actual_w = rect.width() * zoom;
     if actual_w > 0.0 {
-        st.scale = (actual_w / BASE_W as f32).clamp(MIN_SCALE, MAX_SCALE);
+        let measured = (actual_w / BASE_W as f32).clamp(MIN_SCALE, MAX_SCALE);
+        st.scale = measured;
+        if st
+            .measured
+            .replace(measured)
+            .is_some_and(|prev| (prev - measured).abs() > 1e-3)
+        {
+            // The window changed size (our request, or the host's own
+            // resize in CLAP / VST3): remember it.
+            params.save_scale(measured);
+        }
+    }
+    if !std::mem::replace(&mut st.restored, true) {
+        // The window opens at the saved size when the host honours the
+        // editor's initial size; ask again otherwise.
+        set_scale(params, st, params.saved_scale());
     }
     if (zoom - st.scale).abs() > 1e-3 {
         ui.ctx().set_zoom_factor(st.scale);
@@ -186,13 +233,14 @@ fn follow_window_size(ui: &egui::Ui, st: &mut UiState) {
 }
 
 pub(crate) fn set_scale(params: &dyn ParamAccess, st: &mut UiState, scale: f32) {
-    let scale = scale.clamp(MIN_SCALE, MAX_SCALE);
+    let scale = if scale.is_finite() { scale } else { 1.0 }.clamp(MIN_SCALE, MAX_SCALE);
     if (scale - st.scale).abs() < 1e-3 {
         return;
     }
     let (w, h) = size_for_scale(scale);
     if params.request_resize(w, h) {
         st.scale = scale;
+        params.save_scale(scale);
     }
 }
 
@@ -251,7 +299,7 @@ fn draw_grip(ui: &mut egui::Ui, params: &dyn ParamAccess, st: &mut UiState) {
         let pos = full.right_bottom() - egui::vec2(24.0, 24.0);
         let galley = painter.layout_no_wrap(
             label,
-            egui::FontId::proportional(13.0),
+            egui::FontId::proportional(theme::size::CAPTION),
             ui.visuals().strong_text_color(),
         );
         let bg = egui::Rect::from_min_size(

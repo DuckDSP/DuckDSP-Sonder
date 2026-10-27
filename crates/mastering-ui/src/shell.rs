@@ -1,0 +1,755 @@
+//! The editor's frame (ADR 0004 É10, design of É9): header, module
+//! chain, the selected module's editor and the meter column, laid out
+//! like the design mock ([`crate::mock`]) and drawn with the same
+//! helpers. Interaction only writes parameters (through
+//! [`ParamAccess`]) or editor state; levels come from the analysis view.
+
+use egui::{Align2, Color32, CornerRadius, Painter, Rect, Sense, Stroke, pos2, vec2};
+use mastering_protocol::{ChainOrder, CompField, LimiterField, ParamId};
+
+use crate::mock::MockLayout;
+use crate::paint::{
+    METER_FLOOR, chevron, editor_title, gradient_v, meter_bar, panel, pill, power, rounded, spaced,
+    text, value, y_of,
+};
+use crate::panels::{self, format_level};
+use crate::theme::{color, radius, size, space};
+use crate::{
+    AnalysisView, MeterDisplay, Page, ParamAccess, UiState, ZOOM_STEPS, eq_view, read_bands,
+    set_once, set_scale,
+};
+
+pub(crate) fn draw(
+    ui: &mut egui::Ui,
+    params: &dyn ParamAccess,
+    analysis: &AnalysisView<'_>,
+    st: &mut UiState,
+) {
+    let full = ui.max_rect();
+    let p = ui.painter().clone();
+    gradient_v(&p, full, color::BG, Color32::from_rgb(0x07, 0x0B, 0x11));
+    let l = MockLayout::new(full);
+    header(ui, &p, l.header, params, st);
+    chain(ui, &p, l.chain, params, analysis.sample_rate, st);
+    panel(&p, l.editor);
+    editor(ui, &p, l.editor, params, analysis, st);
+    meters(ui, &p, l.meters, params, &analysis.meters, st);
+}
+
+// --- Header -----------------------------------------------------------------
+
+fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: &mut UiState) {
+    let y = r.center().y;
+    let w = spaced(
+        p,
+        pos2(r.left() + space::XL, y),
+        "SONDER",
+        22.0,
+        7.0,
+        color::TEXT,
+    );
+    text(
+        p,
+        pos2(w.right() + space::L, y + 1.0),
+        Align2::LEFT_CENTER,
+        "DuckDSP",
+        size::BODY,
+        color::TEXT_FAINT,
+    );
+
+    let h = 34.0;
+    let zoom_r = Rect::from_min_size(
+        pos2(r.right() - space::XL - 84.0, y - h / 2.0),
+        vec2(84.0, h),
+    );
+    let zoom = ui.interact(zoom_r, ui.id().with("sonder-zoom"), Sense::click());
+    rounded(
+        p,
+        zoom_r,
+        radius::CONTROL,
+        if zoom.hovered() {
+            color::BORDER
+        } else {
+            color::RAISED
+        },
+        color::BORDER,
+    );
+    text(
+        p,
+        pos2(zoom_r.left() + space::M, y),
+        Align2::LEFT_CENTER,
+        &format!("{:.0} %", st.scale * 100.0),
+        size::BODY,
+        color::TEXT,
+    );
+    chevron(p, pos2(zoom_r.right() - space::M - 4.0, y), color::TEXT_DIM);
+    egui::Popup::menu(&zoom.on_hover_text("Taille de la fenêtre")).show(|ui| {
+        for &z in &ZOOM_STEPS {
+            let label = format!("{:.0} %", z * 100.0);
+            if ui
+                .selectable_label((st.scale - z).abs() < 0.02, label)
+                .clicked()
+            {
+                set_scale(params, st, z);
+            }
+        }
+    });
+
+    let bypass_r = Rect::from_min_size(
+        pos2(zoom_r.left() - space::S - 86.0, y - h / 2.0),
+        vec2(86.0, h),
+    );
+    let bypassed = params.get_plain(ParamId::GLOBAL_BYPASS) >= 0.5;
+    let bypass = ui
+        .interact(bypass_r, ui.id().with("sonder-bypass"), Sense::click())
+        .on_hover_text("Bypass global (fondu sans clic)");
+    pill(p, bypass_r, "Bypass", bypassed, color::METER_OVER);
+    if bypass.clicked() {
+        set_once(
+            params,
+            ParamId::GLOBAL_BYPASS,
+            if bypassed { 0.0 } else { 1.0 },
+        );
+    }
+}
+
+// --- Chain ------------------------------------------------------------------
+
+const CARD_W: f32 = 232.0;
+const CARD_H: f32 = 48.0;
+/// Gap between cards, with the arrow drawn in it.
+const CARD_GAP: f32 = 28.0;
+
+impl Page {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Eq => "EQ",
+            Self::Compressor => "COMPRESSOR",
+            Self::Limiter => "LIMITER",
+        }
+    }
+
+    pub(crate) fn accent(self) -> Color32 {
+        match self {
+            Self::Eq => color::EQ,
+            Self::Compressor => color::COMP,
+            Self::Limiter => color::LIMITER,
+        }
+    }
+
+    /// The module's bypass parameter (1 = bypassed).
+    fn bypass(self) -> ParamId {
+        match self {
+            Self::Eq => ParamId::EQ_BYPASS,
+            Self::Compressor => ParamId::comp(CompField::Bypass),
+            Self::Limiter => ParamId::limiter(LimiterField::Bypass),
+        }
+    }
+}
+
+/// Modules in signal order: the reorderable pair, then the limiter.
+#[must_use]
+pub fn chain_pages(order: ChainOrder) -> [Page; 3] {
+    match order {
+        ChainOrder::EqThenComp => [Page::Eq, Page::Compressor, Page::Limiter],
+        ChainOrder::CompThenEq => [Page::Compressor, Page::Eq, Page::Limiter],
+    }
+}
+
+/// Card rectangles in the chain row `r`, in slot order.
+#[must_use]
+pub fn card_rects(r: Rect) -> [Rect; 3] {
+    let y = r.center().y;
+    let x0 = r.left() + space::XL + 30.0;
+    std::array::from_fn(|i| {
+        Rect::from_min_size(
+            pos2(x0 + i as f32 * (CARD_W + CARD_GAP), y - CARD_H / 2.0),
+            vec2(CARD_W, CARD_H),
+        )
+    })
+}
+
+/// Power button of a card.
+#[must_use]
+pub fn power_rect(card: Rect) -> Rect {
+    Rect::from_center_size(pos2(card.left() + 26.0, card.center().y), vec2(24.0, 24.0))
+}
+
+/// Order a drag of the card in slot `from` (0 or 1) by `dx` points
+/// asks for: the pair swaps once the card's centre passes the other's.
+#[must_use]
+pub fn order_after_drag(order: ChainOrder, from: usize, dx: f32) -> ChainOrder {
+    let swap = match from {
+        0 => dx > (CARD_W + CARD_GAP) / 2.0,
+        1 => dx < -(CARD_W + CARD_GAP) / 2.0,
+        _ => false,
+    };
+    match (swap, order) {
+        (false, o) => o,
+        (true, ChainOrder::EqThenComp) => ChainOrder::CompThenEq,
+        (true, ChainOrder::CompThenEq) => ChainOrder::EqThenComp,
+    }
+}
+
+fn subtitle(page: Page, params: &dyn ParamAccess) -> String {
+    match page {
+        Page::Eq => {
+            let on = read_bands(params).iter().filter(|b| b.enabled).count();
+            format!("{on} of {} bands", mastering_protocol::EQ_BAND_COUNT)
+        }
+        Page::Compressor => format!(
+            "{:.1} dB · {:.1}:1",
+            params.get_plain(ParamId::comp(CompField::Threshold)),
+            params.get_plain(ParamId::comp(CompField::Ratio)),
+        ),
+        Page::Limiter => format!(
+            "Ceiling {:.1} dBTP",
+            params.get_plain(ParamId::limiter(LimiterField::Ceiling)),
+        ),
+    }
+}
+
+fn chain(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    r: Rect,
+    params: &dyn ParamAccess,
+    sample_rate: Option<f64>,
+    st: &mut UiState,
+) {
+    let y = r.center().y;
+    let order = ChainOrder::from_plain(params.get_plain(ParamId::CHAIN_ORDER));
+    let pages = chain_pages(order);
+    let rects = card_rects(r);
+    text(
+        p,
+        pos2(r.left() + space::XL, y),
+        Align2::LEFT_CENTER,
+        "IN",
+        size::BODY,
+        color::TEXT_DIM,
+    );
+    for card in &rects[..2] {
+        text(
+            p,
+            pos2(card.right() + CARD_GAP / 2.0, y - 1.0),
+            Align2::CENTER_CENTER,
+            "›",
+            20.0,
+            color::TEXT_FAINT,
+        );
+    }
+    text(
+        p,
+        pos2(rects[2].right() + space::L, y),
+        Align2::LEFT_CENTER,
+        "OUT",
+        size::BODY,
+        color::TEXT_DIM,
+    );
+    if let Some(sr) = sample_rate {
+        value(
+            p,
+            pos2(r.right() - space::XL, y),
+            Align2::RIGHT_CENTER,
+            &format!("{:.1} kHz", sr / 1000.0),
+            size::LABEL,
+            color::TEXT_FAINT,
+        );
+    }
+
+    // Interaction first, so a card being dragged is drawn on top.
+    for (slot, (&page, &card)) in pages.iter().zip(&rects).enumerate() {
+        let id = ui.id().with(("sonder-card", slot));
+        let sense = if slot < 2 {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let resp = ui.interact(card, id, sense);
+        let pw = ui.interact(power_rect(card), id.with("power"), Sense::click());
+        if pw.clicked() {
+            let bypassed = params.get_plain(page.bypass()) >= 0.5;
+            set_once(params, page.bypass(), if bypassed { 0.0 } else { 1.0 });
+        } else if resp.clicked() {
+            st.page = page;
+        }
+        if resp.dragged()
+            && let (Some(now), Some(from)) = (
+                resp.interact_pointer_pos(),
+                ui.input(|i| i.pointer.press_origin()),
+            )
+        {
+            st.card_drag = Some((slot, now.x - from.x));
+        }
+        if resp.drag_stopped()
+            && let Some((s, dx)) = st.card_drag.take()
+            && s == slot
+        {
+            let new = order_after_drag(order, slot, dx);
+            if new != order {
+                // One host edit (the order is hidden from the host's
+                // automation; Logic still records it in its undo).
+                set_once(params, ParamId::CHAIN_ORDER, f64::from(new as u8));
+            }
+        }
+        if resp.hovered() && slot < 2 {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    }
+    let dragged = st.card_drag;
+    for (slot, (&page, &card)) in pages.iter().zip(&rects).enumerate() {
+        if dragged.is_some_and(|(s, _)| s == slot) {
+            continue;
+        }
+        draw_card(p, card, page, slot < 2, params, st.page == page);
+    }
+    if let Some((slot, dx)) = dragged {
+        let card =
+            rects[slot].translate(vec2(dx.clamp(-CARD_W - CARD_GAP, CARD_W + CARD_GAP), 0.0));
+        draw_card(p, card, pages[slot], true, params, st.page == pages[slot]);
+    }
+}
+
+fn draw_card(
+    p: &Painter,
+    card: Rect,
+    page: Page,
+    movable: bool,
+    params: &dyn ParamAccess,
+    selected: bool,
+) {
+    let y = card.center().y;
+    let accent = page.accent();
+    let on = params.get_plain(page.bypass()) < 0.5;
+    let rad = CornerRadius::same(radius::CONTROL + 2);
+    if selected {
+        gradient_v(
+            p,
+            card.shrink(1.0),
+            accent.gamma_multiply(0.16),
+            accent.gamma_multiply(0.04),
+        );
+        p.rect_stroke(
+            card,
+            rad,
+            Stroke::new(1.5_f32, accent),
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        p.rect(
+            card,
+            rad,
+            color::PANEL,
+            Stroke::new(1.0_f32, color::BORDER),
+            egui::StrokeKind::Inside,
+        );
+    }
+    p.rect_filled(
+        Rect::from_min_size(card.min + vec2(1.0, 1.0), vec2(4.0, card.height() - 2.0)),
+        CornerRadius {
+            nw: radius::CONTROL + 1,
+            sw: radius::CONTROL + 1,
+            ne: 0,
+            se: 0,
+        },
+        if on { accent } else { color::GRID_STRONG },
+    );
+    power(p, power_rect(card).center(), on, accent);
+    text(
+        p,
+        pos2(card.left() + 46.0, y - 8.0),
+        Align2::LEFT_CENTER,
+        page.name(),
+        size::BODY,
+        if selected {
+            color::TEXT
+        } else {
+            color::TEXT_DIM
+        },
+    );
+    value(
+        p,
+        pos2(card.left() + 46.0, y + 10.0),
+        Align2::LEFT_CENTER,
+        &if on {
+            subtitle(page, params)
+        } else {
+            "bypassed".to_owned()
+        },
+        size::CAPTION,
+        color::TEXT_FAINT,
+    );
+    if movable {
+        // Drag handle: EQ and compressor swap places.
+        for row in 0..3 {
+            for col in 0..2 {
+                p.circle_filled(
+                    pos2(
+                        card.right() - 20.0 + col as f32 * 5.0,
+                        y - 5.0 + row as f32 * 5.0,
+                    ),
+                    1.4,
+                    color::TEXT_FAINT,
+                );
+            }
+        }
+    } else {
+        text(
+            p,
+            pos2(card.right() - 14.0, y),
+            Align2::RIGHT_CENTER,
+            "fixed",
+            size::LABEL,
+            color::TEXT_FAINT,
+        );
+    }
+}
+
+// --- Editor area ------------------------------------------------------------
+
+fn editor(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    r: Rect,
+    params: &dyn ParamAccess,
+    analysis: &AnalysisView<'_>,
+    st: &mut UiState,
+) {
+    let title_y = editor_title(
+        p,
+        r,
+        match st.page {
+            Page::Eq => "EQUALIZER",
+            Page::Compressor => "COMPRESSOR",
+            Page::Limiter => "LIMITER",
+        },
+        st.page.accent(),
+    );
+    let body = Rect::from_min_max(
+        pos2(r.left() + space::L, title_y + 24.0),
+        pos2(r.right() - space::L, r.bottom() - space::L),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(body);
+    match st.page {
+        Page::Eq => {
+            panels::band_panel(&mut child, params, st);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show_inside(&mut child, |ui| {
+                    eq_view::graph(ui, params, analysis.spectrum.as_ref(), st);
+                });
+        }
+        Page::Compressor => panels::comp_controls(&mut child, params),
+        Page::Limiter => panels::limiter_controls(&mut child, params),
+    }
+}
+
+// --- Meter column -----------------------------------------------------------
+
+fn meters(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    r: Rect,
+    params: &dyn ParamAccess,
+    m: &MeterDisplay,
+    st: &mut UiState,
+) {
+    panel(p, r);
+    let x0 = r.left() + space::L;
+    let x1 = r.right() - space::L;
+    text(
+        p,
+        pos2(x0, r.top() + 26.0),
+        Align2::LEFT_CENTER,
+        "LEVELS",
+        size::LABEL,
+        color::TEXT_DIM,
+    );
+
+    // Bars: IN L R, scale, OUT L R.
+    let bars_top = r.top() + BARS_TOP;
+    let bars_h = BARS_H;
+    let bw = 14.0;
+    let col = |x: f32| Rect::from_min_size(pos2(x, bars_top), vec2(bw, bars_h));
+    let in_x = x0 + 18.0;
+    let out_x = x1 - 18.0 - 2.0 * bw - 4.0;
+    let scale_x = (in_x + 2.0 * bw + 4.0 + out_x) / 2.0;
+    for (k, x) in [in_x, in_x + bw + 4.0].into_iter().enumerate() {
+        meter_bar(p, col(x), m.in_db[k], m.in_db[k]);
+    }
+    for (k, x) in [out_x, out_x + bw + 4.0].into_iter().enumerate() {
+        meter_bar(p, col(x), m.out_db[k], m.out_db[k]);
+    }
+    let s = Rect::from_min_size(pos2(scale_x, bars_top + 1.0), vec2(0.0, bars_h - 2.0));
+    for db in [0, -6, -12, -18, -24, -36, -48, -60] {
+        value(
+            p,
+            pos2(scale_x, y_of(s, db as f32, METER_FLOOR, 0.0)),
+            Align2::CENTER_CENTER,
+            &db.to_string(),
+            size::CAPTION,
+            color::TEXT_FAINT,
+        );
+    }
+    let in_peak = m.in_db[0].max(m.in_db[1]);
+    let out_peak = m.out_db[0].max(m.out_db[1]);
+    for (x, label, peak) in [(in_x, "IN", in_peak), (out_x, "OUT", out_peak)] {
+        let cx = x + bw + 2.0;
+        let c = if peak > -1.0 {
+            color::METER_HOT
+        } else {
+            color::TEXT
+        };
+        value(
+            p,
+            pos2(cx, bars_top - 18.0),
+            Align2::CENTER_CENTER,
+            &format_level(peak),
+            15.0,
+            if peak > f32::NEG_INFINITY {
+                c
+            } else {
+                color::TEXT_FAINT
+            },
+        );
+        text(
+            p,
+            pos2(cx, bars_top + bars_h + 16.0),
+            Align2::CENTER_CENTER,
+            label,
+            size::LABEL,
+            color::TEXT_DIM,
+        );
+    }
+    if m.in_db
+        .iter()
+        .chain(&m.out_db)
+        .any(|d| *d > f32::NEG_INFINITY)
+    {
+        // Still falling.
+        ui.ctx().request_repaint();
+    }
+
+    // Output gain.
+    let g = gain_rect(r);
+    let gy = g.center().y;
+    text(
+        p,
+        pos2(x0, gy),
+        Align2::LEFT_CENTER,
+        "Output gain",
+        size::BODY,
+        color::TEXT,
+    );
+    output_gain(ui, p, g, params, st);
+
+    // Loudness.
+    let ly = gy + 28.0;
+    p.line_segment(
+        [pos2(x0, ly), pos2(x1, ly)],
+        Stroke::new(1.0_f32, color::BORDER),
+    );
+    text(
+        p,
+        pos2(x0, ly + 22.0),
+        Align2::LEFT_CENTER,
+        "LOUDNESS",
+        size::LABEL,
+        color::TEXT_DIM,
+    );
+    let reset_r = Rect::from_min_max(pos2(x1 - 64.0, ly + 10.0), pos2(x1, ly + 34.0));
+    let reset = ui
+        .interact(reset_r, ui.id().with("sonder-meter-reset"), Sense::click())
+        .on_hover_text("Remettre à zéro l'intégré, la LRA, le true peak max et les écrêtages");
+    pill(p, reset_r, "Reset", reset.hovered(), color::EQ);
+    if reset.clicked() {
+        st.meter_reset = true;
+    }
+    let big = value(
+        p,
+        pos2(x0, ly + 58.0),
+        Align2::LEFT_CENTER,
+        &format_level(m.integrated_lufs),
+        36.0,
+        color::TEXT,
+    );
+    text(
+        p,
+        pos2(big.right() + space::S, ly + 62.0),
+        Align2::LEFT_CENTER,
+        "LUFS I",
+        size::LABEL,
+        color::TEXT_DIM,
+    );
+    let tp_c = if m.true_peak_max_db > -1.0 {
+        color::METER_HOT
+    } else {
+        color::TEXT
+    };
+    let rows = [
+        (
+            "Momentary",
+            format_level(m.momentary_lufs),
+            "LUFS",
+            color::TEXT,
+        ),
+        (
+            "Short-term",
+            format_level(m.short_term_lufs),
+            "LUFS",
+            color::TEXT,
+        ),
+        (
+            "Range",
+            format!("{:.1}", m.loudness_range_lu),
+            "LU",
+            color::TEXT,
+        ),
+        ("True peak", format_level(m.true_peak_max_db), "dBTP", tp_c),
+    ];
+    for (k, (label, v, unit, c)) in rows.iter().enumerate() {
+        let y = ly + 90.0 + k as f32 * 19.0;
+        text(
+            p,
+            pos2(x0, y),
+            Align2::LEFT_CENTER,
+            label,
+            size::BODY,
+            color::TEXT_DIM,
+        );
+        value(
+            p,
+            pos2(x1 - 40.0, y),
+            Align2::RIGHT_CENTER,
+            v,
+            size::BODY,
+            *c,
+        );
+        text(
+            p,
+            pos2(x1, y),
+            Align2::RIGHT_CENTER,
+            unit,
+            size::CAPTION,
+            color::TEXT_FAINT,
+        );
+    }
+    if m.clipped > 0 {
+        text(
+            p,
+            pos2(x0, ly + 90.0 + 4.0 * 19.0),
+            Align2::LEFT_CENTER,
+            &format!("{} clipped samples", m.clipped),
+            size::CAPTION,
+            color::METER_OVER,
+        );
+    }
+}
+
+/// Step of the output gain arrows, in dB.
+const GAIN_STEP: f64 = 0.5;
+/// Output gain change per point of vertical drag, in dB.
+const GAIN_PER_POINT: f64 = 0.1;
+
+/// Output gain box: vertical drag (one host edit from press to
+/// release), arrows (one edit each), double-click back to 0 dB.
+fn output_gain(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    g: Rect,
+    params: &dyn ParamAccess,
+    st: &mut UiState,
+) {
+    let id = ParamId::OUTPUT_GAIN;
+    let spec = id.spec();
+    let v = params.get_plain(id);
+    let arrows = Rect::from_min_max(pos2(g.right() - 26.0, g.top()), g.max);
+    let field = ui.interact(
+        Rect::from_min_max(g.min, pos2(arrows.left(), g.bottom())),
+        ui.id().with("sonder-out-gain"),
+        Sense::click_and_drag(),
+    );
+    let up = ui.interact(
+        Rect::from_min_max(arrows.min, pos2(arrows.right(), arrows.center().y)),
+        ui.id().with("sonder-out-gain-up"),
+        Sense::click(),
+    );
+    let down = ui.interact(
+        Rect::from_min_max(pos2(arrows.left(), arrows.center().y), arrows.max),
+        ui.id().with("sonder-out-gain-down"),
+        Sense::click(),
+    );
+    let clamp = |x: f64| spec.kind.sanitize(x);
+    if field.drag_started() {
+        params.begin_edit(id);
+        st.gain_drag = Some(v);
+    }
+    if field.dragged()
+        && let (Some(v0), Some(now), Some(from)) = (
+            st.gain_drag,
+            field.interact_pointer_pos(),
+            ui.input(|i| i.pointer.press_origin()),
+        )
+    {
+        // From the value at press: the drag threshold loses nothing.
+        let target = clamp(v0 - f64::from(now.y - from.y) * GAIN_PER_POINT);
+        if target != v {
+            params.set_plain(id, target);
+        }
+    }
+    if field.drag_stopped() && st.gain_drag.take().is_some() {
+        params.end_edit(id);
+    }
+    if field.double_clicked() {
+        set_once(params, id, 0.0);
+    } else if up.clicked() {
+        set_once(params, id, clamp(v + GAIN_STEP));
+    } else if down.clicked() {
+        set_once(params, id, clamp(v - GAIN_STEP));
+    }
+    let _ = field.on_hover_text("Gain de sortie : glisser verticalement, double-clic = 0 dB");
+
+    rounded(p, g, radius::CONTROL, color::WELL, color::BORDER);
+    value(
+        p,
+        pos2(g.left() + space::M, g.center().y),
+        Align2::LEFT_CENTER,
+        &format!("{:+.1} dB", params.get_plain(id)),
+        size::BODY,
+        color::TEXT,
+    );
+    for (dy, s) in [(-4.0, -1.0), (4.0, 1.0)] {
+        let c = pos2(g.right() - 14.0, g.center().y + dy);
+        p.add(egui::Shape::line(
+            vec![
+                c + vec2(-3.5, -1.5 * s),
+                c + vec2(0.0, 1.5 * s),
+                c + vec2(3.5, -1.5 * s),
+            ],
+            Stroke::new(1.2_f32, color::TEXT_DIM),
+        ));
+    }
+}
+
+/// Level bars: top, from the top of the meter column, and height.
+const BARS_TOP: f32 = 70.0;
+const BARS_H: f32 = 160.0;
+
+/// Output gain box in the meter column `r`.
+fn gain_rect(r: Rect) -> Rect {
+    let gy = r.top() + BARS_TOP + BARS_H + 46.0;
+    let x1 = r.right() - space::L;
+    Rect::from_min_size(pos2(x1 - 104.0, gy - 15.0), vec2(104.0, 30.0))
+}
+
+/// Output gain box for a window of `full` at the base size, for tests.
+#[must_use]
+pub fn output_gain_rect(full: Rect) -> Rect {
+    gain_rect(MockLayout::new(full).meters)
+}

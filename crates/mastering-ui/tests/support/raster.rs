@@ -201,20 +201,56 @@ pub fn render(
     pixels_per_point: f32,
     frames: usize,
     background: Color32,
+    draw: impl FnMut(&mut egui::Ui),
+) -> Canvas {
+    render_with(ctx, w, h, pixels_per_point, frames, background, false, draw)
+}
+
+/// A window of `w × h` pixels holding an editor that sets its own zoom
+/// factor, as truce-egui runs it: each frame's screen is the window
+/// divided by the current zoom.
+pub fn render_window(
+    ctx: &egui::Context,
+    w: f32,
+    h: f32,
+    frames: usize,
+    background: Color32,
+    draw: impl FnMut(&mut egui::Ui),
+) -> Canvas {
+    render_with(ctx, w, h, 1.0, frames, background, true, draw)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_with(
+    ctx: &egui::Context,
+    w: f32,
+    h: f32,
+    pixels_per_point: f32,
+    frames: usize,
+    background: Color32,
+    follow_zoom: bool,
     mut draw: impl FnMut(&mut egui::Ui),
 ) -> Canvas {
     let mut tex = Textures::default();
     let mut last = None;
     for i in 0..frames {
+        let zoom = if follow_zoom && i > 0 {
+            ctx.zoom_factor()
+        } else {
+            1.0
+        };
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(w, h),
+                egui::vec2(w, h) / zoom,
             )),
             time: Some(i as f64 / 60.0),
             ..Default::default()
         };
-        ctx.set_pixels_per_point(pixels_per_point);
+        if i == 0 {
+            // Once: an editor that sets its own zoom factor keeps it.
+            ctx.set_pixels_per_point(pixels_per_point);
+        }
         let out = ctx.run_ui(input, |ui| draw(ui));
         tex.apply(&out.textures_delta.set);
         last = Some(out);
@@ -226,6 +262,7 @@ pub fn render(
         (h * pixels_per_point).round() as usize,
         background,
     );
+    // Shapes are in points of the last frame's zoom.
     canvas.paint(&prims, &tex, out.pixels_per_point);
     canvas
 }
