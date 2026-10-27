@@ -243,3 +243,14 @@
   comparé au rendu hors ligne (aligné à l'échantillon, sous −90 dBFS) et
   true peak du bounce mesuré au plafond près.
 
+- 2026-10-27 — Phase 2, É9 : maquette de design. Thème
+  (`mastering-ui::theme` : couleurs, tailles, espacements, Inter pour les
+  libellés, JetBrains Mono pour les valeurs) et maquette 1000 × 620
+  (`mastering-ui::mock`) dessinée par egui sur des données inventées :
+  en-tête, chaîne, éditeurs EQ, compresseur et limiteur, colonne de
+  mesures. Captures à 75, 100 et 200 % dans `docs/design/phase2/`,
+  produites par un rendu logiciel des maillages d'egui réservé aux tests
+  (`crates/mastering-ui/tests/support/raster.rs`, encodeur `png` déjà
+  présent dans le graphe de truce, en dépendance de dev). Rien de branché
+  dans le plugin : l'éditeur actuel ne change pas. En attente de l'accord
+  de Vincent avant É10.

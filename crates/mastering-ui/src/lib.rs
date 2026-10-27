@@ -11,8 +11,10 @@ use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId, Sl
 
 mod analysis;
 mod eq_view;
+pub mod mock;
 mod panels;
 pub mod scale;
+pub mod theme;
 
 pub use analysis::{AnalysisReader, AnalysisView, METER_FLOOR_DB, MeterDisplay, SpectrumView};
 pub use eq_view::{NodeHit, hit_test, node_position};
