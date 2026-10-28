@@ -13,7 +13,7 @@ Livrable du cahier (§10) : **chaîne de mastering complète**. Contenu : EQ dyn
 - Exciter (§4.6) : plusieurs caractères de saturation, drive, mix, suréchantillonnage réglable, mesures objectives de distorsion et d'aliasing. Mode par bande reporté (le cahier le dit « évolution ultérieure »).
 - M/S (§4.1, §4.2) : mode Stéréo / Mid / Side par bande de l'EQ et de l'EQ dynamique ; l'imager est M/S par nature.
 - Analyse de référence (§5.2) : une ou plusieurs références, comparaison à loudness égalisé (spectre, loudness, dynamique, stéréo, bandes, sections), via l'agent et la CLI.
-- Ordre de chaîne réglable pour 5 modules (EQ, EQ dynamique, compresseur, multibande, imager ; cahier §4 : « modifier l'ordre lorsque techniquement cohérent »). L'exciter est fixé juste avant le limiteur, le limiteur reste en dernier (§5, point 2).
+- Ordre de chaîne réglable pour les 6 modules (EQ, EQ dynamique, compresseur, multibande, imager, exciter ; cahier §4 : « modifier l'ordre lorsque techniquement cohérent ») ; le limiteur reste en dernier (§5, points 1 et 2).
 - Optionnel : Cmd+Z vers Logic (patch baseview), en fin de phase, groupé avec la validation Mac pour ne pas ajouter d'aller-retour.
 
 Hors périmètre : passerelle Logic et section IA dans l'éditeur (phase 5) ; EQ linear-phase, exciter par bande, M/S du compresseur et du multibande (plus tard) ; chargement d'une référence dans l'éditeur (phase 5 ou 6, voir point 7 du §5).
@@ -25,13 +25,13 @@ Barre de chaque PR (règle du 28/10) : `cargo test --workspace --all-features`, 
 | # | Étape | Contenu | Preuve de fin |
 |---|---|---|---|
 | É0 | ADR 0006 | Ce plan une fois arbitré. | Fusion. |
-| É1 | Chaîne généralisée | Schéma de paramètres v4. Ordre de chaîne en 5 « emplacements » (§3.1), migration v3 → v4 depuis `chain.order`. Le moteur exécute une liste ordonnée de modules (trait commun), changement d'ordre par le même fondu 5 ms qu'aujourd'hui. Seuls EQ et compresseur existent encore ; l'UI garde son glisser-déposer sur 3 cartes. Retard de contrôle et file d'événements du limiteur en place (L = 0 tant que l'exciter n'existe pas). | Migration testée (les deux valeurs de `chain.order`) ; emplacements invalides (doublon) → ordre canonique, sans clic ; corpus strict sans re-bless ; test de changement d'ordre indépendant de la taille de bloc. |
+| É1 | Chaîne généralisée | Schéma de paramètres v4. Ordre de chaîne en 6 « emplacements » (§3.1), migration v3 → v4 depuis `chain.order`. Le moteur exécute une liste ordonnée de modules, changement d'ordre par le même fondu 5 ms qu'aujourd'hui. Seuls EQ et compresseur existent encore ; l'UI garde son glisser-déposer sur 3 cartes. | Migration testée (les deux valeurs de `chain.order`) ; doublon refusé par `apply_changes` ; état hôte avec doublon → normalisation déterministe (§3.1), sans clic ; corpus strict sans re-bless ; test de changement d'ordre indépendant de la taille de bloc. |
 | É2 | M/S de l'EQ | Champ `channel` par bande (Stéréo / Mid / Side). L'EQ fait d'abord ses bandes stéréo, puis encode M/S, applique les bandes Mid et Side, décode ; sans bande M/S active, pas d'encodage (bit-exact). Sélecteur dans le panneau de bande, nœud coloré par canal. | Bande Mid sur L=R : résultat = EQ stéréo ; bande Side sur signal mono : sortie inchangée ; encodage/décodage seul = identité à 1 ulp près ; nouveaux cas de corpus. |
 | É3 | EQ dynamique (DSP + paramètres + moteur) | Module `DynamicEq`, 4 bandes (§3.2). Gain modulé à chaque échantillon sans recalcul des coefficients (structure parallèle, §3.2). | Forme statique = cloche / plateau de l'EQ à 0,1 dB ; gain dynamique suit la courbe seuil/ratio/plage sur sinus en paliers ; attaque/relâchement à ±10 % ; expansion ; M/S ; aucune discontinuité (dérivée bornée) sur balayage de seuil ; indépendant de la taille de bloc ; 6 fréquences d'échantillonnage. |
 | É4 | Multibande (DSP + paramètres + moteur) | Crossovers Linkwitz-Riley 24 dB/oct, compensation par passe-tout pour que la somme soit un passe-tout (module plat). 3 ou 4 bandes. Compresseur par bande réutilisant le calculateur de gain et l'enveloppe du compresseur existant. | Recombinaison : module plat à 0,01 dB de 20 Hz à 20 kHz, bandes inactives ; réponse impulsionnelle = passe-tout ; GR par bande sur sinus dans la bande ; crossover qui bouge sans clic ; 6 fréquences. |
 | É5 | Imager (DSP + paramètres + moteur + mesures) | 4 bandes (crossovers LR4 comme É4), largeur 0 à 200 % par bande, basses mono sous une fréquence. `MeterFrame` gagne corrélation globale et par bande, et la perte mono. | Largeur 100 % = entrée (après passe-tout) ; 0 % → S = 0 dans la bande ; L=R inchangé à toute largeur ; basses mono : S < −100 dB sous la fréquence ; corrélation mesurée = `mastering-analysis` à 0,01. |
-| É6 | Exciter (DSP + paramètres + moteur) | 4 caractères (§3.3), drive, mix, tonalité (passe-haut du chemin saturé), suréchantillonnage 1×/2×/4× à latence constante (§5, point 2). Latence de la chaîne D+L, retard de contrôle D+L, événements du limiteur retardés de L. | THD sur sinus 1 kHz conforme à la courbe de chaque caractère ; aliasing : pour un sinus à 5 kHz, raies repliées sous −90 dB en 4× (−70 en 2×), mesure publiée pour 1× ; mix 0 % = entrée retardée au bit près ; latence identique pour tout réglage ; corpus strict sans re-bless (compensation D+L dans le renderer et partout où la latence est lue) ; automatisation dense du limiteur (un changement par échantillon sur ses 6 paramètres) = même résultat que le limiteur seul avec l'audio et les événements retardés de L. **Vérification lourde.** |
-| É7 | Maquette UI de la phase 4 | Maquette (rasteriseur maison, comme en phase 2) : bande de chaîne : 5 cartes réordonnables, puis exciter et limiteur fixes dans 1100×660, panneaux EQ dynamique, multibande, imager, exciter, sélecteur M/S. **Validation de Vincent** avant É8. | PNG dans `docs/design/phase4/`, accord de Vincent. |
+| É6 | Exciter (DSP + paramètres + moteur) | 4 caractères (§3.3), drive, mix, tonalité (passe-haut du chemin saturé), suréchantillonnage 1×/2×/4× par demi-bandes IIR à phase minimale, **latence nulle** (§5, point 2). | THD sur sinus 1 kHz conforme à la courbe de chaque caractère ; aliasing : pour un sinus à 5 kHz, raies repliées sous −90 dB en 4× (−70 en 2×), mesure publiée pour 1× ; exciter coupé = entrée au bit près, latence de la chaîne inchangée ; mix 0 % = entrée passée par le même chemin de rééchantillonnage (pas de filtrage en peigne au mix) ; déphasage mesuré et publié ; corpus strict sans re-bless. **Vérification lourde.** |
+| É7 | Maquette UI de la phase 4 | Maquette (rasteriseur maison, comme en phase 2) : bande de chaîne à 7 cartes (6 réordonnables, puis le limiteur) dans 1100×660, panneaux EQ dynamique, multibande, imager, exciter, sélecteur M/S. **Validation de Vincent** avant É8. | PNG dans `docs/design/phase4/`, accord de Vincent. |
 | É8 | UI : chaîne complète + panneau EQ dynamique | Cartes, glisser-déposer qui n'écrit que les emplacements (dans un geste hôte), panneau EQ dynamique (courbe statique + gain dynamique en direct). | Tests UI existants + non-interférence (aucune allocation ni verrou audio éditeur ouvert) + bench de frame ; corpus inchangé. |
 | É9 | UI : panneaux multibande et imager | Graphe des crossovers avec poignées, GR par bande ; imager : largeurs par bande, corrélation, perte mono. | Idem É8. |
 | É10 | UI : panneau exciter | Courbe de transfert du caractère, drive, mix, tonalité, suréchantillonnage. | Idem É8. |
@@ -50,16 +50,16 @@ pub const PARAM_SCHEMA_VERSION: u32 = 4;   // toute la phase 4 a since = 4 (rien
 pub enum ModuleId { Global, Eq, Output, Compressor, Limiter, DynamicEq, Multiband, Imager, Exciter }
 
 /// Modules réordonnables ; valeur stockée figée.
-pub enum ChainModule { Eq, DynamicEq, Compressor, Multiband, Imager }
-pub const CHAIN_SLOTS: usize = 5;
-// Paramètres `chain.slot1`..`chain.slot5` (ids hôte 4..8), Enum de ChainModule, non automatisables.
+pub enum ChainModule { Eq, DynamicEq, Compressor, Multiband, Imager, Exciter }
+pub const CHAIN_SLOTS: usize = 6;
+// Paramètres `chain.slot1`..`chain.slot6` (ids hôte 4..9), Enum de ChainModule, non automatisables.
 pub fn chain_order(s: &EngineState) -> [ChainModule; CHAIN_SLOTS]; // normalisé, voir ci-dessous
 // Normalisation (état reçu de l'hôte, automation, preset) : on lit les emplacements dans l'ordre,
 // le premier emplacement qui nomme un module l'emporte, les suivants qui le répètent sont ignorés ;
 // les modules manquants sont ajoutés à la fin dans l'ordre canonique. `apply_changes` (agent, UI)
 // refuse un lot qui laisse un doublon.
-// Ordre canonique (défaut) : EQ, EQ dyn, Comp, Multibande, Imager ; puis exciter (fixe), limiteur, gain de sortie.
-// Migration v3 → v4 : chain.order = Comp>EQ → Comp, EQ, EQ dyn, Multibande, Imager.
+// Ordre canonique (défaut) : EQ, EQ dyn, Comp, Multibande, Exciter, Imager ; puis limiteur, gain de sortie.
+// Migration v3 → v4 : chain.order = Comp>EQ → Comp, EQ, EQ dyn, Multibande, Exciter, Imager.
 // `chain.order` (id 3) : gardé comme paramètre déprécié inerte (host id jamais réutilisé), retiré du catalogue agent.
 ```
 
@@ -88,11 +88,13 @@ pub struct LinkwitzRiley4;                     // crossover partagé par É4 et 
 
 ### 3.3 Exciter
 
-Caractères : Tape (tanh symétrique), Tube (polynôme asymétrique, harmoniques paires, DC retiré), Warm clip (soft clip cubique), Hard clip (écrêtage dur, suréchantillonnage conseillé). Drive en entrée, gain compensé pour que le niveau RMS reste à peu près constant (tolérance documentée), puis mix. Suréchantillonnage par demi-bandes FIR à phase linéaire en cascade.
+Caractères : Tape (tanh symétrique), Tube (polynôme asymétrique, harmoniques paires, DC retiré), Warm clip (soft clip cubique), Hard clip (écrêtage dur, suréchantillonnage conseillé). Drive en entrée, gain compensé pour que le niveau RMS reste à peu près constant (tolérance documentée), puis mix.
+
+Suréchantillonnage (amendement du 28/10, §5 point 2) : demi-bandes IIR polyphase à passe-tout (phase minimale), en cascade pour le 4× ; **latence nulle**. Le chemin sec du mix passe par le même aller-retour de rééchantillonnage, sans la non-linéarité : sec et saturé gardent la même phase, donc pas de filtrage en peigne quand le mix est entre 0 et 100 %. Exciter coupé (bypass établi) : rien ne tourne, l'entrée sort au bit près. Le léger déphasage dans les aigus de l'exciter actif est accepté, mesuré et documenté. Changer de facteur de suréchantillonnage fait un fondu entre l'ancien et le nouveau chemin.
 
 ### 3.4 Moteur
 
-`Engine` contient les 5 modules réordonnables dans un tableau ordonné selon `chain_order`, puis l'exciter, le limiteur et le gain de sortie ; le fondu d'ordre existant s'applique à toute la section réordonnable. `MeterFrame` gagne : GR de l'EQ dynamique par bande, GR du multibande par bande, corrélation (globale et 4 bandes), perte mono. Latence = D (lookahead du limiteur) + L (latence fixe de l'exciter, §5 point 2), toujours déclarée, constante quels que soient les réglages. Seuls l'exciter, le limiteur, le gain de sortie et le bypass global sont en aval du retard L : le gain de sortie et le bypass global sont calculés à l'entrée et passent par le retard de contrôle, porté à D+L ; les changements de paramètres du limiteur passent par une file datée (§3.6). Ainsi chaque paramètre agit toujours sur la trame d'entrée où il change. Elle change une fois par rapport à la phase 3 : Logic la recompense à la réouverture, et l'audio d'un projet de phase 3 reste identique au bit près une fois la latence compensée (les modules en amont ne voient que des zéros en plus au début).
+`Engine` contient les 6 modules réordonnables dans un tableau ordonné selon `chain_order`, puis le limiteur et le gain de sortie ; le fondu d'ordre existant s'applique à toute la section réordonnable. `MeterFrame` gagne : GR de l'EQ dynamique par bande, GR du multibande par bande, corrélation (globale et 4 bandes), perte mono. Latence inchangée : le lookahead D du limiteur, tous les modules de phase 4 étant à latence nulle ; chaque paramètre agit toujours sur la trame d'entrée où il change, sans mécanisme supplémentaire.
 
 ### 3.5 Analyse de référence (É11)
 
@@ -110,22 +112,14 @@ pub fn compare_reference(src: &AnalysisReport, reference: &AnalysisReport) -> Re
 
 Plusieurs références : comparaison à chacune et à leur moyenne. L'outil MCP renvoie les écarts avec un avertissement fixe (une référence n'est pas une cible : arrangement, timbres, tonalité, esthétique).
 
-### 3.6 File d'événements du limiteur
-
-```rust
-struct DelayedEvents { buf: Box<[(u64 /* trame d'échéance */, LimiterField, f64)]>, head: usize, len: usize }
-```
-
-`Engine::set_param` sur un paramètre du limiteur enfile `(trame_courante + L, champ, valeur)` ; `process` découpe le bloc aux échéances et applique les événements au limiteur au moment où l'audio de la trame d'origine l'atteint. Avec L = 0, l'événement est appliqué tout de suite (comportement de la phase 3). Dimensionnement prouvé, sans débordement possible : un nouvel événement pour le même champ et la même échéance remplace le précédent (le dernier gagne, comme pour un appel direct) ; les échéances en vol couvrent au plus L + 1 trames ; la capacité, allouée dans `prepare`, est donc `LIMITER_PARAMS × (L + 1)`. Un test vérifie la borne avec une automatisation dense (plusieurs changements par trame sur les 6 paramètres pendant toute la durée) et un `debug_assert` la garde ; en release, si la borne était fausse, le repli déterministe est d'appliquer tout de suite l'événement le plus ancien.
-
 ## 4. Contrat temps réel
 
-Inchangé (ADR 0002 §4, ADR 0004 §4). Ajouts : les crossovers et les filtres de suréchantillonnage sont alloués dans `prepare` ; aucun recalcul de coefficients coûteux par échantillon (EQ dynamique : gain seul) ; recalcul des crossovers seulement au changement de paramètre, avec lissage. Budget CPU mesuré à É6 (Linux) et à É12 (Mac) ; pas de seuil inventé avant mesure (cahier §9.4).
+Inchangé (ADR 0002 §4, ADR 0004 §4). Ajouts : les crossovers et les filtres de suréchantillonnage (état fixe, sans allocation) sont préparés dans `prepare` ; aucun recalcul de coefficients coûteux par échantillon (EQ dynamique : gain seul) ; recalcul des crossovers seulement au changement de paramètre, avec lissage. Budget CPU mesuré à É6 (Linux) et à É12 (Mac) ; pas de seuil inventé avant mesure (cahier §9.4).
 
 ## 5. Décisions (arbitrages du coordinateur, 28/10/2026)
 
-1. **Ordre de chaîne : 5 emplacements enum** `chain.slot1..5`, non automatisables (amendé, voir point 2). Jamais de doublon : `apply_changes` rejette un lot qui en crée un ; côté hôte (automation ou état reçu), normalisation déterministe (le premier emplacement l'emporte, modules manquants ajoutés à la fin dans l'ordre canonique), avec un test. La migration depuis `chain.order` est identique au bit près sur le corpus.
-2. **Exciter : suréchantillonnage FIR à phase linéaire, latence fixe L toujours déclarée**, que l'exciter soit coupé ou non, quels que soient les réglages et le facteur de suréchantillonnage : L est la latence du chemin 4× ; en 1× et 2×, le signal est retardé pour l'égaler ; coupé, l'exciter est un retard pur de L. **Amendement (coordinateur, 28/10)** : l'exciter est **fixé juste avant le limiteur**, et la section réordonnable compte 5 emplacements, tous à latence nulle. Raison : le corpus contient des cas d'automatisation et un changement d'ordre en cours de rendu ; un retard au milieu d'une section réordonnable décalerait de L les paramètres des modules en aval et le fondu d'ordre, et ces cas ne seraient plus identiques au bit près. En aval de L, il ne reste que le limiteur (file datée, §3.6), le gain de sortie et le bypass global (retard de contrôle D+L). Le corpus reste identique au bit près après compensation de D+L par le renderer, à vérifier partout où la latence est lue. **Reporté** : l'exciter réordonnable (phase 6 au plus tôt, en généralisant la file d'événements à tous les modules en aval).
+1. **Ordre de chaîne : 6 emplacements enum** `chain.slot1..6`, non automatisables. Jamais de doublon : `apply_changes` rejette un lot qui en crée un ; côté hôte (automation ou état reçu), normalisation déterministe (le premier emplacement l'emporte, modules manquants ajoutés à la fin dans l'ordre canonique), avec un test. La migration depuis `chain.order` est identique au bit près sur le corpus.
+2. **Exciter réordonnable, à latence nulle** (amendement du coordinateur le 28/10, à la demande de Vincent : l'exciter doit pouvoir se déplacer comme les autres modules). Suréchantillonnage par demi-bandes IIR polyphase à passe-tout (phase minimale) au lieu d'un FIR à phase linéaire : pas de latence ajoutée, donc ni retard de contrôle supplémentaire ni file d'événements datée, et la latence de la chaîne reste le lookahead du limiteur. Le léger déphasage de l'exciter actif est accepté et documenté ; le chemin sec du mix passe par le même rééchantillonnage pour rester en phase. Exigences inchangées : exciter coupé = identique au bit près ; aliasing mesuré en É6, avec vérification approfondie du coordinateur. Historique : une première version de cet arbitrage (FIR, latence fixe L, exciter fixé avant le limiteur) a été abandonnée avant tout code d'exciter.
 3. **Nombre de bandes** : EQ dynamique 4, multibande 3 (4 en option), imager 4.
 4. **M/S** : EQ et EQ dynamique par bande, imager ; compresseur et multibande restent stéréo liés.
 5. **Expansion dans l'EQ dynamique** : incluse (mode Above/Below et plage signée).
