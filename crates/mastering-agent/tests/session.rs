@@ -353,3 +353,22 @@ fn unsupported_rates_and_missing_files_are_refused() {
     assert_eq!(std::fs::read(&src).unwrap(), before);
     assert_eq!(*s.state(), EngineState::default());
 }
+
+#[test]
+fn a_tampered_render_path_is_refused_on_resume() {
+    let (_d, _s, mut s) = open();
+    s.render(RenderRange::Full, Author::Agent).unwrap();
+    let dir = s.dir().to_path_buf();
+    drop(s);
+    let meta = dir.join("renders/r001.json");
+    for bad in ["../../etc/passwd", "/etc/passwd", "renders/r002.wav"] {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta).unwrap()).unwrap();
+        v["file"] = bad.into();
+        std::fs::write(&meta, v.to_string()).unwrap();
+        assert!(
+            matches!(Session::resume(&dir), Err(AgentError::Corrupt { .. })),
+            "{bad}"
+        );
+    }
+}

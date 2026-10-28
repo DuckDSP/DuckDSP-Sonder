@@ -306,7 +306,20 @@ impl Session {
                 if is_snapshot {
                     snapshots.push(read_json(&p)?);
                 } else {
-                    renders.push(read_json(&p)?);
+                    let r: RenderInfo = read_json(&p)?;
+                    // The file is joined to the session folder and handed
+                    // out: only `renders/rNNN.wav` for its own id.
+                    if r.file != Path::new(&format!("renders/r{:03}.wav", r.id.0)) {
+                        return Err(AgentError::Corrupt {
+                            path: p,
+                            error: format!(
+                                "render file {}: expected renders/r{:03}.wav",
+                                r.file.display(),
+                                r.id.0
+                            ),
+                        });
+                    }
+                    renders.push(r);
                 }
             }
         }
