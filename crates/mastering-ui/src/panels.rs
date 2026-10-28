@@ -2,7 +2,7 @@
 //! limiter's (plain rows until their panels, É10c and É10d).
 
 use egui::RichText;
-use mastering_protocol::{CompField, LimiterField, ParamId, ParamKind, Unit};
+use mastering_protocol::{LimiterField, ParamId, ParamKind, Unit};
 
 use crate::{ParamAccess, set_once};
 
@@ -130,14 +130,6 @@ fn rows(ui: &mut egui::Ui, params: &dyn ParamAccess, ids: &[ParamId]) {
                 ui.end_row();
             }
         });
-}
-
-pub(crate) fn comp_controls(ui: &mut egui::Ui, params: &dyn ParamAccess) {
-    let ids: Vec<ParamId> = CompField::ALL[1..]
-        .iter()
-        .map(|&f| ParamId::comp(f))
-        .collect();
-    rows(ui, params, &ids);
 }
 
 pub(crate) fn limiter_controls(ui: &mut egui::Ui, params: &dyn ParamAccess) {

@@ -440,7 +440,7 @@ fn editor(
         Page::Eq => {
             eq_view::page(ui, p, r, title_y, params, analysis.spectrum.as_ref(), st);
         }
-        Page::Compressor => panels::comp_controls(&mut child, params),
+        Page::Compressor => crate::comp_view::page(ui, p, r, title_y, params, analysis, st),
         Page::Limiter => panels::limiter_controls(&mut child, params),
     }
 }

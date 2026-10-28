@@ -10,6 +10,7 @@
 use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId, Slope};
 
 mod analysis;
+mod comp_view;
 mod controls;
 mod eq_view;
 pub mod mock;
@@ -19,7 +20,11 @@ pub mod scale;
 mod shell;
 pub mod theme;
 
-pub use analysis::{AnalysisReader, AnalysisView, METER_FLOOR_DB, MeterDisplay, SpectrumView};
+pub use analysis::{
+    AnalysisReader, AnalysisView, HISTORY_LEN, HISTORY_SECONDS, History, HistoryPoint,
+    METER_FLOOR_DB, MeterDisplay, SpectrumView,
+};
+pub use comp_view::{CURVE_HI_DB, CURVE_LO_DB, settings as comp_settings, transfer_points};
 pub use eq_view::{NodeHit, hit_test, node_position};
 pub use shell::{card_rects, chain_pages, order_after_drag, output_gain_rect, power_rect};
 
@@ -123,6 +128,8 @@ pub struct UiState {
     /// Knobs and value boxes drawn in the last frame (for tests and
     /// tooling); the knob comes before its box.
     pub(crate) controls: Vec<(ParamId, egui::Rect)>,
+    /// Sidechain filter switch of the compressor page, last frame.
+    pub(crate) comp_hpf: egui::Rect,
     /// Band pills of the last frame, then the "+" pill.
     pub(crate) pills: [egui::Rect; EQ_BAND_COUNT + 1],
     /// Short message shown on the graph, and the egui time it expires.
@@ -152,6 +159,12 @@ impl UiState {
     #[must_use]
     pub fn grid_builds(&self) -> u64 {
         self.grid.builds
+    }
+
+    /// Sidechain filter switch of the compressor page, last frame.
+    #[must_use]
+    pub fn comp_hpf_rect(&self) -> egui::Rect {
+        self.comp_hpf
     }
 
     /// Band pill `b` of the last frame; `EQ_BAND_COUNT` is the "+" pill.
@@ -229,6 +242,7 @@ impl Default for UiState {
             graph_mesh: None,
             controls: Vec::new(),
             pills: [egui::Rect::NOTHING; EQ_BAND_COUNT + 1],
+            comp_hpf: egui::Rect::NOTHING,
             notice: None,
         }
     }
