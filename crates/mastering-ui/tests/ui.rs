@@ -1173,3 +1173,33 @@ fn the_ceiling_note_says_what_is_guaranteed() {
     assert!(mastering_ui::CEILING_NOTE.contains("BS.1770"));
     assert!(mastering_ui::CEILING_NOTE.contains("4×"));
 }
+
+#[test]
+fn the_release_label_says_it_is_a_base_under_auto_release() {
+    use mastering_protocol::LimiterField;
+    let texts = |host: &Host| {
+        let mut h = Harness::new();
+        h.st.page = Page::Limiter;
+        h.idle(host, 2);
+        let input = RawInput {
+            screen_rect: Some(full()),
+            time: Some(10.0),
+            ..Default::default()
+        };
+        let st = &mut h.st;
+        let out = h
+            .ctx
+            .run_ui(input, |ui| draw(ui, host, &AnalysisView::default(), st));
+        text_sizes(&out.shapes)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect::<Vec<_>>()
+    };
+    let host = Host::new();
+    assert!(texts(&host).iter().any(|s| s == "Release (base)"));
+    host.state
+        .borrow_mut()
+        .set(ParamId::limiter(LimiterField::AutoRelease), 0.0);
+    let t = texts(&host);
+    assert!(t.iter().any(|s| s == "Release") && !t.iter().any(|s| s == "Release (base)"));
+}

@@ -16,6 +16,12 @@ use crate::{ParamAccess, UiState, set_once};
 pub const CEILING_NOTE: &str = "Ceiling guaranteed as a BS.1770 true peak (4× oversampled measurement). \
      8× detection catches more of the peaks between samples.";
 
+/// How the release knob works with auto release on, and off.
+pub const AUTO_RELEASE_NOTE: &str = "Auto release: short peaks (under 20 ms) recover \
+     4× faster than this time; longer gain reduction recovers at this time. \
+     Turning the knob moves both.";
+pub const MANUAL_RELEASE_NOTE: &str = "Every gain reduction recovers at this time.";
+
 /// Plot scale, dBFS, and gain-reduction span below the ceiling, dB.
 const LO_DB: f32 = -24.0;
 const HI_DB: f32 = 0.5;
@@ -93,17 +99,28 @@ pub(crate) fn page(
         #[allow(clippy::cast_precision_loss)]
         let c = pos2(row.left() + 56.0 + step * i as f32, cy);
         let id = ParamId::limiter(f);
+        let release = f == LimiterField::Release;
         text(
             p,
             c - vec2(0.0, 38.0),
             Align2::CENTER_CENTER,
-            label,
+            if release && auto {
+                "Release (base)"
+            } else {
+                label
+            },
             size::BODY,
             color::TEXT,
         );
         let k = controls::knob(ui, params, st, id, c, 22.0, accent, true);
         if f == LimiterField::Ceiling {
             k.on_hover_text(CEILING_NOTE);
+        } else if release {
+            k.on_hover_text(if auto {
+                AUTO_RELEASE_NOTE
+            } else {
+                MANUAL_RELEASE_NOTE
+            });
         }
         let vb = Rect::from_center_size(c + vec2(0.0, 40.0), vec2(86.0, 24.0));
         controls::value_box(ui, p, params, st, id, vb, true, fmt);
