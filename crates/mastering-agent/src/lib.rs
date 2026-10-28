@@ -29,6 +29,7 @@ mod error;
 mod history;
 #[cfg(feature = "mcp")]
 pub mod mcp;
+pub mod observations;
 mod report;
 mod session;
 mod time;
@@ -37,6 +38,6 @@ pub use compare::{BandDelta, Comparison, LevelDeltas, RenderRef, Summary};
 pub use error::AgentError;
 pub use history::{Author, Event, EventKind, Rationale, RationaleKind};
 pub use session::{
-    RenderId, RenderInfo, RenderRange, SUPPORTED_RATES, Session, SnapshotId, SnapshotInfo,
-    SourceInfo, default_root,
+    Proposal, ProposalId, ProposalStatus, RenderId, RenderInfo, RenderRange, SUPPORTED_RATES,
+    Session, SnapshotId, SnapshotInfo, SourceInfo, default_root,
 };

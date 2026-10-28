@@ -58,6 +58,9 @@ pub enum EventKind {
     Restore,
     Render,
     Compare,
+    Propose,
+    Reject,
+    Revert,
 }
 
 /// One change as logged: plain values before and after.
