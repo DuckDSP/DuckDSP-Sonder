@@ -55,6 +55,8 @@ const X8_TAPS: usize = 64;
 /// Largest phase count and taps per phase, for fixed storage.
 const MAX_PHASES: usize = 8;
 const MAX_TAPS: usize = X8_TAPS;
+/// See [`TruePeakDetector::process_f64_above`].
+const BOUND_COOLDOWN: u32 = 16;
 
 #[derive(Debug, Clone)]
 pub struct TruePeakDetector {
@@ -65,12 +67,18 @@ pub struct TruePeakDetector {
     /// one vectorizable loop (each phase still sums in tap order, so the
     /// result is the same as phase by phase).
     coefs: [[f64; MAX_PHASES]; MAX_TAPS],
+    /// `max_p |coefs[k][p]|`: `Σ bound[k]·|x[n − k]|` bounds every phase's
+    /// output (see [`process_f64_above`](Self::process_f64_above)).
+    bound: [f64; MAX_TAPS],
     /// Input history, stored twice so the newest `taps` samples are
     /// always contiguous: `hist[pos..pos + taps]`, newest first.
     hist: [f64; 2 * MAX_TAPS],
     pos: usize,
     /// The CPU runs AVX2: use the AVX2 build of the convolution.
     avx2: bool,
+    /// Samples left during which `process_f64_above` convolves without
+    /// trying the bound, after the bound failed.
+    cooldown: u32,
 }
 
 impl TruePeakDetector {
@@ -97,13 +105,19 @@ impl TruePeakDetector {
                 (8, X8_TAPS)
             }
         };
+        let mut bound = [0.0; MAX_TAPS];
+        for (b, c) in bound.iter_mut().zip(&coefs) {
+            *b = c.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        }
         Self {
             phases,
             taps,
             coefs,
+            bound,
             hist: [0.0; 2 * MAX_TAPS],
             pos: 0,
             avx2: has_avx2(),
+            cooldown: 0,
         }
     }
 
@@ -128,6 +142,7 @@ impl TruePeakDetector {
     pub fn reset(&mut self) {
         self.hist = [0.0; 2 * MAX_TAPS];
         self.pos = 0;
+        self.cooldown = 0;
     }
 
     /// Push one sample; return the largest absolute value among the
@@ -144,6 +159,55 @@ impl TruePeakDetector {
     #[inline]
     pub fn process_f64(&mut self, x: f64) -> f64 {
         self.push_f64(x);
+        self.peak_now()
+    }
+
+    /// [`process_f64`](Self::process_f64) for a caller that only needs
+    /// the peak when it exceeds `limit`: when a cheap bound proves that no
+    /// interpolated sample can exceed `limit`, the convolution is skipped
+    /// and 0 is returned. Otherwise the result is `process_f64`'s, bit for
+    /// bit, so `max(…, result) > limit` decides the same either way.
+    ///
+    /// The bound is `B = Σk maxp |c[k][p]| · |x[n − k]|` ≥ `|y_p|` for
+    /// every phase `p` (triangle inequality). Both sums round, by at most
+    /// `taps·ε` relative (about 1.5e-14 for 64 taps); skipping only when
+    /// `B ≤ limit·(1 − 1e-9)` keeps a margin far above that. The bound
+    /// costs one multiply-add per tap in 8 independent partial sums, an
+    /// eighth of the 8x convolution (ADR 0005 É2). Where the bound fails
+    /// (a signal at the limit), it is not tried again for
+    /// [`BOUND_COOLDOWN`] samples, so hard limiting pays for it on one
+    /// sample in 17 only. Real-time safe.
+    #[inline]
+    pub fn process_f64_above(&mut self, x: f64, limit: f64) -> f64 {
+        self.push_f64(x);
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            return self.peak_now();
+        }
+        let t = self.taps;
+        let h = &self.hist[self.pos..self.pos + t];
+        let mut acc = [0.0f64; 8];
+        let (b, h) = (&self.bound[..t], h);
+        let mut chunks = b.chunks_exact(8).zip(h.chunks_exact(8));
+        for (bc, hc) in &mut chunks {
+            for j in 0..8 {
+                acc[j] += bc[j] * hc[j].abs();
+            }
+        }
+        let tail = t - t % 8;
+        for (j, (bv, hv)) in b[tail..].iter().zip(&h[tail..]).enumerate() {
+            acc[j] += bv * hv.abs();
+        }
+        if acc.iter().sum::<f64>() <= limit * (1.0 - 1e-9) {
+            return 0.0;
+        }
+        self.cooldown = BOUND_COOLDOWN;
+        self.peak_now()
+    }
+
+    /// Peak of the interpolated samples for the history as it stands.
+    #[inline]
+    fn peak_now(&self) -> f64 {
         let t = self.taps;
         let h = &self.hist[self.pos..self.pos + t];
         let c = &self.coefs[..t];
@@ -340,6 +404,68 @@ mod tests {
                 let x = next();
                 let (a, b) = (fast.process_f64(x), base.process_f64(x));
                 assert_eq!(a.to_bits(), b.to_bits(), "{os:?} sample {i}: {a} vs {b}");
+            }
+        }
+    }
+
+    /// The bound never lets a peak above the limit through: on noise,
+    /// sines up to near fs/2, impulses and full-scale squares, wherever
+    /// `process_f64_above` returns 0, `process_f64` is at most the limit,
+    /// and elsewhere both agree bit for bit.
+    #[test]
+    fn the_bound_skips_only_peaks_below_the_limit() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut noise = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let n = 200_000;
+        let mut signals: Vec<Vec<f64>> = vec![(0..n).map(|_| noise()).collect()];
+        for f in [0.01, 0.2, 0.45, 0.49] {
+            signals.push(
+                (0..n)
+                    .map(|i| (std::f64::consts::TAU * f * i as f64 + 0.3).sin())
+                    .collect(),
+            );
+        }
+        signals.push(
+            (0..n)
+                .map(|i| if i % 997 == 0 { 1.0 } else { 0.0 })
+                .collect(),
+        );
+        signals.push(
+            (0..n)
+                .map(|i| if (i / 7) % 2 == 0 { 1.0 } else { -1.0 })
+                .collect(),
+        );
+        for os in [TpOversampling::X4, TpOversampling::X8] {
+            for (s, x) in signals.iter().enumerate() {
+                for limit in [0.05, 0.3, 0.7, 0.95, 1.0, 1.3, 5.0] {
+                    let (mut a, mut b) = (TruePeakDetector::new(os), TruePeakDetector::new(os));
+                    let mut skipped = 0usize;
+                    for (i, &v) in x.iter().enumerate() {
+                        let (fast, full) = (a.process_f64_above(v, limit), b.process_f64(v));
+                        if fast == 0.0 {
+                            skipped += 1;
+                        }
+                        if fast == 0.0 && full != 0.0 {
+                            assert!(
+                                full <= limit,
+                                "{os:?} signal {s} limit {limit} at {i}: {full}"
+                            );
+                        } else {
+                            assert_eq!(fast.to_bits(), full.to_bits(), "{os:?} {s} {limit} {i}");
+                        }
+                    }
+                    if limit >= 5.0 && os == TpOversampling::X8 {
+                        assert!(
+                            skipped > n / 2,
+                            "signal {s}: {skipped} quiet at limit 5 (the bound is at most 4.64)"
+                        );
+                    }
+                }
             }
         }
     }
