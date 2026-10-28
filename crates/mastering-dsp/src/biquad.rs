@@ -255,6 +255,17 @@ pub fn design(
     out
 }
 
+/// Band-pass with 0 dB at `freq` (RBJ, constant peak gain), bandwidth
+/// set by `q`. The dynamic EQ's bell detector.
+#[must_use]
+pub fn band_pass(sample_rate: f64, freq: f64, q: f64) -> BiquadCoefs {
+    let freq = freq.min(MAX_FREQ_RATIO * sample_rate).max(1.0);
+    let w0 = 2.0 * PI * freq / sample_rate;
+    let (cw, sw) = (w0.cos(), w0.sin());
+    let alpha = sw / (2.0 * q);
+    BiquadCoefs::normalized(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cw, 1.0 - alpha)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

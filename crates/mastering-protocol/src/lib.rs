@@ -11,6 +11,7 @@
 pub mod api;
 pub mod chain;
 pub mod dynamics;
+pub mod dyneq;
 pub mod eq;
 pub mod state;
 
@@ -25,6 +26,10 @@ pub use chain::{
 pub use dynamics::{
     COMP_PARAMS, CompField, CompressorSettings, Detection, LIMITER_PARAMS, LimiterField,
     LimiterSettings, TpOversampling,
+};
+pub use dyneq::{
+    DYN_EQ_BAND_COUNT, DYN_EQ_BAND_PARAMS, DYN_EQ_BYPASS, DynEqBand, DynEqField, DynEqMode,
+    DynEqType,
 };
 pub use eq::{EQ_BAND_COUNT, EQ_BAND_PARAMS, EqBand, EqChannel, EqField, FilterType, Slope};
 pub use state::EngineState;
@@ -169,6 +174,7 @@ pub enum ModuleId {
     Output,
     Compressor,
     Limiter,
+    DynamicEq,
 }
 
 /// Complete description of one automatable parameter.
@@ -203,7 +209,8 @@ pub mod ids {
     //! Numbering (ADR 0002 §3.1), permanent once shipped:
     //! 1–99 global and output, 100–199 EQ header, EQ band `n` (0-based)
     //! at `1000 + 16·n + field`, later modules in blocks of 1000
-    //! (compressor 2000…, limiter 3000…, ADR 0004 §3.1).
+    //! (compressor 2000…, limiter 3000…, ADR 0004 §3.1; dynamic EQ
+    //! 4000…, ADR 0006 §3.1).
 
     pub const OUTPUT_GAIN: u32 = 1;
     pub const GLOBAL_BYPASS: u32 = 2;
@@ -216,11 +223,22 @@ pub mod ids {
     pub const EQ_BYPASS: u32 = 100;
     pub const EQ_BAND_BASE: u32 = 1000;
     pub const EQ_BAND_STRIDE: u32 = 16;
+    /// Dynamic EQ band `n` (0-based) at `4000 + 16·n + field`; the
+    /// header after the bands (ADR 0006 §3.1).
+    pub const DYN_EQ_BAND_BASE: u32 = 4000;
+    pub const DYN_EQ_BYPASS: u32 = 4900;
 
     /// Host id of `field` (see [`crate::EqField`]) in 0-based EQ band `band`.
     #[must_use]
     pub const fn eq_band(band: u32, field: u32) -> u32 {
         EQ_BAND_BASE + EQ_BAND_STRIDE * band + field
+    }
+
+    /// Host id of `field` (see [`crate::DynEqField`]) in 0-based dynamic
+    /// EQ band `band`.
+    #[must_use]
+    pub const fn dyn_eq_band(band: u32, field: u32) -> u32 {
+        DYN_EQ_BAND_BASE + EQ_BAND_STRIDE * band + field
     }
 }
 
@@ -277,8 +295,11 @@ const COMP_FIRST: usize = EQ_FIRST + EQ_BAND_COUNT * EQ_BAND_PARAMS;
 const LIMITER_FIRST: usize = COMP_FIRST + COMP_PARAMS;
 const CHAIN_SLOT_FIRST: usize = LIMITER_FIRST + LIMITER_PARAMS;
 
+const DYN_EQ_FIRST: usize = CHAIN_SLOT_FIRST + CHAIN_SLOTS;
+const DYN_EQ_BANDS_FIRST: usize = DYN_EQ_FIRST + 1;
+
 /// Number of parameters.
-pub const PARAM_COUNT: usize = CHAIN_SLOT_FIRST + CHAIN_SLOTS;
+pub const PARAM_COUNT: usize = DYN_EQ_BANDS_FIRST + DYN_EQ_BAND_COUNT * DYN_EQ_BAND_PARAMS;
 
 const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     let mut out = [OUTPUT_GAIN; PARAM_COUNT];
@@ -310,6 +331,16 @@ const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     while n < CHAIN_SLOTS {
         out[CHAIN_SLOT_FIRST + n] = chain::SLOTS[n];
         n += 1;
+    }
+    out[DYN_EQ_FIRST] = DYN_EQ_BYPASS;
+    let mut b = 0;
+    while b < DYN_EQ_BAND_COUNT {
+        let mut f = 0;
+        while f < DYN_EQ_BAND_PARAMS {
+            out[DYN_EQ_BANDS_FIRST + b * DYN_EQ_BAND_PARAMS + f] = dyneq::BANDS[b][f];
+            f += 1;
+        }
+        b += 1;
     }
     out
 }
@@ -355,6 +386,21 @@ impl ParamId {
         assert!(slot < CHAIN_SLOTS, "chain slot out of range");
         #[allow(clippy::cast_possible_truncation)]
         Self((CHAIN_SLOT_FIRST + slot) as u16)
+    }
+
+    /// Dynamic EQ bypass.
+    #[allow(clippy::cast_possible_truncation)]
+    pub const DYN_EQ_BYPASS: Self = Self(DYN_EQ_FIRST as u16);
+
+    /// Parameter `field` of 0-based dynamic EQ band `band`.
+    ///
+    /// # Panics
+    /// If `band >= DYN_EQ_BAND_COUNT` (at compile time in const contexts).
+    #[must_use]
+    pub const fn dyn_eq(band: usize, field: DynEqField) -> Self {
+        assert!(band < DYN_EQ_BAND_COUNT, "dynamic EQ band out of range");
+        #[allow(clippy::cast_possible_truncation)]
+        Self((DYN_EQ_BANDS_FIRST + band * DYN_EQ_BAND_PARAMS + field as usize) as u16)
     }
 
     /// Limiter parameter `field`.

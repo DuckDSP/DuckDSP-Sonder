@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use mastering_analysis::AnalysisShared;
 use mastering_protocol::{
-    CHAIN_SLOTS, ChainOrder, CompField, EngineState, EqField, LimiterField, PARAM_SCHEMA_VERSION,
-    ParamId, ids,
+    CHAIN_SLOTS, ChainOrder, CompField, DynEqField, EngineState, EqField, LimiterField,
+    PARAM_SCHEMA_VERSION, ParamId, ids,
 };
 use truce::core::custom_state::{PersistField, StateCursor, StateField};
 use truce::params::FloatParamReadF64;
@@ -725,6 +725,368 @@ pub struct EqBand8 {
     pub channel: EnumParam<EqChannelParam>,
 }
 
+/// Dynamic EQ shape, in protocol order (`DynEqType`).
+#[derive(ParamEnum)]
+pub enum DynEqTypeParam {
+    #[name = "Bell"]
+    Bell,
+    #[name = "Low Shelf"]
+    LowShelf,
+    #[name = "High Shelf"]
+    HighShelf,
+}
+
+/// Dynamic EQ mode, in protocol order (`DynEqMode`).
+#[derive(ParamEnum)]
+pub enum DynEqModeParam {
+    #[name = "Above"]
+    Above,
+    #[name = "Below"]
+    Below,
+}
+
+/// Dynamic EQ header (ADR 0006 §3.1), host id 4900.
+#[derive(Params)]
+pub struct DynEqParams {
+    #[param(id = 0, name = "Dyn EQ Bypass", flags = "automatable")]
+    pub bypass: BoolParam,
+}
+
+/// One dynamic EQ band. Local ids are the protocol's field offsets
+/// (`DynEqField`), host id `4000 + 16·band + local`; generated once per
+/// band like the EQ bands.
+#[derive(Params)]
+pub struct DynEqBand1 {
+    #[param(id = 0, name = "Dyn EQ 1 On", flags = "automatable")]
+    pub enabled: BoolParam,
+
+    #[param(id = 1, name = "Dyn EQ 1 Type", default = 0)]
+    pub kind: EnumParam<DynEqTypeParam>,
+
+    #[param(
+        id = 2,
+        name = "Dyn EQ 1 Freq",
+        range = "log(20, 20000)",
+        default = 200.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub freq: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "Dyn EQ 1 Q",
+        range = "log(0.1, 18)",
+        default = 1.0,
+        smooth = "none"
+    )]
+    pub q: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "Dyn EQ 1 Threshold",
+        range = "linear(-60, 0)",
+        default = -24.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub threshold: FloatParam,
+
+    #[param(
+        id = 5,
+        name = "Dyn EQ 1 Ratio",
+        range = "log(1, 10)",
+        default = 2.0,
+        smooth = "none"
+    )]
+    pub ratio: FloatParam,
+
+    #[param(
+        id = 6,
+        name = "Dyn EQ 1 Range",
+        range = "linear(-18, 18)",
+        default = -6.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub range: FloatParam,
+
+    #[param(id = 7, name = "Dyn EQ 1 Mode", default = 0)]
+    pub mode: EnumParam<DynEqModeParam>,
+
+    #[param(
+        id = 8,
+        name = "Dyn EQ 1 Attack",
+        range = "log(0.1, 100)",
+        default = 5.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub attack: FloatParam,
+
+    #[param(
+        id = 9,
+        name = "Dyn EQ 1 Release",
+        range = "log(5, 2000)",
+        default = 100.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub release: FloatParam,
+
+    #[param(id = 10, name = "Dyn EQ 1 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
+}
+
+#[derive(Params)]
+pub struct DynEqBand2 {
+    #[param(id = 0, name = "Dyn EQ 2 On", flags = "automatable")]
+    pub enabled: BoolParam,
+
+    #[param(id = 1, name = "Dyn EQ 2 Type", default = 0)]
+    pub kind: EnumParam<DynEqTypeParam>,
+
+    #[param(
+        id = 2,
+        name = "Dyn EQ 2 Freq",
+        range = "log(20, 20000)",
+        default = 800.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub freq: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "Dyn EQ 2 Q",
+        range = "log(0.1, 18)",
+        default = 1.0,
+        smooth = "none"
+    )]
+    pub q: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "Dyn EQ 2 Threshold",
+        range = "linear(-60, 0)",
+        default = -24.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub threshold: FloatParam,
+
+    #[param(
+        id = 5,
+        name = "Dyn EQ 2 Ratio",
+        range = "log(1, 10)",
+        default = 2.0,
+        smooth = "none"
+    )]
+    pub ratio: FloatParam,
+
+    #[param(
+        id = 6,
+        name = "Dyn EQ 2 Range",
+        range = "linear(-18, 18)",
+        default = -6.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub range: FloatParam,
+
+    #[param(id = 7, name = "Dyn EQ 2 Mode", default = 0)]
+    pub mode: EnumParam<DynEqModeParam>,
+
+    #[param(
+        id = 8,
+        name = "Dyn EQ 2 Attack",
+        range = "log(0.1, 100)",
+        default = 5.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub attack: FloatParam,
+
+    #[param(
+        id = 9,
+        name = "Dyn EQ 2 Release",
+        range = "log(5, 2000)",
+        default = 100.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub release: FloatParam,
+
+    #[param(id = 10, name = "Dyn EQ 2 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
+}
+
+#[derive(Params)]
+pub struct DynEqBand3 {
+    #[param(id = 0, name = "Dyn EQ 3 On", flags = "automatable")]
+    pub enabled: BoolParam,
+
+    #[param(id = 1, name = "Dyn EQ 3 Type", default = 0)]
+    pub kind: EnumParam<DynEqTypeParam>,
+
+    #[param(
+        id = 2,
+        name = "Dyn EQ 3 Freq",
+        range = "log(20, 20000)",
+        default = 3000.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub freq: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "Dyn EQ 3 Q",
+        range = "log(0.1, 18)",
+        default = 1.0,
+        smooth = "none"
+    )]
+    pub q: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "Dyn EQ 3 Threshold",
+        range = "linear(-60, 0)",
+        default = -24.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub threshold: FloatParam,
+
+    #[param(
+        id = 5,
+        name = "Dyn EQ 3 Ratio",
+        range = "log(1, 10)",
+        default = 2.0,
+        smooth = "none"
+    )]
+    pub ratio: FloatParam,
+
+    #[param(
+        id = 6,
+        name = "Dyn EQ 3 Range",
+        range = "linear(-18, 18)",
+        default = -6.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub range: FloatParam,
+
+    #[param(id = 7, name = "Dyn EQ 3 Mode", default = 0)]
+    pub mode: EnumParam<DynEqModeParam>,
+
+    #[param(
+        id = 8,
+        name = "Dyn EQ 3 Attack",
+        range = "log(0.1, 100)",
+        default = 5.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub attack: FloatParam,
+
+    #[param(
+        id = 9,
+        name = "Dyn EQ 3 Release",
+        range = "log(5, 2000)",
+        default = 100.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub release: FloatParam,
+
+    #[param(id = 10, name = "Dyn EQ 3 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
+}
+
+#[derive(Params)]
+pub struct DynEqBand4 {
+    #[param(id = 0, name = "Dyn EQ 4 On", flags = "automatable")]
+    pub enabled: BoolParam,
+
+    #[param(id = 1, name = "Dyn EQ 4 Type", default = 0)]
+    pub kind: EnumParam<DynEqTypeParam>,
+
+    #[param(
+        id = 2,
+        name = "Dyn EQ 4 Freq",
+        range = "log(20, 20000)",
+        default = 7000.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub freq: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "Dyn EQ 4 Q",
+        range = "log(0.1, 18)",
+        default = 1.0,
+        smooth = "none"
+    )]
+    pub q: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "Dyn EQ 4 Threshold",
+        range = "linear(-60, 0)",
+        default = -24.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub threshold: FloatParam,
+
+    #[param(
+        id = 5,
+        name = "Dyn EQ 4 Ratio",
+        range = "log(1, 10)",
+        default = 2.0,
+        smooth = "none"
+    )]
+    pub ratio: FloatParam,
+
+    #[param(
+        id = 6,
+        name = "Dyn EQ 4 Range",
+        range = "linear(-18, 18)",
+        default = -6.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub range: FloatParam,
+
+    #[param(id = 7, name = "Dyn EQ 4 Mode", default = 0)]
+    pub mode: EnumParam<DynEqModeParam>,
+
+    #[param(
+        id = 8,
+        name = "Dyn EQ 4 Attack",
+        range = "log(0.1, 100)",
+        default = 5.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub attack: FloatParam,
+
+    #[param(
+        id = 9,
+        name = "Dyn EQ 4 Release",
+        range = "log(5, 2000)",
+        default = 100.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub release: FloatParam,
+
+    #[param(id = 10, name = "Dyn EQ 4 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
+}
+
 /// Sonder's full parameter set.
 #[derive(Params)]
 pub struct SonderParams {
@@ -773,6 +1135,16 @@ pub struct SonderParams {
     /// Phase 4 (ADR 0006): after the limiter, in protocol order.
     #[nested(base = 4)]
     pub slots: ChainSlotParams,
+    #[nested(base = 4900)]
+    pub dyn_eq: DynEqParams,
+    #[nested(base = 4000)]
+    pub dyn_band1: DynEqBand1,
+    #[nested(base = 4016)]
+    pub dyn_band2: DynEqBand2,
+    #[nested(base = 4032)]
+    pub dyn_band3: DynEqBand3,
+    #[nested(base = 4048)]
+    pub dyn_band4: DynEqBand4,
 
     /// Saved with the host state so a later protocol version can
     /// migrate projects written by this one (see [`SchemaVersionCell`]).
@@ -972,6 +1344,31 @@ impl SonderParams {
         {
             s.set(ParamId::chain_slot(slot), f64::from(p.index()));
         }
+        s.set(
+            ParamId::DYN_EQ_BYPASS,
+            f64::from(u8::from(self.dyn_eq.bypass.value())),
+        );
+        macro_rules! read_dyn_band {
+            ($($index:literal => $field:ident),* $(,)?) => {$({
+                let b = &self.$field;
+                for (field, value) in [
+                    (DynEqField::Enabled, f64::from(u8::from(b.enabled.value()))),
+                    (DynEqField::Type, f64::from(b.kind.index())),
+                    (DynEqField::Freq, plain(&b.freq)),
+                    (DynEqField::Q, plain(&b.q)),
+                    (DynEqField::Threshold, plain(&b.threshold)),
+                    (DynEqField::Ratio, plain(&b.ratio)),
+                    (DynEqField::Range, plain(&b.range)),
+                    (DynEqField::Mode, f64::from(b.mode.index())),
+                    (DynEqField::Attack, plain(&b.attack)),
+                    (DynEqField::Release, plain(&b.release)),
+                    (DynEqField::Channel, f64::from(b.channel.index())),
+                ] {
+                    s.set(ParamId::dyn_eq($index, field), value);
+                }
+            })*};
+        }
+        read_dyn_band!(0 => dyn_band1, 1 => dyn_band2, 2 => dyn_band3, 3 => dyn_band4);
         s
     }
 }
