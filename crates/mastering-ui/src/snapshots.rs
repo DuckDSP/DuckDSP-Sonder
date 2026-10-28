@@ -10,6 +10,8 @@
 //! automation, not the host's undo, not a preset the host loads), and an
 //! undo puts back only the parameters its gesture changed.
 
+use std::collections::VecDeque;
+
 use mastering_protocol::{EngineState, ParamId};
 
 use crate::ParamAccess;
@@ -43,7 +45,7 @@ pub struct Snapshots {
     other: Option<EngineState>,
     /// Whether B is live.
     b_live: bool,
-    undo: Vec<Step>,
+    undo: VecDeque<Step>,
     redo: Vec<Step>,
     /// State at the last settle: the "before" of the next change.
     committed: Option<EngineState>,
@@ -61,6 +63,12 @@ impl Snapshots {
     #[must_use]
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
+    }
+
+    /// Undo steps held.
+    #[must_use]
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
     }
 
     #[must_use]
@@ -92,15 +100,15 @@ impl Snapshots {
 
     fn record(&mut self, step: Step) {
         if self.undo.len() == UNDO_DEPTH {
-            self.undo.remove(0);
+            self.undo.pop_front();
         }
-        self.undo.push(step);
+        self.undo.push_back(step);
         self.redo.clear();
     }
 
     /// Go back one step.
     pub fn undo(&mut self, params: &dyn ParamAccess) {
-        if let Some(step) = self.undo.pop() {
+        if let Some(step) = self.undo.pop_back() {
             step.apply(params, true);
             self.redo.push(step);
             // The restore is not a new step.
@@ -111,7 +119,7 @@ impl Snapshots {
     pub fn redo(&mut self, params: &dyn ParamAccess) {
         if let Some(step) = self.redo.pop() {
             step.apply(params, false);
-            self.undo.push(step);
+            self.undo.push_back(step);
             self.committed = None;
         }
     }
@@ -135,5 +143,44 @@ impl Snapshots {
     /// Copy the live slot into the other one (A→B, or B→A when B is live).
     pub fn copy_to_other(&mut self, now: &EngineState) {
         self.other = Some(*now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mastering_protocol::ParamId;
+
+    /// Applies nothing: the steps are driven through `settle`.
+    struct Null;
+    impl ParamAccess for Null {
+        fn get_plain(&self, _: ParamId) -> f64 {
+            0.0
+        }
+        fn begin_edit(&self, _: ParamId) {}
+        fn set_plain(&self, _: ParamId, _: f64) {}
+        fn end_edit(&self, _: ParamId) {}
+        fn request_resize(&self, _: u32, _: u32) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn the_undo_stack_keeps_the_last_hundred_steps() {
+        let mut s = Snapshots::default();
+        let mut state = EngineState::default();
+        s.settle(&state);
+        for i in 0..UNDO_DEPTH + 20 {
+            s.touch();
+            state.set(ParamId::OUTPUT_GAIN, -0.1 * (i + 1) as f64);
+            s.settle(&state);
+        }
+        assert_eq!(s.undo_len(), UNDO_DEPTH);
+        // The oldest steps went first: the oldest kept starts at step 20.
+        let oldest = s.undo.front().unwrap();
+        assert!((oldest.before.get(ParamId::OUTPUT_GAIN) + 2.0).abs() < 1e-9);
+        s.undo(&Null);
+        assert_eq!(s.undo_len(), UNDO_DEPTH - 1);
+        assert!(s.can_redo());
     }
 }
