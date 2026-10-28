@@ -15,6 +15,7 @@ pub mod state;
 
 pub use api::{
     AppliedChange, Catalog, ChangeError, ParamChange, ParamValue, apply_changes, catalog, diff,
+    host_value,
 };
 pub use dynamics::{
     COMP_PARAMS, ChainOrder, CompField, CompressorSettings, Detection, LIMITER_PARAMS,

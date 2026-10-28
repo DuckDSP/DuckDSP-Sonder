@@ -291,10 +291,58 @@ pub fn resolve(spec: &ParamSpec, value: &ParamValue) -> Result<f64, ChangeError>
     }
 }
 
+/// `plain` as the host will hold it. AU parameter values are `Float32`
+/// in plain units, and the plugin sets them through its normalized range,
+/// so a value the agent picks (say −1.3 dB) comes back from Logic as the
+/// nearest `f32`, after the normalize / denormalize round trip.
+/// Snapping every change here (ADR 0005 É9, coordinator's decision) keeps
+/// the agent's state, its renders and its presets equal, bit for bit, to
+/// what the plugin plays. Values already representable are unchanged,
+/// as are booleans and choices.
+#[must_use]
+pub fn host_value(spec: &ParamSpec, plain: f64) -> f64 {
+    let ParamKind::Float { min, max, .. } = spec.kind else {
+        return plain;
+    };
+    let to_f32 = |v: f64| {
+        #[allow(clippy::cast_possible_truncation)]
+        let mut x = v as f32;
+        // Rounding must not leave the range.
+        if f64::from(x) > max {
+            x = f32::from_bits(x.to_bits() - u32::from(x > 0.0) + u32::from(x < 0.0));
+        } else if f64::from(x) < min {
+            x = f32::from_bits(x.to_bits() + u32::from(x > 0.0) - u32::from(x < 0.0));
+        }
+        f64::from(x)
+    };
+    // The plugin keeps the f64 that denormalize gives back and tells the
+    // host the f32 of it; the host then stores and sends back that f32.
+    // Pick the nearest f32 for which both agree, so the value survives the
+    // round trip whichever one is played (with a log taper that can be a
+    // few dozen f32 steps away: about 1e-5 relative, far below hearing).
+    let stable = |x: f64| spec.kind.denormalize(spec.kind.normalize(x)).to_bits() == x.to_bits();
+    let x = to_f32(plain);
+    if stable(x) {
+        return x;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let bits = (x as f32).to_bits();
+    for d in 1..=256u32 {
+        for c in [bits.wrapping_add(d), bits.wrapping_sub(d)] {
+            let y = f64::from(f32::from_bits(c));
+            if (min..=max).contains(&y) && stable(y) {
+                return y;
+            }
+        }
+    }
+    x
+}
+
 /// Apply `changes` to `state`, all or nothing. Every change is checked
 /// first; on any error the state is untouched and every error is
 /// returned. On success, returns one entry per change, in order (also
-/// for a value that did not change).
+/// for a value that did not change). Float values are stored as the host
+/// holds them ([`host_value`]).
 ///
 /// # Errors
 /// Every [`ChangeError`] found in the batch.
@@ -314,7 +362,7 @@ pub fn apply_changes(
             continue;
         }
         match resolve(id.spec(), &c.value) {
-            Ok(v) => resolved.push((id, v)),
+            Ok(v) => resolved.push((id, host_value(id.spec(), v))),
             Err(e) => errors.push(e),
         }
     }
