@@ -458,7 +458,9 @@ mod tests {
     fn phase2_params_are_tagged_v3_and_older_ones_are_not() {
         let slot = |p: &ParamSpec| p.key.starts_with("chain.slot");
         let v4 = |p: &ParamSpec| {
-            slot(p) || p.key.ends_with(".channel") || p.module == ModuleId::DynamicEq
+            slot(p)
+                || p.key.ends_with(".channel")
+                || matches!(p.module, ModuleId::DynamicEq | ModuleId::Multiband)
         };
         for p in ALL_PARAMS {
             let new = matches!(p.module, ModuleId::Compressor | ModuleId::Limiter);

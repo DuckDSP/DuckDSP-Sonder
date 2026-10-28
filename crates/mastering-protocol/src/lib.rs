@@ -13,6 +13,7 @@ pub mod chain;
 pub mod dynamics;
 pub mod dyneq;
 pub mod eq;
+pub mod multiband;
 pub mod state;
 
 pub use api::{
@@ -32,6 +33,10 @@ pub use dyneq::{
     DynEqType,
 };
 pub use eq::{EQ_BAND_COUNT, EQ_BAND_PARAMS, EqBand, EqChannel, EqField, FilterType, Slope};
+pub use multiband::{
+    MB_BAND_PARAMS, MB_BANDS, MB_CROSSOVERS, MB_HEADER_PARAMS, MbBand, MbBandCount, MbBandField,
+    MbField, MultibandSettings,
+};
 pub use state::EngineState;
 #[cfg(feature = "serde")]
 pub use state::{LoadedPreset, LoadedState, Preset, StateError};
@@ -175,6 +180,7 @@ pub enum ModuleId {
     Compressor,
     Limiter,
     DynamicEq,
+    Multiband,
 }
 
 /// Complete description of one automatable parameter.
@@ -210,7 +216,7 @@ pub mod ids {
     //! 1–99 global and output, 100–199 EQ header, EQ band `n` (0-based)
     //! at `1000 + 16·n + field`, later modules in blocks of 1000
     //! (compressor 2000…, limiter 3000…, ADR 0004 §3.1; dynamic EQ
-    //! 4000…, ADR 0006 §3.1).
+    //! 4000…, multiband 5000…, ADR 0006 §3.1).
 
     pub const OUTPUT_GAIN: u32 = 1;
     pub const GLOBAL_BYPASS: u32 = 2;
@@ -227,6 +233,10 @@ pub mod ids {
     /// header after the bands (ADR 0006 §3.1).
     pub const DYN_EQ_BAND_BASE: u32 = 4000;
     pub const DYN_EQ_BYPASS: u32 = 4900;
+    /// Multiband header at `5000 + field`, band `n` (0-based) at
+    /// `5100 + 16·n + field` (ADR 0006 §3.1).
+    pub const MB_BASE: u32 = 5000;
+    pub const MB_BAND_BASE: u32 = 5100;
 
     /// Host id of `field` (see [`crate::EqField`]) in 0-based EQ band `band`.
     #[must_use]
@@ -239,6 +249,13 @@ pub mod ids {
     #[must_use]
     pub const fn dyn_eq_band(band: u32, field: u32) -> u32 {
         DYN_EQ_BAND_BASE + EQ_BAND_STRIDE * band + field
+    }
+
+    /// Host id of `field` (see [`crate::MbBandField`]) in 0-based
+    /// multiband band `band`.
+    #[must_use]
+    pub const fn mb_band(band: u32, field: u32) -> u32 {
+        MB_BAND_BASE + EQ_BAND_STRIDE * band + field
     }
 }
 
@@ -298,8 +315,11 @@ const CHAIN_SLOT_FIRST: usize = LIMITER_FIRST + LIMITER_PARAMS;
 const DYN_EQ_FIRST: usize = CHAIN_SLOT_FIRST + CHAIN_SLOTS;
 const DYN_EQ_BANDS_FIRST: usize = DYN_EQ_FIRST + 1;
 
+const MB_FIRST: usize = DYN_EQ_BANDS_FIRST + DYN_EQ_BAND_COUNT * DYN_EQ_BAND_PARAMS;
+const MB_BANDS_FIRST: usize = MB_FIRST + MB_HEADER_PARAMS;
+
 /// Number of parameters.
-pub const PARAM_COUNT: usize = DYN_EQ_BANDS_FIRST + DYN_EQ_BAND_COUNT * DYN_EQ_BAND_PARAMS;
+pub const PARAM_COUNT: usize = MB_BANDS_FIRST + MB_BANDS * MB_BAND_PARAMS;
 
 const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     let mut out = [OUTPUT_GAIN; PARAM_COUNT];
@@ -338,6 +358,20 @@ const fn build_all() -> [ParamSpec; PARAM_COUNT] {
         let mut f = 0;
         while f < DYN_EQ_BAND_PARAMS {
             out[DYN_EQ_BANDS_FIRST + b * DYN_EQ_BAND_PARAMS + f] = dyneq::BANDS[b][f];
+            f += 1;
+        }
+        b += 1;
+    }
+    let mut f = 0;
+    while f < MB_HEADER_PARAMS {
+        out[MB_FIRST + f] = multiband::HEADER[f];
+        f += 1;
+    }
+    let mut b = 0;
+    while b < MB_BANDS {
+        let mut f = 0;
+        while f < MB_BAND_PARAMS {
+            out[MB_BANDS_FIRST + b * MB_BAND_PARAMS + f] = multiband::BANDS[b][f];
             f += 1;
         }
         b += 1;
@@ -401,6 +435,24 @@ impl ParamId {
         assert!(band < DYN_EQ_BAND_COUNT, "dynamic EQ band out of range");
         #[allow(clippy::cast_possible_truncation)]
         Self((DYN_EQ_BANDS_FIRST + band * DYN_EQ_BAND_PARAMS + field as usize) as u16)
+    }
+
+    /// Multiband header parameter `field`.
+    #[must_use]
+    pub const fn mb(field: MbField) -> Self {
+        #[allow(clippy::cast_possible_truncation)]
+        Self((MB_FIRST + field as usize) as u16)
+    }
+
+    /// Parameter `field` of 0-based multiband band `band`.
+    ///
+    /// # Panics
+    /// If `band >= MB_BANDS` (at compile time in const contexts).
+    #[must_use]
+    pub const fn mb_band(band: usize, field: MbBandField) -> Self {
+        assert!(band < MB_BANDS, "multiband band out of range");
+        #[allow(clippy::cast_possible_truncation)]
+        Self((MB_BANDS_FIRST + band * MB_BAND_PARAMS + field as usize) as u16)
     }
 
     /// Limiter parameter `field`.

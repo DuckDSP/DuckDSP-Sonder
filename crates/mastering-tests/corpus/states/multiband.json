@@ -1,0 +1,27 @@
+{
+  "schema_version": 4,
+  "params": {
+    "mb.bypass": 0,
+    "mb.band_count": 1,
+    "mb.xover1_hz": 120,
+    "mb.xover2_hz": 800,
+    "mb.xover3_hz": 6000,
+    "mb.detection": 1,
+    "mb.band1.threshold_db": -24,
+    "mb.band1.ratio": 3,
+    "mb.band1.attack_ms": 20,
+    "mb.band1.release_ms": 200,
+    "mb.band1.makeup_db": 2,
+    "mb.band2.threshold_db": -30,
+    "mb.band2.ratio": 2,
+    "mb.band3.threshold_db": -28,
+    "mb.band3.ratio": 2.5,
+    "mb.band3.attack_ms": 5,
+    "mb.band3.release_ms": 100,
+    "mb.band4.threshold_db": -36,
+    "mb.band4.ratio": 4,
+    "mb.band4.attack_ms": 1,
+    "mb.band4.release_ms": 60,
+    "mb.band4.makeup_db": 1.5
+  }
+}
