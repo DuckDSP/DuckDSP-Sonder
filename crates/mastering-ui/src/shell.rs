@@ -29,7 +29,9 @@ pub(crate) fn draw(
     let p = ui.painter().clone();
     gradient_v(&p, full, color::BG, Color32::from_rgb(0x07, 0x0B, 0x11));
     let l = MockLayout::new(full);
-    header(ui, &p, l.header, params, st);
+    // Its own clip, so its shapes form their own mesh: the main one
+    // stays smaller and is not regrown (and copied) every frame.
+    header(ui, &p.with_clip_rect(l.header), l.header, params, st);
     chain(ui, &p, l.chain, params, analysis.sample_rate, st);
     panel(&p, l.editor);
     editor(ui, &p, l.editor, params, analysis, st);
@@ -58,6 +60,7 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
     );
 
     preset_browser(ui, p, r, params, st);
+    ab_and_undo(ui, p, st.browser[2].right() + space::M, y, params, st);
 
     let h = 34.0;
     let zoom_r = Rect::from_min_size(
@@ -242,6 +245,75 @@ fn preset_browser(
                 ui.close();
             }
         });
+}
+
+/// A/B slots, copy to the other slot, and the editor's undo / redo.
+/// Every restore is one host gesture (see [`crate::snapshots`]).
+fn ab_and_undo(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    left: f32,
+    y: f32,
+    params: &dyn ParamAccess,
+    st: &mut UiState,
+) {
+    let h = 34.0;
+    let ab = Rect::from_min_size(pos2(left, y - h / 2.0), vec2(76.0, h));
+    let mut x = ab.right() + space::S;
+    let mut next = |w: f32| {
+        let b = Rect::from_min_size(pos2(x, y - h / 2.0), vec2(w, h));
+        x = b.right() + space::S;
+        b
+    };
+    let (copy, undo, redo) = (next(52.0), next(56.0), next(56.0));
+    st.header_buttons = [ab, copy, undo, redo];
+
+    let id = ui.id().with("sonder-ab");
+    let snaps = &st.snapshots;
+    let b_live = snaps.b_live();
+    let resp_ab = ui
+        .interact(ab, id.with(0), Sense::click())
+        .on_hover_text("Comparer deux réglages (bascule sans clic)");
+    let resp_copy = ui
+        .interact(copy, id.with(1), Sense::click())
+        .on_hover_text(if b_live {
+            "Copier B dans A"
+        } else {
+            "Copier A dans B"
+        });
+    let resp_undo = ui
+        .interact(undo, id.with(2), Sense::click())
+        .on_hover_text("Annuler le dernier geste de l'éditeur (Cmd+Z : historique de Logic)");
+    let resp_redo = ui
+        .interact(redo, id.with(3), Sense::click())
+        .on_hover_text("Rétablir");
+    crate::paint::segmented(p, ab, &["A", "B"], usize::from(b_live), color::EQ);
+    pill(
+        p,
+        copy,
+        if b_live { "B→A" } else { "A→B" },
+        false,
+        color::EQ,
+    );
+    pill(p, undo, "Undo", false, color::EQ);
+    pill(p, redo, "Redo", false, color::EQ);
+    for (r, on) in [(undo, snaps.can_undo()), (redo, snaps.can_redo())] {
+        if !on {
+            p.rect_filled(r, radius::CONTROL, color::BG.gamma_multiply(0.6));
+        }
+    }
+
+    let clicked = [&resp_ab, &resp_copy, &resp_undo, &resp_redo].map(|r| r.clicked());
+    if clicked.iter().any(|&c| c) {
+        let now = crate::presets::read_state(params);
+        let snaps = &mut st.snapshots;
+        match clicked {
+            [true, ..] => snaps.switch(params, &now),
+            [_, true, ..] => snaps.copy_to_other(&now),
+            [_, _, true, _] => snaps.undo(params),
+            _ => snaps.redo(params),
+        }
+    }
 }
 
 // --- Chain ------------------------------------------------------------------
