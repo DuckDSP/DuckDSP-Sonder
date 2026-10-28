@@ -1,4 +1,4 @@
-//! sonder-measure IN.wav [--json] [--dual-mono]
+//! sonder-measure IN.wav [--json] [--dual-mono] [--full]
 //!
 //! Measurement report of IN (ADR 0004 §3.3): integrated loudness, loudness
 //! range, maximum momentary and short-term loudness (BS.1770-4, EBU R128),
@@ -7,27 +7,35 @@
 //! --json. A mono file is measured as BS.1770 measures it (one channel);
 //! --dual-mono measures it as it plays on a stereo bus instead (the same
 //! signal on both channels, 3 LU louder).
+//!
+//! --full prints the whole-file analysis as JSON (ADR 0005 É3): the same
+//! report under `levels`, plus the average spectrum, band energies, stereo
+//! image and 3 s sections. A mono file is then analyzed as it plays on a
+//! stereo bus.
 
 use std::process::ExitCode;
 
-use mastering_renderer::{Report, measure_file, read_wav_channels};
+use mastering_renderer::{Report, analyze, measure_file, read_wav_channels};
 
-const USAGE: &str = "usage: sonder-measure IN.wav [--json] [--dual-mono]";
+const USAGE: &str = "usage: sonder-measure IN.wav [--json] [--dual-mono] [--full]";
 
 struct Args {
     input: String,
     json: bool,
     dual_mono: bool,
+    full: bool,
 }
 
 fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut positional = Vec::new();
     let mut json = false;
     let mut dual_mono = false;
+    let mut full = false;
     for a in it {
         match a.as_str() {
             "--json" => json = true,
             "--dual-mono" => dual_mono = true,
+            "--full" => full = true,
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with('-') => return Err(format!("unknown option: {s}")),
             _ => positional.push(a),
@@ -40,6 +48,7 @@ fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
         input,
         json,
         dual_mono,
+        full,
     })
 }
 
@@ -98,6 +107,11 @@ fn text(r: &Report) -> String {
 fn run(args: &Args) -> Result<(), String> {
     let (audio, sr, channels) =
         read_wav_channels(&args.input).map_err(|e| format!("{}: {e}", args.input))?;
+    if args.full {
+        let json = serde_json::to_string_pretty(&analyze(&audio, sr)).map_err(|e| e.to_string())?;
+        println!("{json}");
+        return Ok(());
+    }
     let report = measure_file(&audio, sr, channels, args.dual_mono);
     if args.json {
         let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
