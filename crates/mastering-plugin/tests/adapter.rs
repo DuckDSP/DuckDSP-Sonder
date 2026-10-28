@@ -900,6 +900,112 @@ mod realtime {
         assert!(a.meters.take().in_peak[0] > 0.0);
     }
 
+    /// UI-thread access for the editor stand-in below: plain values
+    /// straight from the parameters, edits written like the host would.
+    struct Direct(std::sync::Arc<mastering_plugin::SonderParams>);
+
+    impl mastering_ui::ParamAccess for Direct {
+        fn get_plain(&self, id: ParamId) -> f64 {
+            self.0.to_state().get(id)
+        }
+        fn begin_edit(&self, _: ParamId) {}
+        fn set_plain(&self, id: ParamId, plain: f64) {
+            self.0.set_plain(id.spec().host_id, plain);
+        }
+        fn end_edit(&self, _: ParamId) {}
+        fn request_resize(&self, _: u32, _: u32) -> bool {
+            false
+        }
+    }
+
+    /// É10: the real editor drawing frames on its own thread (reading
+    /// the rings and meters, writing parameters, changing pages) while
+    /// the audio thread processes: the audio side still allocates and
+    /// locks nothing.
+    #[test]
+    fn audio_with_the_editor_drawing_allocates_nothing() {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let frames = std::sync::Arc::new(AtomicU32::new(0));
+        let (stop_ui, frames_ui, frames_wait) = (stop.clone(), frames.clone(), frames.clone());
+        // Frames drawn when audio starts and when it ends.
+        let at_start = std::sync::Arc::new(AtomicU32::new(0));
+        let at_end = std::sync::Arc::new(AtomicU32::new(0));
+        let (start_w, end_w, frames_end) = (at_start.clone(), at_end.clone(), frames.clone());
+        let ui = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let ui_slot = ui.clone();
+        let result = truce_test::assert_realtime_clean(move || {
+            let r = driver!(Plugin)
+                .sample_rate(SR)
+                .channels(2)
+                .block_size(512)
+                .duration(Duration::from_secs(60))
+                .input(InputSource::Constant(0.5))
+                .setup(move |p, _| {
+                    let params = truce_core::export::PluginExport::params_arc(p);
+                    let handle = std::thread::spawn(move || {
+                        let ctx = egui::Context::default();
+                        let mut st = mastering_ui::UiState::default();
+                        let mut reader = mastering_ui::AnalysisReader::new(params.analysis.clone());
+                        let host = Direct(params.clone());
+                        let mut t = 0.0;
+                        while !stop_ui.load(Ordering::Relaxed) {
+                            t += 1.0 / 60.0;
+                            let n = frames_ui.fetch_add(1, Ordering::Relaxed);
+                            st.page = mastering_ui::Page::ALL[(n as usize / 10) % 3];
+                            mastering_ui::ParamAccess::set_plain(
+                                &host,
+                                ParamId::OUTPUT_GAIN,
+                                f64::from(n % 7) - 3.0,
+                            );
+                            let view = reader.frame(t);
+                            let input = egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(1100.0, 660.0),
+                                )),
+                                time: Some(t),
+                                ..Default::default()
+                            };
+                            let _ = ctx
+                                .run_ui(input, |ui| mastering_ui::draw(ui, &host, &view, &mut st));
+                            if st.take_meter_reset() {
+                                reader.reset();
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                    });
+                    *ui_slot.lock().unwrap() = Some(handle);
+                    // Audio starts once the editor is drawing, and runs
+                    // long enough (offline, faster than real time) for
+                    // frames to land in the middle of it.
+                    while frames_wait.load(Ordering::Relaxed) < 5 {
+                        std::thread::yield_now();
+                    }
+                    start_w.store(frames_wait.load(Ordering::Relaxed), Ordering::Relaxed);
+                })
+                .run();
+            end_w.store(frames_end.load(Ordering::Relaxed), Ordering::Relaxed);
+            r
+        });
+        stop.store(true, Ordering::Relaxed);
+        if let Some(h) = ui.lock().unwrap().take() {
+            h.join().expect("editor thread");
+        }
+        // Frames drawn while audio was processing, not before or after.
+        let during = at_end.load(Ordering::Relaxed) - at_start.load(Ordering::Relaxed);
+        assert!(
+            during >= 20,
+            "the editor drew {during} frames during the audio"
+        );
+        let a = &result.plugin.params().analysis;
+        assert!(
+            a.pre.written() > 0,
+            "the rings were fed: the editor's heartbeat reached the audio side"
+        );
+    }
+
     /// The compressor and the limiter running and limiting (8x detection
     /// switched on and off, the limiter bypassed and woken up, which
     /// replays its delay line) at 96 kHz: nothing allocates or locks.
@@ -1022,19 +1128,26 @@ fn output_is_late_by_the_reported_latency() {
 }
 
 /// É10: the editor zoom is saved with the project, and a project
-/// written before it (no `ui_scale` entry) opens at 100 %.
+/// written before it (version only) opens at 100 %, whatever the
+/// instance had.
 #[test]
 fn editor_zoom_is_saved_with_the_state() {
     let plugin = Plugin::create();
-    assert_eq!(plugin.params().ui_scale.get(), 1.0);
-    plugin.params().ui_scale.set(1.5);
+    assert_eq!(plugin.params().schema_version.ui_scale(), 1.0);
+    plugin.params().schema_version.set_ui_scale(1.5);
     let saved = truce_core::state::snapshot_plugin(&plugin);
 
     let mut other = Plugin::create();
     truce_core::state::restore_plugin(&mut other, &saved).expect("state loads");
-    assert_eq!(other.params().ui_scale.get(), 1.5);
+    assert_eq!(other.params().schema_version.ui_scale(), 1.5);
 
-    let mut old = Plugin::create();
-    truce_core::state::restore_plugin(&mut old, &phase1_state(0.0)).expect("phase 1 state loads");
-    assert_eq!(old.params().ui_scale.get(), 1.0);
+    // Into an instance at 150 %: the old state brings it back to 100 %.
+    truce_core::state::restore_plugin(&mut other, &phase1_state(0.0)).expect("phase 1 state loads");
+    assert_eq!(other.params().schema_version.ui_scale(), 1.0);
+
+    // A corrupt zoom reads as 100 %.
+    other.params().schema_version.set_ui_scale(f32::NAN);
+    assert_eq!(other.params().schema_version.ui_scale(), 1.0);
+    other.params().schema_version.set_ui_scale(-2.0);
+    assert_eq!(other.params().schema_version.ui_scale(), 1.0);
 }

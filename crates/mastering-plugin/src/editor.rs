@@ -51,23 +51,44 @@ impl ParamAccess for HostParams<'_> {
     }
 
     fn saved_scale(&self) -> f32 {
-        self.0.params().ui_scale.get()
+        self.0.params().schema_version.ui_scale()
     }
 
     fn save_scale(&self, scale: f32) {
-        self.0.params().ui_scale.set(scale);
+        self.0.params().schema_version.set_ui_scale(scale);
+    }
+}
+
+/// Editor state and the last host context. VST3 and AU keep the editor
+/// across a window close, so a drag cut by a close is ended by the next
+/// frame's safety net (`mastering_ui::draw`: edits open, no button
+/// down). This `Drop` covers the last case: the plugin destroyed with
+/// the window open mid-drag.
+struct Session {
+    st: UiState,
+    ctx: Option<PluginContext<SonderParams>>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(ctx) = &self.ctx {
+            self.st.end_open_edits(&HostParams(ctx));
+        }
     }
 }
 
 pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
-    let mut st = UiState::default();
+    let mut session = Session {
+        st: UiState::default(),
+        ctx: None,
+    };
     let mut reader: Option<AnalysisReader> = None;
     let shared = params.analysis.clone();
     let (min_w, min_h) = mastering_ui::size_for_scale(MIN_SCALE);
     let (max_w, max_h) = mastering_ui::size_for_scale(MAX_SCALE);
     // Open at the size saved with the project (clamped to the zoom
     // range, so never under the minimum of the truce-au resize patch).
-    let initial = mastering_ui::size_for_scale(params.ui_scale.get());
+    let initial = mastering_ui::size_for_scale(params.schema_version.ui_scale());
     let mut themed = false;
     EguiEditor::new(params, initial, move |ui, ctx| {
         if !std::mem::replace(&mut themed, true) {
@@ -78,9 +99,13 @@ pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
         let reader = reader.get_or_insert_with(|| AnalysisReader::new(shared.clone()));
         let now = ui.input(|i| i.time);
         let view = reader.frame(now);
-        mastering_ui::draw(ui, &HostParams(ctx), &view, &mut st);
+        let st = &mut session.st;
+        mastering_ui::draw(ui, &HostParams(ctx), &view, st);
         if st.take_meter_reset() {
             reader.reset();
+        }
+        if session.ctx.is_none() {
+            session.ctx = Some(ctx.clone());
         }
     })
     .with_visuals(truce_egui::theme::dark())

@@ -77,6 +77,10 @@ struct Harness {
     time: f64,
     /// Audio side, when a test feeds one.
     reader: Option<AnalysisReader>,
+    /// Window size, in points.
+    screen: egui::Vec2,
+    /// Display density (physical pixels per point at 100 %).
+    density: f32,
 }
 
 impl Harness {
@@ -88,20 +92,24 @@ impl Harness {
             st: UiState::default(),
             time: 0.0,
             reader: None,
+            screen: vec2(BASE_W as f32, BASE_H as f32),
+            density: 1.0,
         }
     }
 
     fn frame(&mut self, host: &Host, events: Vec<Event>) {
         self.time += 1.0 / 60.0;
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                Pos2::ZERO,
-                vec2(BASE_W as f32, BASE_H as f32),
-            )),
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
             time: Some(self.time),
             events,
             ..Default::default()
         };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(self.density);
         let st = &mut self.st;
         let view = self
             .reader
@@ -485,7 +493,7 @@ fn double_click_with_all_bands_on_says_why_nothing_happens() {
     host.clear();
     h.double_click(&host, at);
     assert!(host.calls().is_empty(), "{:?}", host.calls());
-    assert!(h.st.notice().is_some_and(|m| m.contains("8 bandes")));
+    assert!(h.st.notice().is_some_and(|m| m.contains("8 bands")));
     // The message goes away by itself.
     h.time += 3.0;
     h.idle(&host, 1);
@@ -769,29 +777,273 @@ fn no_text_is_smaller_than_10_px_at_the_smallest_zoom() {
 #[test]
 #[ignore = "benchmark"]
 fn editor_frame_cost() {
+    // SONDER_BENCH_PAGE=Eq (or Compressor, Limiter) measures one page,
+    // e.g. under callgrind.
+    let only = std::env::var("SONDER_BENCH_PAGE").ok();
+    let batches: u32 = std::env::var("SONDER_BENCH_BATCHES")
+        .ok()
+        .and_then(|b| b.parse().ok())
+        .unwrap_or(10);
     for page in Page::ALL {
+        if only.as_ref().is_some_and(|o| *o != format!("{page:?}")) {
+            continue;
+        }
         let host = Host::new();
         let mut h = Harness::new();
         h.st.page = page;
         h.idle(&host, 5);
-        let frames = 300;
-        let start = std::time::Instant::now();
-        for i in 0..frames {
-            let input = RawInput {
-                screen_rect: Some(full()),
-                time: Some(1.0 + f64::from(i) / 60.0),
-                ..Default::default()
-            };
-            let st = &mut h.st;
-            let out = h
-                .ctx
-                .run_ui(input, |ui| draw(ui, &host, &AnalysisView::default(), st));
-            std::hint::black_box(h.ctx.tessellate(out.shapes, out.pixels_per_point));
+        // Best of ten batches: the machine's noise only adds time.
+        let frames = 100;
+        let mut us = f64::INFINITY;
+        for batch in 0..batches {
+            let start = std::time::Instant::now();
+            for i in 0..frames {
+                let input = RawInput {
+                    screen_rect: Some(full()),
+                    time: Some(1.0 + f64::from(batch * frames + i) / 60.0),
+                    ..Default::default()
+                };
+                let st = &mut h.st;
+                let out = h
+                    .ctx
+                    .run_ui(input, |ui| draw(ui, &host, &AnalysisView::default(), st));
+                std::hint::black_box(h.ctx.tessellate(out.shapes, out.pixels_per_point));
+            }
+            us = us.min(start.elapsed().as_secs_f64() * 1e6 / f64::from(frames));
         }
-        let us = start.elapsed().as_secs_f64() * 1e6 / f64::from(frames);
         println!(
             "editor frame, {page:?}: {us:.0} µs ({:.2}% of a core at 60 frames/s)",
             us * 60.0 / 1e4
         );
     }
+}
+
+#[test]
+fn size_for_scale_never_gives_an_empty_window() {
+    assert_eq!(size_for_scale(f32::NAN), (BASE_W, BASE_H));
+    assert_eq!(size_for_scale(f32::INFINITY), (BASE_W, BASE_H));
+    assert_eq!(size_for_scale(f32::NEG_INFINITY), (BASE_W, BASE_H));
+    assert_eq!(size_for_scale(0.0), size_for_scale(MIN_SCALE));
+    assert_eq!(size_for_scale(100.0), size_for_scale(2.0));
+}
+
+/// Closing the editor mid-drag: the glue ends the open edit, so the
+/// host is never left inside a gesture.
+#[test]
+fn closing_mid_drag_ends_the_open_edit() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let at = output_gain_rect(full()).left_center() + vec2(30.0, 0.0);
+    h.press(&host, at);
+    for i in 1..=5 {
+        h.frame(
+            &host,
+            vec![Event::PointerMoved(at - vec2(0.0, 4.0 * i as f32))],
+        );
+    }
+    let id = ParamId::OUTPUT_GAIN;
+    assert_eq!(h.st.open_edits(), &[id]);
+    host.clear();
+    h.st.end_open_edits(&host);
+    assert_eq!(host.calls(), vec![Call::End(id)]);
+    assert!(h.st.open_edits().is_empty());
+}
+
+/// The window closes mid-drag and reopens (a new egui context, the
+/// editor state kept): the first frame ends the edit; a normal release
+/// ends it once only.
+#[test]
+fn a_gesture_without_its_release_is_ended_once() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let at = output_gain_rect(full()).left_center() + vec2(30.0, 0.0);
+    let id = ParamId::OUTPUT_GAIN;
+
+    h.drag(&host, at, at - vec2(0.0, 20.0));
+    let ends = host.calls().iter().filter(|c| **c == Call::End(id)).count();
+    assert_eq!(ends, 1);
+
+    host.clear();
+    h.press(&host, at);
+    for i in 1..=5 {
+        h.frame(
+            &host,
+            vec![Event::PointerMoved(at - vec2(0.0, 4.0 * i as f32))],
+        );
+    }
+    h.ctx = egui::Context::default();
+    mastering_ui::theme::apply(&h.ctx, truce_font::JETBRAINS_MONO);
+    h.idle(&host, 2);
+    let calls = host.calls();
+    assert_eq!(calls.first(), Some(&Call::Begin(id)));
+    assert_eq!(
+        calls.iter().filter(|c| **c == Call::End(id)).count(),
+        1,
+        "{calls:?}"
+    );
+    assert!(h.st.open_edits().is_empty());
+    // Ended by the end-of-frame safety net, exactly once.
+    assert_eq!(h.st.safety_net_ends(), 1);
+}
+
+#[test]
+fn a_knob_drag_is_one_gesture_on_its_parameter() {
+    let host = Host::new();
+    enable(&host, 2);
+    let mut h = Harness::new();
+    h.st.selected_band = 2;
+    h.idle(&host, 2);
+    host.clear();
+    let id = ParamId::eq(2, EqField::Gain);
+    let k = h.st.control_rect(id, false).expect("gain knob drawn");
+    // Up by a quarter of the travel: +¼ of the range from 0 dB.
+    h.drag(&host, k.center(), k.center() - vec2(0.0, 50.0));
+    let calls = host.calls();
+    assert_eq!(calls.first(), Some(&Call::Begin(id)));
+    assert_eq!(calls.last(), Some(&Call::End(id)));
+    assert!(
+        calls[1..calls.len() - 1]
+            .iter()
+            .all(|c| matches!(c, Call::Set(i, _) if *i == id))
+    );
+    let (min, max) = id.spec().kind.bounds();
+    let want = (max - min) / 4.0;
+    assert!(
+        (host.get_plain(id) - want).abs() < 1e-6,
+        "{}",
+        host.get_plain(id)
+    );
+    assert!(h.st.open_edits().is_empty());
+
+    // Double-click on the value box: back to the default, one edit.
+    host.clear();
+    let b = h.st.control_rect(id, true).expect("gain box drawn");
+    h.double_click(&host, b.center());
+    let d = id.spec().kind.default_plain();
+    assert_eq!(host.get_plain(id), d);
+    assert_eq!(
+        host.calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Begin(_)))
+            .count(),
+        host.calls()
+            .iter()
+            .filter(|c| matches!(c, Call::End(_)))
+            .count()
+    );
+}
+
+#[test]
+fn controls_a_band_type_does_not_use_are_inert() {
+    let host = Host::new();
+    enable(&host, 0);
+    host.state.borrow_mut().set(
+        ParamId::eq(0, EqField::Type),
+        FilterType::HighPass as u32 as f64,
+    );
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    host.clear();
+    for f in [EqField::Gain, EqField::Q] {
+        let k = h.st.control_rect(ParamId::eq(0, f), false).unwrap();
+        h.drag(&host, k.center(), k.center() - vec2(0.0, 60.0));
+    }
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+}
+
+#[test]
+fn pills_select_switch_and_add_bands() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    host.clear();
+    // Click: select, no edit.
+    h.click(&host, h.st.pill_rect(5).center());
+    assert_eq!(h.st.selected_band, 5);
+    assert!(host.calls().is_empty());
+    // Double-click: on, one edit.
+    h.double_click(&host, h.st.pill_rect(5).center());
+    let on = ParamId::eq(5, EqField::Enabled);
+    assert_eq!(host.get_plain(on), 1.0);
+    assert_eq!(
+        host.calls()
+            .iter()
+            .filter(|c| **c == Call::Begin(on))
+            .count(),
+        1
+    );
+    // "+": first unused band, a bell at 1 kHz, selected.
+    host.clear();
+    h.click(
+        &host,
+        h.st.pill_rect(mastering_protocol::EQ_BAND_COUNT).center(),
+    );
+    assert_eq!(h.st.selected_band, 0);
+    assert_eq!(host.get_plain(ParamId::eq(0, EqField::Enabled)), 1.0);
+    assert_eq!(host.get_plain(ParamId::eq(0, EqField::Freq)), 1_000.0);
+    assert_eq!(
+        host.get_plain(ParamId::eq(0, EqField::Type)),
+        FilterType::Bell as u32 as f64
+    );
+}
+
+#[test]
+fn the_grid_is_built_once_per_size_and_zoom() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 10);
+    enable(&host, 3);
+    h.idle(&host, 10);
+    assert_eq!(h.st.grid_builds(), 1);
+    // A bigger window, then another pixel density: the grid is built
+    // again while the zoom settles (a few frames), then not any more.
+    let mut before = h.st.grid_builds();
+    for change in 0..2 {
+        if change == 0 {
+            h.screen = vec2(BASE_W as f32 * 1.5, BASE_H as f32 * 1.5);
+        } else {
+            h.density = 2.0;
+        }
+        h.idle(&host, 10);
+        let settled = h.st.grid_builds();
+        assert!(settled > before, "change {change}: not rebuilt");
+        h.idle(&host, 10);
+        assert_eq!(
+            h.st.grid_builds(),
+            settled,
+            "change {change}: rebuilt at rest"
+        );
+        before = settled;
+    }
+}
+
+#[test]
+fn range_shows_a_dash_until_there_is_an_integrated_loudness() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let input = RawInput {
+        screen_rect: Some(full()),
+        time: Some(10.0),
+        ..Default::default()
+    };
+    let st = &mut h.st;
+    let out = h
+        .ctx
+        .run_ui(input, |ui| draw(ui, &host, &AnalysisView::default(), st));
+    let texts: Vec<String> = text_sizes(&out.shapes)
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect();
+    // The last "Range": the loudness row (the first is the EQ header).
+    let at = texts.iter().rposition(|s| s == "Range").expect("Range row");
+    // The row's value is drawn right after its label.
+    assert_eq!(texts[at + 1], "–", "{:?}", &texts[at..at + 3]);
+    assert!(
+        texts
+            .iter()
+            .all(|s| !s.contains("NaN") && !s.contains("inf"))
+    );
 }

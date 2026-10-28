@@ -438,12 +438,7 @@ fn editor(
     child.set_clip_rect(body);
     match st.page {
         Page::Eq => {
-            panels::band_panel(&mut child, params, st);
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show_inside(&mut child, |ui| {
-                    eq_view::graph(ui, params, analysis.spectrum.as_ref(), st);
-                });
+            eq_view::page(ui, p, r, title_y, params, analysis.spectrum.as_ref(), st);
         }
         Page::Compressor => panels::comp_controls(&mut child, params),
         Page::Limiter => panels::limiter_controls(&mut child, params),
@@ -607,7 +602,12 @@ fn meters(
         ),
         (
             "Range",
-            format!("{:.1}", m.loudness_range_lu),
+            // No range before there is an integrated loudness.
+            if m.integrated_lufs.is_finite() {
+                format!("{:.1}", m.loudness_range_lu)
+            } else {
+                format_level(f32::NAN)
+            },
             "LU",
             color::TEXT,
         ),

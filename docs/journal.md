@@ -269,3 +269,12 @@
   - Captures de l'éditeur réel dans `docs/design/phase2/editor/`.
   - Coût d'une frame d'éditeur (Linux, release) : EQ 237 µs, compresseur 109 µs, limiteur 80 µs.
   - Audio inchangé : le corpus strict passe sans re-bless.
+
+- É10b : EQ restylé comme dans la maquette, et suivis de la revue d'É10a.
+  - Graphe : grille et libellés des axes hors du tracé, spectre discret, remplissage par bande, courbe totale lumineuse, nœuds avec halo. La grille est tessellée une seule fois (clé : rect du tracé et zoom) ; les remplissages et la courbe aussi, reconstruits seulement quand les bandes, la sélection, le bypass ou le zoom changent. Les gestes du graphe ne changent pas.
+  - Pastilles de bandes (clic : sélection ; double-clic : marche/arrêt ; « + » : première bande libre en cloche à 1 kHz) et panneau de détail : icône de forme (clic : marche/arrêt), menus type et pente, boutons Fréquence / Q / Gain avec cases de valeur. Un réglage que le type n'utilise pas est inerte.
+  - Contrôles partagés dans `controls.rs` : un glisser = une édition hôte (begin au clic, end au relâchement), molette et double-clic (valeur par défaut) = une édition chacun. Chaque bouton rotatif est tessellé une fois par aspect.
+  - Suivis : un zoom NaN ou absent redonne 100 % (le zoom est maintenant écrit avec la version de schéma, donc un état de phase 1 repart à 1,0) ; fermer l'éditeur pendant un glisser termine l'édition ouverte ; « Range » affiche « – » sans signal ; test rt-paranoid avec l'éditeur qui dessine pendant le traitement audio.
+  - Coût d'une frame, mesuré en instructions sous callgrind (`scripts/callgrind-editor.sh`, détail dans `docs/perf/e10b-callgrind.md`) : page EQ à 1,22 M instructions par frame contre 1,19 M sur main (1,02×). La première version était à 1,53 M : pastilles sans clip, maillage des courbes à sommets partagés et décimé, un seul halo, boutons rotatifs à 24 segments tessellés ensemble, grille et courbes fusionnées dans un seul maillage qui ouvre sa propre primitive (le tessellateur ne le recopie plus).
+  - En-tête du panneau comme dans la maquette (Analyzer Pre + Post, Range ±24 dB), en affichage seul : ces réglages sont fixes pour l'instant.
+  - Audio inchangé : le corpus strict passe sans re-bless.
