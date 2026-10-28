@@ -63,6 +63,10 @@ par `sonder-measure` (−1,0049 dBTP), dans la tolérance.
   pas pour des pics inter-échantillons au-delà de 0,45 fs.
 - Automatisation : un changement peut s'appliquer jusqu'à 31 échantillons
   en avance (ADR 0002 §3.5).
+- Automatisation : au début d'un bounce, le plugin part de l'état hérité
+  de Logic (le dernier état joué), pas de la valeur automatisée à la
+  mesure 1 ; le fondu sans clic occupe les ~8 premières ms (accepté par le
+  coordinateur, pas de nouveau bounce).
 - L'éditeur coûte environ 10 % d'instructions de plus par frame depuis
   É11b (boutons A/B et Undo de l'en-tête), accepté par le coordinateur.
 
@@ -72,3 +76,5 @@ par `sonder-measure` (−1,0049 dBTP), dans la tolérance.
 - Détection 8× seulement près du plafond.
 - Cmd+Z vers l'hôte (patch de baseview).
 - Réglages des presets d'usine à affiner à l'écoute.
+- `scripts/phase2-validation.sh check` : option pour ignorer les ~20
+  premières ms du test d'automatisation.
