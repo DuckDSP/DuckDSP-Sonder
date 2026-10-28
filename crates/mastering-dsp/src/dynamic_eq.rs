@@ -382,6 +382,10 @@ impl Band {
             self.release
         };
         let env = k_env * self.env + (1.0 - k_env) * target;
+        // Never past the range as it is now: lowering the range (or
+        // crossing zero) pulls the gain with it, smoothly, since the
+        // range itself is smoothed.
+        let env = env.min(range.abs());
         self.env = if env < FLUSH { 0.0 } else { env };
 
         let k = if range.abs() < MIN_RANGE_DB {
@@ -393,6 +397,8 @@ impl Band {
             * fade
             * wet;
         let (ea, eb) = self.eq.process_sample(a, b);
+        self.eq.flush_denormals(FLUSH);
+        self.det.flush_denormals(FLUSH);
         let ya = a + k * (ea - a);
         match self.shape.channel {
             EqChannel::Stereo => (ya, b + k * (eb - b)),

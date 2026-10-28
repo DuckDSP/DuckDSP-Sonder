@@ -359,3 +359,60 @@ fn off_and_bypassed_are_bit_exact() {
     run(&mut d, &l[..4800], &r[..4800], 256);
     assert!(run(&mut d, &l, &r, 256) == (l.clone(), r.clone()));
 }
+
+#[test]
+fn gain_never_exceeds_the_current_range() {
+    // Range automated down, up past its maximum change, and across zero:
+    // the gain stays within the (smoothed) range and never jumps.
+    let sr = 48_000.0;
+    let x = sine(4 * 48_000, sr, 1000.0, 0.5);
+    for (mode, from, to) in [
+        (DynEqMode::Above, -18.0, -3.0),
+        (DynEqMode::Above, 18.0, 3.0),
+        (DynEqMode::Above, -12.0, 12.0),
+        (DynEqMode::Below, 12.0, -12.0),
+    ] {
+        let p = DynEqBand {
+            threshold_db: if mode == DynEqMode::Above { -60.0 } else { 0.0 },
+            ratio: 10.0,
+            range_db: from,
+            mode,
+            attack_ms: 1.0,
+            release_ms: 2000.0,
+            ..off()
+        };
+        let mut d = dyn_eq(sr, &on(p));
+        let quiet = sine(48_000, sr, 1000.0, 1e-4);
+        let warm = if mode == DynEqMode::Above { &x } else { &quiet };
+        run(&mut d, warm, warm, 512);
+        assert!((f64::from(d.gain_db()[0]) - from).abs() < 0.1, "{from}");
+        d.set_band(
+            0,
+            &DynEqBand {
+                enabled: true,
+                range_db: to,
+                ..p
+            },
+        );
+        // The range ramps over its smoothing time (20 ms): read the gain
+        // and the range bound at every sample.
+        let ramp = 960.0;
+        let mut prev = f64::from(d.gain_db()[0]);
+        for (i, &v) in warm.iter().take(96_000).enumerate() {
+            let (mut l, mut r) = ([v], [v]);
+            d.process(&mut l, &mut r);
+            let g = f64::from(d.gain_db()[0]);
+            let t = (i as f64 + 1.0).min(ramp) / ramp;
+            let bound = (from + t * (to - from)).abs();
+            assert!(
+                g.abs() <= bound + 1e-3,
+                "{from} -> {to} at {i}: {g} vs {bound}"
+            );
+            assert!(
+                (g - prev).abs() < 0.1,
+                "{from} -> {to} jumps at {i}: {prev} -> {g}"
+            );
+            prev = g;
+        }
+    }
+}

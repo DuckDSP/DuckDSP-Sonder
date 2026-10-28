@@ -95,6 +95,17 @@ impl Biquad {
         self.c
     }
 
+    /// Set state values smaller than `floor` in magnitude to zero (no
+    /// subnormal numbers on a decaying tail).
+    #[inline]
+    pub fn flush_denormals(&mut self, floor: f64) {
+        for v in self.s1.iter_mut().chain(self.s2.iter_mut()) {
+            if v.abs() < floor {
+                *v = 0.0;
+            }
+        }
+    }
+
     pub fn reset(&mut self) {
         self.s1 = [0.0; 2];
         self.s2 = [0.0; 2];
