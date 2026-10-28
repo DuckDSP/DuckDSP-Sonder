@@ -739,12 +739,39 @@ impl Session {
         let out = render(&self.audio, sr, &self.state, &RenderOptions::default());
         let dir = self.dir.join("exports");
         fs::create_dir_all(&dir).map_err(io(&dir))?;
-        let n = fs::read_dir(&dir).map_err(io(&dir))?.count() + 1;
+        // A non-finite sample (NaN, inf) in the source is played as
+        // silence by the engine; one in the render would be written as
+        // silence. Either way the master would hide it: refuse.
+        for (what, a) in [("source", &self.audio), ("render", &out)] {
+            if let Some(i) = a.left.iter().chain(&a.right).position(|v| !v.is_finite()) {
+                return Err(AgentError::Invalid(format!(
+                    "the {what} has a non-finite sample (index {i}): nothing exported"
+                )));
+            }
+        }
+        // Next number after the highest one there, so deleting an old
+        // export never makes a new one reuse a number.
+        let n = fs::read_dir(&dir)
+            .map_err(io(&dir))?
+            .filter_map(|e| {
+                let name = e.ok()?.file_name().to_string_lossy().into_owned();
+                let (_, tail) = name.rsplit_once("-master-")?;
+                tail.get(..3)?.parse::<u32>().ok()
+            })
+            .max()
+            .unwrap_or(0)
+            + 1;
         let kind = match format {
             ExportFormat::Float32 => "float".to_string(),
             f => format!("{}bit", f.bits()),
         };
         let path = dir.join(format!("{}-master-{n:03}-{kind}.wav", slug(&self.name)));
+        // Reserve the name: an existing file is never overwritten.
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(io(&path))?;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         write_master(&path, &out, sr as u32, format).map_err(|e| AgentError::Audio {
             path: path.clone(),
