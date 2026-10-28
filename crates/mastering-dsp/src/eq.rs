@@ -5,8 +5,17 @@
 //! sample of a ramp only. Discrete changes (filter type, slope) crossfade
 //! between the old and the new filter; band on/off and module bypass
 //! crossfade with the dry signal. Latency is zero.
+//!
+//! Mid/side (ADR 0006, É2): each band acts on its own channel, in band
+//! order. A mid or side band encodes `m = (l + r)/2`, `s = (l − r)/2`,
+//! filters one of them and decodes `l = m + s`, `r = m − s`; the other one
+//! passes untouched. A stereo band filters left and right as before, so
+//! an EQ without mid or side bands is unchanged to the bit. A change of
+//! channel crossfades like a change of shape.
 
-use mastering_protocol::{EQ_BAND_COUNT, EQ_BYPASS, EqBand, EqField, FilterType, ParamId, Slope};
+use mastering_protocol::{
+    EQ_BAND_COUNT, EQ_BYPASS, EqBand, EqChannel, EqField, FilterType, ParamId, Slope,
+};
 
 use crate::StereoProcessor;
 use crate::biquad::{BandDesign, Biquad, MAX_SECTIONS, design};
@@ -19,17 +28,19 @@ use crate::smoother::LinearSmoother;
 struct Shape {
     kind: FilterType,
     slope: Slope,
+    channel: EqChannel,
 }
 
 impl Shape {
-    fn of(kind: FilterType, slope: Slope) -> Self {
+    fn of(p: &EqBand) -> Self {
         Self {
-            kind,
-            slope: if kind.uses_slope() {
-                slope
+            kind: p.kind,
+            slope: if p.kind.uses_slope() {
+                p.slope
             } else {
                 Slope::Db12
             },
+            channel: p.channel,
         }
     }
 }
@@ -64,11 +75,31 @@ impl Cascade {
     }
 
     #[inline]
-    fn process(&mut self, mut l: f64, mut r: f64) -> (f64, f64) {
+    fn run(&mut self, mut a: f64, mut b: f64) -> (f64, f64) {
         for s in &mut self.sections[..self.len] {
-            (l, r) = s.process_sample(l, r);
+            (a, b) = s.process_sample(a, b);
         }
-        (l, r)
+        (a, b)
+    }
+
+    /// Filter `(l, r)` on the shape's channel. For mid and side, the
+    /// second lane carries the untouched component through the sections
+    /// (its output is not used), so the work stays the same per band.
+    #[inline]
+    fn process(&mut self, l: f64, r: f64) -> (f64, f64) {
+        match self.shape.channel {
+            EqChannel::Stereo => self.run(l, r),
+            EqChannel::Mid => {
+                let (m, s) = (0.5 * (l + r), 0.5 * (l - r));
+                let (m, _) = self.run(m, s);
+                (m + s, m - s)
+            }
+            EqChannel::Side => {
+                let (m, s) = (0.5 * (l + r), 0.5 * (l - r));
+                let (s, _) = self.run(s, m);
+                (m + s, m - s)
+            }
+        }
     }
 }
 
@@ -94,7 +125,7 @@ struct Band {
 
 impl Band {
     fn new(index: usize, p: &EqBand) -> Self {
-        let shape = Shape::of(p.kind, p.slope);
+        let shape = Shape::of(p);
         Self {
             index,
             log_freq: LinearSmoother::new(p.freq_hz.ln()),
@@ -162,7 +193,7 @@ impl Band {
         self.log_freq.set_target(p.freq_hz.ln());
         self.gain_db.set_target(p.gain_db);
         self.log_q.set_target(p.q.ln());
-        let shape = Shape::of(p.kind, p.slope);
+        let shape = Shape::of(p);
         let was_off = self.is_off();
         if was_off {
             // Inaudible: change everything at once.
@@ -190,7 +221,7 @@ impl Band {
         self.gain_db.snap(p.gain_db);
         self.log_q.snap(p.q.ln());
         self.on.snap(if p.enabled { 1.0 } else { 0.0 });
-        self.active = Cascade::new(Shape::of(p.kind, p.slope));
+        self.active = Cascade::new(Shape::of(p));
         self.fade.snap(0.0);
         self.pending = None;
         self.update_coefs(sr);
@@ -272,6 +303,7 @@ fn sanitized(band: usize, p: &EqBand) -> EqBand {
         gain_db: s(EqField::Gain, p.gain_db),
         q: s(EqField::Q, p.q),
         slope: p.slope,
+        channel: p.channel,
     }
 }
 
@@ -380,8 +412,9 @@ impl StereoProcessor for ParametricEq {
     }
 }
 
-/// Response in dB of the given settings at `freq`, for the UI and tests.
-/// Pure: the UI never reads the audio object.
+/// Response in dB of the given settings at `freq`, every enabled band
+/// counted whatever its channel (one band's curve, or an EQ without mid
+/// or side bands). Pure: the UI never reads the audio object.
 #[must_use]
 pub fn eq_magnitude_db(bands: &[EqBand; EQ_BAND_COUNT], sample_rate: f64, freq: f64) -> f64 {
     bands
@@ -394,4 +427,21 @@ pub fn eq_magnitude_db(bands: &[EqBand; EQ_BAND_COUNT], sample_rate: f64, freq: 
             20.0 * d.magnitude(sample_rate, freq).log10()
         })
         .sum()
+}
+
+/// Response in dB at `freq` heard on the mid (`EqChannel::Mid`) or the
+/// side (`EqChannel::Side`) signal: the stereo bands plus the bands of
+/// that channel. `EqChannel::Stereo` counts the stereo bands only.
+#[must_use]
+pub fn eq_channel_magnitude_db(
+    bands: &[EqBand; EQ_BAND_COUNT],
+    sample_rate: f64,
+    freq: f64,
+    view: EqChannel,
+) -> f64 {
+    let mut only = *bands;
+    for b in &mut only {
+        b.enabled &= b.channel == EqChannel::Stereo || b.channel == view;
+    }
+    eq_magnitude_db(&only, sample_rate, freq)
 }

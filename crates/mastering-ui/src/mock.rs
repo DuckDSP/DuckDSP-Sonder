@@ -411,6 +411,7 @@ fn mock_bands() -> [EqBand; EQ_BAND_COUNT] {
         gain_db,
         q,
         slope,
+        channel: mastering_protocol::EqChannel::Stereo,
     };
     let off = EqBand {
         enabled: false,

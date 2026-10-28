@@ -137,6 +137,17 @@ pub enum ChainOrderParam {
     CompThenEq,
 }
 
+/// EQ band channel, in protocol order (`EqChannel`).
+#[derive(ParamEnum)]
+pub enum EqChannelParam {
+    #[name = "Stereo"]
+    Stereo,
+    #[name = "Mid"]
+    Mid,
+    #[name = "Side"]
+    Side,
+}
+
 /// Compressor detector, in protocol order.
 #[derive(ParamEnum)]
 pub enum DetectionParam {
@@ -401,6 +412,9 @@ pub struct EqBand1 {
 
     #[param(id = 5, name = "EQ 1 Slope", default = 1)]
     pub slope: EnumParam<SlopeParam>,
+
+    #[param(id = 6, name = "EQ 1 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
 }
 
 #[derive(Params)]
@@ -442,6 +456,9 @@ pub struct EqBand2 {
 
     #[param(id = 5, name = "EQ 2 Slope", default = 1)]
     pub slope: EnumParam<SlopeParam>,
+
+    #[param(id = 6, name = "EQ 2 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
 }
 
 #[derive(Params)]
@@ -483,6 +500,9 @@ pub struct EqBand3 {
 
     #[param(id = 5, name = "EQ 3 Slope", default = 1)]
     pub slope: EnumParam<SlopeParam>,
+
+    #[param(id = 6, name = "EQ 3 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
 }
 
 #[derive(Params)]
@@ -524,6 +544,9 @@ pub struct EqBand4 {
 
     #[param(id = 5, name = "EQ 4 Slope", default = 1)]
     pub slope: EnumParam<SlopeParam>,
+
+    #[param(id = 6, name = "EQ 4 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
 }
 
 #[derive(Params)]
@@ -565,6 +588,9 @@ pub struct EqBand5 {
 
     #[param(id = 5, name = "EQ 5 Slope", default = 1)]
     pub slope: EnumParam<SlopeParam>,
+
+    #[param(id = 6, name = "EQ 5 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
 }
 
 #[derive(Params)]
@@ -606,6 +632,9 @@ pub struct EqBand6 {
 
     #[param(id = 5, name = "EQ 6 Slope", default = 1)]
     pub slope: EnumParam<SlopeParam>,
+
+    #[param(id = 6, name = "EQ 6 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
 }
 
 #[derive(Params)]
@@ -647,6 +676,9 @@ pub struct EqBand7 {
 
     #[param(id = 5, name = "EQ 7 Slope", default = 1)]
     pub slope: EnumParam<SlopeParam>,
+
+    #[param(id = 6, name = "EQ 7 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
 }
 
 #[derive(Params)]
@@ -688,6 +720,9 @@ pub struct EqBand8 {
 
     #[param(id = 5, name = "EQ 8 Slope", default = 1)]
     pub slope: EnumParam<SlopeParam>,
+
+    #[param(id = 6, name = "EQ 8 Channel", default = 0)]
+    pub channel: EnumParam<EqChannelParam>,
 }
 
 /// Sonder's full parameter set.
@@ -789,6 +824,7 @@ const _: () = {
     assert!(EqField::Enabled as u32 == 0 && EqField::Type as u32 == 1);
     assert!(EqField::Freq as u32 == 2 && EqField::Gain as u32 == 3);
     assert!(EqField::Q as u32 == 4 && EqField::Slope as u32 == 5);
+    assert!(EqField::Channel as u32 == 6);
 };
 
 /// Target value of a float parameter, in f64 (truce exposes `value()`
@@ -885,6 +921,7 @@ impl SonderParams {
                     (EqField::Gain, plain(&b.gain)),
                     (EqField::Q, plain(&b.q)),
                     (EqField::Slope, f64::from(b.slope.index())),
+                    (EqField::Channel, f64::from(b.channel.index())),
                 ] {
                     s.set(ParamId::eq($index, field), value);
                 }

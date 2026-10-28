@@ -26,7 +26,7 @@ pub use dynamics::{
     COMP_PARAMS, CompField, CompressorSettings, Detection, LIMITER_PARAMS, LimiterField,
     LimiterSettings, TpOversampling,
 };
-pub use eq::{EQ_BAND_COUNT, EQ_BAND_PARAMS, EqBand, EqField, FilterType, Slope};
+pub use eq::{EQ_BAND_COUNT, EQ_BAND_PARAMS, EqBand, EqChannel, EqField, FilterType, Slope};
 pub use state::EngineState;
 #[cfg(feature = "serde")]
 pub use state::{LoadedPreset, LoadedState, Preset, StateError};
@@ -37,7 +37,8 @@ pub use state::{LoadedPreset, LoadedState, Preset, StateError};
 /// - 1: phase 0 (output gain, global bypass).
 /// - 2: phase 1 (EQ bypass, 8 EQ bands).
 /// - 3: phase 2 (chain order, compressor, limiter).
-/// - 4: phase 4 (chain slots replace `chain.order`; advanced modules).
+/// - 4: phase 4 (chain slots replace `chain.order`; EQ band channel;
+///   advanced modules).
 pub const PARAM_SCHEMA_VERSION: u32 = 4;
 
 /// Unit of a parameter's plain value.

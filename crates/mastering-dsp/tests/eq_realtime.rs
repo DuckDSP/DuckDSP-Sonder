@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mastering_dsp::{ParametricEq, StereoProcessor};
-use mastering_protocol::{EngineState, EqBand, FilterType, Slope};
+use mastering_protocol::{EngineState, EqBand, EqChannel, FilterType, Slope};
 
 struct Counting;
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
@@ -56,6 +56,7 @@ fn process_set_band_snap_and_reset_never_allocate() {
             gain_db: (i % 13) as f64 - 6.0,
             q: 0.3 + (i % 5) as f64,
             slope: Slope::ALL[i % 6],
+            channel: EqChannel::ALL[i % 3],
         };
         eq.set_band(i % 8, &b);
         eq.set_bypass(i % 50 == 49);

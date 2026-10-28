@@ -50,6 +50,7 @@ pub const STATES: &[(&str, &str)] = &[
         "master-chain",
         include_str!("../corpus/states/master-chain.json"),
     ),
+    ("eq-ms", include_str!("../corpus/states/eq-ms.json")),
 ];
 
 /// A named state: `"default"` or one of [`STATES`], optionally followed
@@ -333,6 +334,7 @@ pub fn cases() -> Vec<Case> {
     out.extend(more);
     out.extend(compressor_cases(&signals));
     out.extend(limiter_cases(&signals));
+    out.extend(phase4_cases(&signals));
     out
 }
 
@@ -470,6 +472,33 @@ fn limiter_cases(signals: &[(&str, Signal)]) -> Vec<Case> {
         (150_000, "limiter.auto_release", 0.0),
         (168_000, "global.bypass", 1.0),
         (180_000, "global.bypass", 0.0),
+    ];
+    out.push(automation);
+    out
+}
+
+/// Phase 4 cases (ADR 0006). É2: mid/side EQ bands (side low cut and
+/// high shelf, stereo low shelf, mid bell) on stereo signals, a mono and
+/// an anti-phase one (where mid and side bands must do nothing), and
+/// band channels changed while running.
+fn phase4_cases(signals: &[(&str, Signal)]) -> Vec<Case> {
+    let by_name = |n: &str| signals.iter().find(|(s, _)| *s == n).expect("signal").1;
+    let mut out = Vec::new();
+    for sig in ["pink", "loud-master", "sweep", "left-only", "anti-phase"] {
+        out.push(Case::new(&format!("{sig}/eq-ms"), by_name(sig), "eq-ms"));
+    }
+    out.push(Case::new("pink/eq-ms@96000", by_name("pink"), "eq-ms").at(96_000.0));
+    let mut automation = Case::new(
+        "loud-master/eq-ms-automation",
+        by_name("loud-master"),
+        "eq-ms",
+    );
+    automation.automation = vec![
+        (24_000, "eq.band3.channel", 0.0),
+        (48_123, "eq.band3.channel", 2.0),
+        (72_000, "eq.band1.channel", 0.0),
+        (96_001, "eq.band4.channel", 1.0),
+        (120_000, "eq.band1.channel", 2.0),
     ];
     out.push(automation);
     out

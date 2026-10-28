@@ -7,7 +7,7 @@
 //! consistent. The EQ curve is computed from the parameter values with
 //! the pure `mastering_dsp::eq_magnitude_db`.
 
-use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId, Slope};
+use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqChannel, EqField, FilterType, ParamId, Slope};
 
 mod analysis;
 mod comp_view;
@@ -301,6 +301,7 @@ pub fn read_band(params: &dyn ParamAccess, band: usize) -> EqBand {
         gain_db: get(EqField::Gain),
         q: get(EqField::Q),
         slope: Slope::from_plain(get(EqField::Slope)),
+        channel: EqChannel::from_plain(get(EqField::Channel)),
     }
 }
 

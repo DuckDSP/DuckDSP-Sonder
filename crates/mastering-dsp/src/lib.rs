@@ -19,7 +19,7 @@ pub mod true_peak;
 mod true_peak_x8;
 
 pub use compressor::Compressor;
-pub use eq::{ParametricEq, eq_magnitude_db};
+pub use eq::{ParametricEq, eq_channel_magnitude_db, eq_magnitude_db};
 pub use gain::GainStage;
 pub use limiter::TruePeakLimiter;
 pub use true_peak::TruePeakDetector;
