@@ -284,3 +284,10 @@
   - Historique de 6 s (entrée, sortie, réduction de gain) : 360 colonnes à 60 par seconde d'horloge UI, quel que soit le rythme des frames, sans allocation, dans `AnalysisReader` (le limiteur s'en servira en É10d).
   - Contrôles : seuil, ratio, knee, attaque, release, makeup, mix ; détection et stereo link dans l'en-tête ; filtre sidechain (marche/arrêt et fréquence).
   - Coût d'une frame : compresseur 119 µs (104 avant), EQ et limiteur inchangés. Corpus strict inchangé.
+
+- É10d : panneau du limiteur, comme dans la maquette. Fin d'É10.
+  - Historique de 6 s : niveau de sortie, niveau avant limitation (sortie + réduction de gain, en couleur du module là où il a été rabaissé), plafond en pointillés, réduction de gain pendue au plafond (0 à 12 dB).
+  - Contrôles : entrée, plafond, release, auto release, détection 4×/8× (aussi dans l'en-tête). L'infobulle du plafond et de la détection dit ce qui est garanti : un true peak au sens BS.1770 (mesure suréchantillonnée 4×).
+  - Lectures : réduction de gain actuelle et maximale sur l'historique, true peak de sortie depuis la dernière remise à zéro.
+  - Les anciennes lignes de réglages (`panels.rs`) sont supprimées. La carte du limiteur affiche « −1.0 dBTP » pour ne plus chevaucher « fixed ».
+  - Coût d'une frame : limiteur 96 µs (80 avant), EQ et compresseur inchangés. Corpus strict inchangé.

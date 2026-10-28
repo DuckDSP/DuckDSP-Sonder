@@ -1131,3 +1131,45 @@ fn history_fills_at_sixty_columns_a_second() {
     h.push(&loud, 3600.0);
     assert_eq!(h.iter().filter(|c| c.comp_gr_db == 4.0).count(), 1);
 }
+
+#[test]
+fn the_limiter_page_edits_its_own_parameters_in_single_gestures() {
+    use mastering_protocol::LimiterField;
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.st.page = Page::Limiter;
+    h.idle(&host, 2);
+    host.clear();
+    // Ceiling knob: one gesture, ceiling only.
+    let id = ParamId::limiter(LimiterField::Ceiling);
+    let k = h.st.control_rect(id, false).expect("ceiling knob");
+    h.drag(&host, k.center(), k.center() + vec2(0.0, 40.0));
+    let calls = host.calls();
+    assert_eq!(calls.first(), Some(&Call::Begin(id)));
+    assert_eq!(calls.last(), Some(&Call::End(id)));
+    assert!(host.get_plain(id) < -1.0);
+    // Auto release: one edit, off.
+    host.clear();
+    let ar = ParamId::limiter(LimiterField::AutoRelease);
+    h.click(&host, h.st.limiter_switch_rect(0).center());
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(ar), Call::Set(ar, 0.0), Call::End(ar)]
+    );
+    // 8× on the right half, one edit; clicking the lit half does nothing.
+    host.clear();
+    let tp = ParamId::limiter(LimiterField::TpOversampling);
+    let seg = h.st.limiter_switch_rect(1);
+    h.click(&host, seg.right_center() - vec2(10.0, 0.0));
+    h.click(&host, seg.right_center() - vec2(10.0, 0.0));
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(tp), Call::Set(tp, 1.0), Call::End(tp)]
+    );
+}
+
+#[test]
+fn the_ceiling_note_says_what_is_guaranteed() {
+    assert!(mastering_ui::CEILING_NOTE.contains("BS.1770"));
+    assert!(mastering_ui::CEILING_NOTE.contains("4×"));
+}
