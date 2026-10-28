@@ -13,6 +13,9 @@ use mastering_protocol::{EngineState, ParamId, Preset};
 
 use crate::ParamAccess;
 
+/// egui id source of the preset name field ("Save as").
+pub const NAME_FIELD: &str = "sonder-preset-name";
+
 /// Factory presets: file stem and JSON, in menu order. The first one is
 /// the default (Logic lists it first).
 pub const FACTORY_JSON: [(&str, &str); 5] = [

@@ -226,6 +226,7 @@ fn preset_browser(
             ui.horizontal(|ui| {
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut st.presets.save_name)
+                        .id(egui::Id::new(crate::presets::NAME_FIELD))
                         .hint_text("Nom du preset")
                         .desired_width(150.0),
                 );

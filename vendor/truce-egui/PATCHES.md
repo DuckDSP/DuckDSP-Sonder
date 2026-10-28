@@ -36,3 +36,30 @@ inopérants, ADR 0003) : chaque redimensionnement vient de l'éditeur
 à AppKit le temps de finir sa mise en page avant le premier rendu.
 
 À valider dans Logic (ADR 0004, É1). À proposer en amont avec le patch 1.
+
+## Patch 3 : les touches non utilisées reviennent à l'hôte (2026-10-28, É11c)
+
+Fichiers : `src/editor.rs` (fonction `key_goes_to_host`, champ
+`wants_keyboard`, branche `Event::Keyboard`).
+
+Problème signalé par Vincent dans Logic (É10, 28/10) : quand l'éditeur a
+le focus, Cmd+Z n'annule rien (le bouton Undo de Logic fonctionne). Cause :
+l'intégration renvoie `EventStatus::Captured` pour tout événement clavier,
+donc baseview ne le passe jamais à la superclasse de sa vue, et la chaîne
+des répondeurs d'AppKit (la fenêtre de Logic) ne le voit pas.
+
+Correctif : si aucun champ texte d'egui n'avait le clavier à la fin de la
+frame précédente (`egui_wants_keyboard_input`), l'événement est rendu à
+l'hôte (`Ignored`) sans être transmis à egui. Pendant la saisie d'une
+valeur ou d'un nom de preset, egui garde toutes les touches. L'éditeur de
+Sonder n'a pas de raccourci clavier propre. baseview fait passer `keyDown`,
+`keyUp` et `flagsChanged` par le même chemin : la règle est symétrique, et
+aucune touche ne reste enfoncée d'un côté (seul cas limite : le focus qui
+change entre l'appui et le relâchement, sans effet pratique).
+`performKeyEquivalent` n'est pas surchargé par baseview, donc AppKit le
+propose déjà à la fenêtre de l'hôte ; s'il le faut après le test dans
+Logic, le seul complément autorisé est de le laisser passer quand egui n'a
+pas le clavier. Test : `mastering-plugin/tests/keyboard.rs`.
+
+À valider dans Logic (Cmd+Z, Cmd+Maj+Z, barre d'espace). À proposer en
+amont avec les patchs 1 et 2.

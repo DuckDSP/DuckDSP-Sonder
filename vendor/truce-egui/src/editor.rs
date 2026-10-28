@@ -377,6 +377,16 @@ const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
 #[cfg(not(target_os = "macos"))]
 const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// Sonder patch 3: who gets a key event (key down, key up, modifier
+/// change alike, so no key is left half pressed on either side): while
+/// an egui text field has the keyboard, egui; otherwise the host (Cmd+Z
+/// for its undo, space for the transport): `Ignored` makes baseview hand
+/// the event to the view's superclass, up the AppKit responder chain.
+#[must_use]
+pub fn key_goes_to_host(egui_wants_keyboard: bool) -> bool {
+    !egui_wants_keyboard
+}
+
 struct EguiWindowHandler<P: Params + ?Sized> {
     ui: Arc<Mutex<Box<dyn EditorUi<P>>>>,
     context: PluginContext<P>,
@@ -396,6 +406,9 @@ struct EguiWindowHandler<P: Params + ?Sized> {
     #[cfg(target_os = "windows")]
     render_thread: Option<RenderThread>,
     pending_events: Vec<egui::Event>,
+    /// Sonder patch 3: a text field had the keyboard at the end of the
+    /// last frame. Otherwise key events go back to the host.
+    wants_keyboard: bool,
     modifiers: egui::Modifiers,
     start_time: std::time::Instant,
     size: (u32, u32),
@@ -748,6 +761,8 @@ impl<P: Params + ?Sized> EguiWindowHandler<P> {
                 .ui(ui, context);
         });
 
+        self.wants_keyboard = self.egui_ctx.egui_wants_keyboard_input();
+
         let repaint_delay = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
@@ -1098,6 +1113,11 @@ impl<P: Params + ?Sized + 'static> WindowHandler for EguiWindowHandler<P> {
                 Event::Keyboard(kb) => {
                     use keyboard_types::KeyState;
                     self.modifiers = convert_kb_modifiers(kb.modifiers);
+
+                    // Sonder patch 3 (see `key_goes_to_host`).
+                    if key_goes_to_host(self.wants_keyboard) {
+                        return EventStatus::Ignored;
+                    }
 
                     // Text input. Suppress Text events when Ctrl/Cmd is
                     // held - otherwise Ctrl+A/Ctrl+C/etc. would also insert
@@ -1530,6 +1550,7 @@ impl<P: Params + 'static> Editor for EguiEditor<P> {
                     #[cfg(target_os = "windows")]
                     render_thread,
                     pending_events: Vec::new(),
+                    wants_keyboard: false,
                     modifiers: egui::Modifiers::NONE,
                     start_time: std::time::Instant::now(),
                     size,
