@@ -10,7 +10,7 @@ mod support;
 use std::cell::RefCell;
 
 use egui::{Color32, Pos2, Rect, pos2, vec2};
-use mastering_protocol::{EngineState, EqField, FilterType, ParamId};
+use mastering_protocol::{CompField, EngineState, EqField, FilterType, ParamId};
 use mastering_ui::mock::{MOCK_H, MOCK_W, MockLayout, MockPage, draw_mock};
 use mastering_ui::theme::{self, color};
 use mastering_ui::{AnalysisView, BASE_H, BASE_W, Page, ParamAccess, UiState};
@@ -261,6 +261,14 @@ fn capture_editor(page: Page, zoom: f32) -> Canvas {
         set(EqField::Gain, gain);
         set(EqField::Q, q);
         set(EqField::Enabled, 1.0);
+    }
+    // Compressor on, gentle bus settings.
+    for (f, v) in [
+        (CompField::Bypass, 0.0),
+        (CompField::Threshold, -18.0),
+        (CompField::Makeup, 2.0),
+    ] {
+        values.set_plain(ParamId::comp(f), v);
     }
     let mut st = UiState::default();
     st.page = page;

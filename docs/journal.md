@@ -278,3 +278,9 @@
   - Coût d'une frame, mesuré en instructions sous callgrind (`scripts/callgrind-editor.sh`, détail dans `docs/perf/e10b-callgrind.md`) : page EQ à 1,22 M instructions par frame contre 1,19 M sur main (1,02×). La première version était à 1,53 M : pastilles sans clip, maillage des courbes à sommets partagés et décimé, un seul halo, boutons rotatifs à 24 segments tessellés ensemble, grille et courbes fusionnées dans un seul maillage qui ouvre sa propre primitive (le tessellateur ne le recopie plus).
   - En-tête du panneau comme dans la maquette (Analyzer Pre + Post, Range ±24 dB), en affichage seul : ces réglages sont fixes pour l'instant.
   - Audio inchangé : le corpus strict passe sans re-bless.
+
+- É10c : panneau du compresseur, comme dans la maquette.
+  - Courbe de transfert : `mastering_dsp::compressor::transfer_db`, la fonction du module (courbe statique, makeup, mix parallèle). Un test fait passer un niveau continu dans le compresseur et retrouve la courbe à 0,01 dB près. Le point lumineux suit le niveau d'entrée.
+  - Historique de 6 s (entrée, sortie, réduction de gain) : 360 colonnes à 60 par seconde d'horloge UI, quel que soit le rythme des frames, sans allocation, dans `AnalysisReader` (le limiteur s'en servira en É10d).
+  - Contrôles : seuil, ratio, knee, attaque, release, makeup, mix ; détection et stereo link dans l'en-tête ; filtre sidechain (marche/arrêt et fréquence).
+  - Coût d'une frame : compresseur 119 µs (104 avant), EQ et limiteur inchangés. Corpus strict inchangé.

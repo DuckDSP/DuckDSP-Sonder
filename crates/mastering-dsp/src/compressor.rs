@@ -53,6 +53,17 @@ pub fn static_curve_db(x: f64, t: f64, r: f64, w: f64) -> f64 {
     }
 }
 
+/// Steady-state output level (dB) for a steady detected input level
+/// `x` (dB): static curve, makeup and parallel mix, as `tick` applies
+/// them once the envelope has settled. Bypass is ignored (the curve of
+/// the module when on). Drawn by the editor's transfer curve.
+#[must_use]
+pub fn transfer_db(x: f64, p: &CompressorSettings) -> f64 {
+    let gr = x - static_curve_db(x, p.threshold_db, p.ratio, p.knee_db);
+    let gain = 10f64.powf((p.makeup_db - gr) / 20.0);
+    x + 20.0 * (1.0 - p.mix + p.mix * gain).max(1e-12).log10()
+}
+
 fn smoothing_ms(f: CompField) -> f64 {
     ParamId::comp(f).spec().smoothing_ms
 }
@@ -487,6 +498,46 @@ mod tests {
         assert!((at_t - (t + (1.0 / r - 1.0) * w / 8.0)).abs() < 1e-12);
         // Ratio 1: no compression.
         assert_eq!(static_curve_db(0.0, -20.0, 1.0, 6.0), 0.0);
+    }
+
+    /// The editor's curve is what the module does: a settled DC level
+    /// through the compressor (peak detection) comes out at `transfer_db`.
+    #[test]
+    fn transfer_curve_matches_the_processed_level() {
+        for (mix, makeup, knee) in [(1.0, 0.0, 6.0), (0.5, 4.0, 0.0), (0.8, 2.0, 12.0)] {
+            let p = CompressorSettings {
+                bypass: false,
+                threshold_db: -20.0,
+                ratio: 4.0,
+                attack_ms: 1.0,
+                release_ms: 20.0,
+                knee_db: knee,
+                makeup_db: makeup,
+                detection: Detection::Peak,
+                stereo_link: 1.0,
+                sc_hpf_on: false,
+                sc_hpf_hz: 100.0,
+                mix,
+            };
+            for x in [-40.0, -22.0, -20.0, -15.0, -6.0, 0.0] {
+                let mut c = Compressor::new();
+                c.prepare(48_000.0, 512);
+                c.snap(&p);
+                let a = 10f32.powf(x as f32 / 20.0);
+                let (mut l, mut r) = (vec![a; 512], vec![a; 512]);
+                for _ in 0..200 {
+                    l.fill(a);
+                    r.fill(a);
+                    c.process(&mut l, &mut r);
+                }
+                let out = 20.0 * f64::from(l[511]).log10();
+                let want = transfer_db(x, &p);
+                assert!(
+                    (out - want).abs() < 0.01,
+                    "mix {mix} makeup {makeup} knee {knee} x {x}: {out} vs {want}"
+                );
+            }
+        }
     }
 
     #[test]

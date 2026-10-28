@@ -25,6 +25,97 @@ pub struct AnalysisView<'a> {
     pub sample_rate: Option<f64>,
     pub meters: MeterDisplay,
     pub spectrum: Option<SpectrumView<'a>>,
+    /// Levels and gain reductions over the last [`HISTORY_SECONDS`].
+    pub history: Option<&'a History>,
+}
+
+/// Length of the history plots.
+pub const HISTORY_SECONDS: f32 = 6.0;
+/// Columns of the history: one per 1/60 s.
+pub const HISTORY_LEN: usize = 360;
+const HISTORY_STEP_S: f32 = HISTORY_SECONDS / HISTORY_LEN as f32;
+
+/// One history column: the maxima over its 1/60 s.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HistoryPoint {
+    /// Input and output peaks, dBFS (`-inf` when silent).
+    pub input_db: f32,
+    pub output_db: f32,
+    /// Gain reductions, positive dB.
+    pub comp_gr_db: f32,
+    pub limiter_gr_db: f32,
+}
+
+impl HistoryPoint {
+    const SILENT: Self = Self {
+        input_db: f32::NEG_INFINITY,
+        output_db: f32::NEG_INFINITY,
+        comp_gr_db: 0.0,
+        limiter_gr_db: 0.0,
+    };
+
+    fn max(self, o: Self) -> Self {
+        Self {
+            input_db: self.input_db.max(o.input_db),
+            output_db: self.output_db.max(o.output_db),
+            comp_gr_db: self.comp_gr_db.max(o.comp_gr_db),
+            limiter_gr_db: self.limiter_gr_db.max(o.limiter_gr_db),
+        }
+    }
+}
+
+/// Fixed ring of [`HISTORY_LEN`] columns, filled at a steady 60 per
+/// second of UI time whatever the frame rate. No allocation.
+#[derive(Debug, Clone)]
+pub struct History {
+    cols: [HistoryPoint; HISTORY_LEN],
+    /// Next column to write.
+    head: usize,
+    /// Readings since the last column, and the time they cover.
+    pending: HistoryPoint,
+    acc_s: f32,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            cols: [HistoryPoint::SILENT; HISTORY_LEN],
+            head: 0,
+            pending: HistoryPoint::SILENT,
+            acc_s: 0.0,
+        }
+    }
+}
+
+impl History {
+    /// Fold in a meter reading covering `dt_s` seconds.
+    pub fn push(&mut self, m: &MeterFrame, dt_s: f32) {
+        self.pending = self.pending.max(HistoryPoint {
+            input_db: to_db(m.in_peak[0].max(m.in_peak[1])),
+            output_db: to_db(m.out_peak[0].max(m.out_peak[1])),
+            comp_gr_db: m.comp_gr_db,
+            limiter_gr_db: m.limiter_gr_db,
+        });
+        self.acc_s += dt_s.max(0.0);
+        if self.acc_s >= HISTORY_SECONDS {
+            // A pause longer than the plot (editor hidden): start over
+            // from silence, the reading in the newest column only.
+            self.cols = [HistoryPoint::SILENT; HISTORY_LEN];
+            self.acc_s = HISTORY_STEP_S;
+        }
+        while self.acc_s >= HISTORY_STEP_S {
+            self.acc_s -= HISTORY_STEP_S;
+            self.cols[self.head] = self.pending;
+            self.head = (self.head + 1) % HISTORY_LEN;
+            self.pending = HistoryPoint::SILENT;
+        }
+    }
+
+    /// Columns from the oldest to the newest.
+    pub fn iter(&self) -> impl Iterator<Item = HistoryPoint> + '_ {
+        let (new, old) = self.cols.split_at(self.head);
+        old.iter().chain(new).copied()
+    }
 }
 
 /// Spectra on a shared frequency axis (dB, display slope applied).
@@ -113,6 +204,7 @@ impl MeterDisplay {
 pub struct AnalysisReader {
     shared: Arc<AnalysisShared>,
     meters: MeterDisplay,
+    history: History,
     spectra: Option<Spectra>,
     last_time: Option<f64>,
 }
@@ -144,6 +236,7 @@ impl AnalysisReader {
         Self {
             shared,
             meters: MeterDisplay::default(),
+            history: History::default(),
             spectra: None,
             last_time: None,
         }
@@ -156,7 +249,9 @@ impl AnalysisReader {
         let dt = self.last_time.map_or(0.0, |t| (now_s - t).max(0.0) as f32);
         self.last_time = Some(now_s);
         self.shared.heartbeat();
-        self.meters.update(&self.shared.meters.take(), dt);
+        let m = self.shared.meters.take();
+        self.meters.update(&m, dt);
+        self.history.push(&m, dt);
 
         let sr = self.shared.sample_rate.load();
         let sample_rate = (sr > 0.0).then_some(sr);
@@ -197,6 +292,7 @@ impl AnalysisReader {
             sample_rate,
             meters: self.meters,
             spectrum,
+            history: Some(&self.history),
         }
     }
 

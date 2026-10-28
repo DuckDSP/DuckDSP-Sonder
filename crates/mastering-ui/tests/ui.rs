@@ -1000,11 +1000,13 @@ fn the_grid_is_built_once_per_size_and_zoom() {
     // A bigger window, then another pixel density: the grid is built
     // again while the zoom settles (a few frames), then not any more.
     let mut before = h.st.grid_builds();
-    for change in 0..2 {
-        if change == 0 {
-            h.screen = vec2(BASE_W as f32 * 1.5, BASE_H as f32 * 1.5);
-        } else {
-            h.density = 2.0;
+    for change in 0..3 {
+        match change {
+            // Taller only: the zoom (set by the width) stays, the plot
+            // grows: the rect alone invalidates the cache.
+            0 => h.screen.y += 60.0,
+            1 => h.screen = vec2(BASE_W as f32 * 1.5, BASE_H as f32 * 1.5),
+            _ => h.density = 2.0,
         }
         h.idle(&host, 10);
         let settled = h.st.grid_builds();
@@ -1046,4 +1048,86 @@ fn range_shows_a_dash_until_there_is_an_integrated_loudness() {
             .iter()
             .all(|s| !s.contains("NaN") && !s.contains("inf"))
     );
+}
+
+#[test]
+fn the_comp_page_edits_its_own_parameters_in_single_gestures() {
+    use mastering_protocol::CompField;
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.st.page = Page::Compressor;
+    h.idle(&host, 2);
+    host.clear();
+    let id = ParamId::comp(CompField::Threshold);
+    let k = h.st.control_rect(id, false).expect("threshold knob");
+    h.drag(&host, k.center(), k.center() + vec2(0.0, 40.0));
+    let calls = host.calls();
+    assert_eq!(calls.first(), Some(&Call::Begin(id)));
+    assert_eq!(calls.last(), Some(&Call::End(id)));
+    assert!(host.get_plain(id) < -18.0, "{}", host.get_plain(id));
+    // Sidechain filter switch: one edit, on.
+    host.clear();
+    let on = ParamId::comp(CompField::ScHpfOn);
+    h.click(&host, h.st.comp_hpf_rect().center());
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(on), Call::Set(on, 1.0), Call::End(on)]
+    );
+}
+
+#[test]
+fn the_transfer_curve_is_the_compressors_own() {
+    use mastering_protocol::CompField;
+    let host = Host::new();
+    for (f, v) in [
+        (CompField::Threshold, -30.0),
+        (CompField::Ratio, 4.0),
+        (CompField::Makeup, 3.0),
+        (CompField::Mix, 70.0),
+    ] {
+        host.state.borrow_mut().set(ParamId::comp(f), v);
+    }
+    let s = mastering_ui::comp_settings(&host);
+    let r = Rect::from_min_size(Pos2::ZERO, vec2(720.0, 720.0));
+    let pts = mastering_ui::transfer_points(r, &s, 72);
+    for (i, p) in pts.iter().enumerate() {
+        let x = mastering_ui::CURVE_LO_DB + f64::from(i as u32);
+        let want = mastering_dsp::compressor::transfer_db(x, &s)
+            .clamp(mastering_ui::CURVE_LO_DB, mastering_ui::CURVE_HI_DB);
+        let got = mastering_ui::CURVE_LO_DB + f64::from(720.0 - p.y) / 10.0;
+        assert!((got - want).abs() < 1e-3, "x {x}: {got} vs {want}");
+    }
+}
+
+#[test]
+fn history_fills_at_sixty_columns_a_second() {
+    use mastering_analysis::MeterFrame;
+    use mastering_ui::{HISTORY_LEN, History};
+    let mut h = History::default();
+    let quiet = MeterFrame::default();
+    // Half a second at 120 frames/s: 30 columns, whatever the rate.
+    for _ in 0..60 {
+        h.push(&quiet, 1.0 / 120.0);
+    }
+    let loud = MeterFrame {
+        comp_gr_db: 4.0,
+        in_peak: [0.5, 0.25],
+        ..MeterFrame::default()
+    };
+    h.push(&loud, 1.0 / 60.0);
+    let cols: Vec<_> = h.iter().collect();
+    assert_eq!(cols.len(), HISTORY_LEN);
+    let last = cols[HISTORY_LEN - 1];
+    assert_eq!(last.comp_gr_db, 4.0);
+    assert!((last.input_db - 20.0 * 0.5f32.log10()).abs() < 1e-4);
+    // The 30 columns before it are silent, at no gain reduction.
+    assert!(
+        cols[HISTORY_LEN - 31..HISTORY_LEN - 1]
+            .iter()
+            .all(|c| c.comp_gr_db == 0.0 && c.input_db == f32::NEG_INFINITY)
+    );
+    // After a long pause (editor hidden) the reading lands in one column,
+    // not smeared over the hour.
+    h.push(&loud, 3600.0);
+    assert_eq!(h.iter().filter(|c| c.comp_gr_db == 4.0).count(), 1);
 }
