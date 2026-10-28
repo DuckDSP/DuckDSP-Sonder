@@ -13,7 +13,7 @@ use std::fmt;
 use crate::{ALL_PARAMS, EngineState, ModuleId, ParamId, ParamKind, ParamSpec, Taper, Unit};
 
 /// How the signal flows through the modules, for the agent.
-pub const SIGNAL_FLOW: &str = "input -> the reorderable modules (EQ, dynamic EQ, compressor, multiband), in the order of \
+pub const SIGNAL_FLOW: &str = "input -> the reorderable modules (EQ, dynamic EQ, compressor, multiband, imager), in the order of \
      chain.slot1 to chain.slot6 -> true-peak limiter (constant latency) -> output gain (capped at 0 dB while the limiter is \
      on) -> output. global.bypass crossfades the whole chain with a dry path delayed by the \
      same latency.";
@@ -30,15 +30,17 @@ impl ModuleId {
             Self::Limiter => "limiter",
             Self::DynamicEq => "dyneq",
             Self::Multiband => "multiband",
+            Self::Imager => "imager",
         }
     }
 
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Global,
         Self::Eq,
         Self::DynamicEq,
         Self::Compressor,
         Self::Multiband,
+        Self::Imager,
         Self::Limiter,
         Self::Output,
     ];
@@ -53,6 +55,7 @@ impl ModuleId {
             Self::Limiter => "True-peak limiter",
             Self::DynamicEq => "Dynamic EQ",
             Self::Multiband => "Multiband compressor",
+            Self::Imager => "Stereo imager",
         }
     }
 
@@ -69,6 +72,11 @@ impl ModuleId {
                 "3- or 4-band compressor: Linkwitz-Riley 24 dB/oct crossovers whose bands \
                  sum flat (an all-pass), one compressor per band (threshold, ratio, \
                  attack, release, makeup, bypass, solo), peak or RMS detection, stereo linked."
+            }
+            Self::Imager => {
+                "4-band stereo imager: Linkwitz-Riley 24 dB/oct crossovers whose bands sum \
+                 flat (an all-pass), side level of each band from 0 % (mono) to 200 %, and \
+                 mono bass (no side below a frequency). Mono content is never changed."
             }
             Self::DynamicEq => {
                 "4-band dynamic EQ: bell or shelf bands whose gain follows the band's own \
@@ -97,6 +105,7 @@ impl ModuleId {
             Self::Limiter => Some("limiter.bypass"),
             Self::DynamicEq => Some("dyneq.bypass"),
             Self::Multiband => Some("mb.bypass"),
+            Self::Imager => Some("imager.bypass"),
             Self::Output => None,
         }
     }

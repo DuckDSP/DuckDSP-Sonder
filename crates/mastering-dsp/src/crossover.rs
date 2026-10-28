@@ -87,6 +87,18 @@ impl LinkwitzRiley4 {
         (low, high)
     }
 
+    /// The high-pass half alone (the low-pass state is left as is).
+    #[inline]
+    pub fn high(&mut self, l: f64, r: f64) -> (f64, f64) {
+        let (a, b) = self.hp[0].process_sample(l, r);
+        self.hp[1].process_sample(a, b)
+    }
+
+    /// Zero state values below `floor` (no subnormal numbers).
+    pub fn flush_denormals(&mut self, floor: f64) {
+        self.flush(floor);
+    }
+
     fn flush(&mut self, floor: f64) {
         for b in self.lp.iter_mut().chain(self.hp.iter_mut()) {
             b.flush_denormals(floor);

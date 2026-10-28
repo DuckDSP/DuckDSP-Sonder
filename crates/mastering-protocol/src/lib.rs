@@ -13,6 +13,7 @@ pub mod chain;
 pub mod dynamics;
 pub mod dyneq;
 pub mod eq;
+pub mod imager;
 pub mod multiband;
 pub mod state;
 
@@ -33,6 +34,10 @@ pub use dyneq::{
     DynEqType,
 };
 pub use eq::{EQ_BAND_COUNT, EQ_BAND_PARAMS, EqBand, EqChannel, EqField, FilterType, Slope};
+pub use imager::{
+    IMAGER_BANDS, IMAGER_MONO_MAX_HZ, IMAGER_MONO_MIN_HZ, IMAGER_PARAMS, ImagerField,
+    ImagerSettings,
+};
 pub use multiband::{
     MB_BAND_PARAMS, MB_BANDS, MB_CROSSOVERS, MB_HEADER_PARAMS, MbBand, MbBandCount, MbBandField,
     MbField, MultibandSettings,
@@ -181,6 +186,7 @@ pub enum ModuleId {
     Limiter,
     DynamicEq,
     Multiband,
+    Imager,
 }
 
 /// Complete description of one automatable parameter.
@@ -237,6 +243,8 @@ pub mod ids {
     /// `5100 + 16·n + field` (ADR 0006 §3.1).
     pub const MB_BASE: u32 = 5000;
     pub const MB_BAND_BASE: u32 = 5100;
+    /// Imager at `6000 + field` (ADR 0006 §3.1).
+    pub const IMAGER_BASE: u32 = 6000;
 
     /// Host id of `field` (see [`crate::EqField`]) in 0-based EQ band `band`.
     #[must_use]
@@ -319,7 +327,8 @@ const MB_FIRST: usize = DYN_EQ_BANDS_FIRST + DYN_EQ_BAND_COUNT * DYN_EQ_BAND_PAR
 const MB_BANDS_FIRST: usize = MB_FIRST + MB_HEADER_PARAMS;
 
 /// Number of parameters.
-pub const PARAM_COUNT: usize = MB_BANDS_FIRST + MB_BANDS * MB_BAND_PARAMS;
+const IMAGER_FIRST: usize = MB_BANDS_FIRST + MB_BANDS * MB_BAND_PARAMS;
+pub const PARAM_COUNT: usize = IMAGER_FIRST + IMAGER_PARAMS;
 
 const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     let mut out = [OUTPUT_GAIN; PARAM_COUNT];
@@ -375,6 +384,11 @@ const fn build_all() -> [ParamSpec; PARAM_COUNT] {
             f += 1;
         }
         b += 1;
+    }
+    let mut f = 0;
+    while f < IMAGER_PARAMS {
+        out[IMAGER_FIRST + f] = imager::PARAMS[f];
+        f += 1;
     }
     out
 }
@@ -453,6 +467,13 @@ impl ParamId {
         assert!(band < MB_BANDS, "multiband band out of range");
         #[allow(clippy::cast_possible_truncation)]
         Self((MB_BANDS_FIRST + band * MB_BAND_PARAMS + field as usize) as u16)
+    }
+
+    /// Imager parameter `field`.
+    #[must_use]
+    pub const fn imager(field: ImagerField) -> Self {
+        #[allow(clippy::cast_possible_truncation)]
+        Self((IMAGER_FIRST + field as usize) as u16)
     }
 
     /// Limiter parameter `field`.

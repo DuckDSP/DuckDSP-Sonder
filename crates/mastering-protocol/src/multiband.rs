@@ -150,7 +150,16 @@ impl MultibandSettings {
     /// top ones pushed back down if they would pass the maximum).
     #[must_use]
     pub fn crossovers(&self) -> [f64; MB_CROSSOVERS] {
-        let mut x = self.xover_hz.map(|f| {
+        spaced_crossovers(self.xover_hz)
+    }
+}
+
+/// Crossovers sorted, within range and spaced (see
+/// [`MultibandSettings::crossovers`]); shared with the imager.
+#[must_use]
+pub(crate) fn spaced_crossovers(xover_hz: [f64; MB_CROSSOVERS]) -> [f64; MB_CROSSOVERS] {
+    {
+        let mut x = xover_hz.map(|f| {
             if f.is_finite() {
                 f.clamp(MB_XOVER_MIN_HZ, MB_XOVER_MAX_HZ)
             } else {

@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use mastering_analysis::AnalysisShared;
 use mastering_protocol::{
-    CHAIN_SLOTS, ChainOrder, CompField, DynEqField, EngineState, EqField, LimiterField,
-    MbBandField, MbField, PARAM_SCHEMA_VERSION, ParamId, ids,
+    CHAIN_SLOTS, ChainOrder, CompField, DynEqField, EngineState, EqField, ImagerField,
+    LimiterField, MbBandField, MbField, PARAM_SCHEMA_VERSION, ParamId, ids,
 };
 use truce::core::custom_state::{PersistField, StateCursor, StateField};
 use truce::params::FloatParamReadF64;
@@ -1088,6 +1088,97 @@ pub struct DynEqBand4 {
 }
 
 /// Sonder's full parameter set.
+/// Stereo imager (ADR 0006 §3.2), host ids 6000–6009. Local ids are the
+/// protocol's field offsets (`ImagerField`).
+#[derive(Params)]
+pub struct ImagerParams {
+    #[param(id = 0, name = "Imager Bypass", default = true, flags = "automatable")]
+    pub bypass: BoolParam,
+
+    #[param(
+        id = 1,
+        name = "Imager Crossover 1",
+        range = "log(40, 16000)",
+        default = 200.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub xover1: FloatParam,
+
+    #[param(
+        id = 2,
+        name = "Imager Crossover 2",
+        range = "log(40, 16000)",
+        default = 2000.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub xover2: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "Imager Crossover 3",
+        range = "log(40, 16000)",
+        default = 6000.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub xover3: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "Imager 1 Width",
+        range = "linear(0, 200)",
+        default = 100.0,
+        unit = "%",
+        smooth = "none"
+    )]
+    pub width1: FloatParam,
+
+    #[param(
+        id = 5,
+        name = "Imager 2 Width",
+        range = "linear(0, 200)",
+        default = 100.0,
+        unit = "%",
+        smooth = "none"
+    )]
+    pub width2: FloatParam,
+
+    #[param(
+        id = 6,
+        name = "Imager 3 Width",
+        range = "linear(0, 200)",
+        default = 100.0,
+        unit = "%",
+        smooth = "none"
+    )]
+    pub width3: FloatParam,
+
+    #[param(
+        id = 7,
+        name = "Imager 4 Width",
+        range = "linear(0, 200)",
+        default = 100.0,
+        unit = "%",
+        smooth = "none"
+    )]
+    pub width4: FloatParam,
+
+    #[param(id = 8, name = "Imager Mono Bass", flags = "automatable")]
+    pub mono_bass: BoolParam,
+
+    #[param(
+        id = 9,
+        name = "Imager Mono Freq",
+        range = "log(20, 300)",
+        default = 120.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub mono_freq: FloatParam,
+}
+
 /// Multiband band count, in protocol order (`MbBandCount`).
 #[derive(ParamEnum)]
 pub enum MbBandCountParam {
@@ -1441,6 +1532,8 @@ pub struct SonderParams {
     pub mb_band3: MbBand3,
     #[nested(base = 5148)]
     pub mb_band4: MbBand4,
+    #[nested(base = 6000)]
+    pub imager: ImagerParams,
 
     /// Saved with the host state so a later protocol version can
     /// migrate projects written by this one (see [`SchemaVersionCell`]).
@@ -1693,6 +1786,24 @@ impl SonderParams {
             })*};
         }
         read_mb_band!(0 => mb_band1, 1 => mb_band2, 2 => mb_band3, 3 => mb_band4);
+        let im = &self.imager;
+        for (field, value) in [
+            (ImagerField::Bypass, f64::from(u8::from(im.bypass.value()))),
+            (ImagerField::Xover1, plain(&im.xover1)),
+            (ImagerField::Xover2, plain(&im.xover2)),
+            (ImagerField::Xover3, plain(&im.xover3)),
+            (ImagerField::Width1, plain(&im.width1)),
+            (ImagerField::Width2, plain(&im.width2)),
+            (ImagerField::Width3, plain(&im.width3)),
+            (ImagerField::Width4, plain(&im.width4)),
+            (
+                ImagerField::MonoBass,
+                f64::from(u8::from(im.mono_bass.value())),
+            ),
+            (ImagerField::MonoFreq, plain(&im.mono_freq)),
+        ] {
+            s.set(ParamId::imager(field), value);
+        }
         s
     }
 }
