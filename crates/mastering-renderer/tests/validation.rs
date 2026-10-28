@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use mastering_protocol::{EngineState, ParamId};
-use mastering_renderer::compare::{best_lag, compare, gain_to_db};
+use mastering_renderer::compare::{best_lag, compare, compare_from, gain_to_db};
 use mastering_renderer::signal::{SignalKind, db_to_gain, generate};
 use mastering_renderer::{
     AutomationPoint, RenderOptions, StereoAudio, read_wav, render, write_wav_f32,
@@ -94,6 +94,26 @@ fn residual_reports_level_position_and_extent() {
     assert_eq!(c.peak_at, Some((1234, 1)));
     assert_eq!(c.first_above, Some(1234));
     assert_eq!(c.last_above, Some(7000));
+}
+
+#[test]
+fn skipped_frames_are_left_out_of_the_residual() {
+    let a = generate(SignalKind::Noise, SR, 10_000, -12.0);
+    let mut b = a.clone();
+    b.left[10] += 0.1; // inside the skipped start
+    b.right[2_000] += 0.001; // -60 dBFS, after it
+    let c = compare_from(&a, &b, db_to_gain(-90.0), 960);
+    assert_eq!(c.compared, 10_000 - 960);
+    assert_eq!(c.peak_at, Some((2_000, 1)), "frame numbers stay absolute");
+    assert!((c.peak_db() + 60.0).abs() < 0.01, "{}", c.peak_db());
+    assert_eq!((c.first_above, c.last_above), (Some(2_000), Some(2_000)));
+
+    b.right[2_000] = a.right[2_000];
+    let c = compare_from(&a, &b, db_to_gain(-90.0), 960);
+    assert!(c.bit_exact, "only the skipped start differs");
+    assert!(!compare(&a, &b, db_to_gain(-90.0)).bit_exact);
+    // Skipping past the end compares nothing.
+    assert_eq!(compare_from(&a, &b, 0.0, 20_000).compared, 0);
 }
 
 #[test]
@@ -233,6 +253,10 @@ fn compare_cli_exit_code_follows_the_threshold() {
     );
     assert!(String::from_utf8_lossy(&differ.stdout).contains("frame 100"));
     assert_eq!(run(&pb, &["--threshold", "-70"]).status.code(), Some(0));
+    // Frame 100 is at 2.08 ms: skipping 3 ms passes, 2 ms does not.
+    assert_eq!(run(&pb, &["--skip-ms", "3"]).status.code(), Some(0));
+    assert_eq!(run(&pb, &["--skip-ms", "2"]).status.code(), Some(1));
+    assert_eq!(run(&pb, &["--skip-ms", "-1"]).status.code(), Some(2));
 
     let other_rate = tmp("cmp-44k.wav");
     write_wav_f32(&other_rate, &a, 44_100).unwrap();
