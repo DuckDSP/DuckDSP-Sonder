@@ -22,8 +22,9 @@ use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::observations::observe;
 use crate::{
-    AgentError, Author, Rationale, RationaleKind, RenderId, RenderRange, RenderRef,
+    AgentError, Author, ProposalId, Rationale, RationaleKind, RenderId, RenderRange, RenderRef,
     SUPPORTED_RATES, Session, SnapshotId, Summary,
 };
 
@@ -38,7 +39,11 @@ and its kind (measurement, hypothesis, aesthetic, verified).
 2. Never call a change better only because a metric improved. Louder reads as better: compare \
 at equal loudness (compare_renders gives matched figures) and say so.
 3. Be conservative and reversible: small moves, snapshot before a risky step, explain how to \
-undo. The user decides; propose, then apply only what they accept.
+undo. The user decides: propose_changes, show the proposal, then apply_proposal or \
+reject_proposal on their answer (revert_proposal undoes one). Use apply_parameter_changes \
+directly only when the user asked for that exact change or let you iterate freely.
+analyze_audio lists observations: fixed thresholds on measurements, with their source. They \
+point at what to look at; they are not settings and not always defects.
 4. Say what you are unsure of and the limits of the measurements (the ceiling is guaranteed per \
 BS.1770 4x; content above 0.45 fs can peak higher between samples).
 5. A reference track's spectrum is not a target to copy.
@@ -152,6 +157,25 @@ pub struct TargetArgs {
     /// Include the 3 s sections over time (default true).
     #[serde(default)]
     pub sections: Option<bool>,
+    /// Integrated loudness target, LUFS, if the user chose one: adds an
+    /// observation when the measure is more than 1 LU away.
+    #[serde(default)]
+    pub target_lufs: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ProposalArgs {
+    /// Proposal id, as propose_changes returned it.
+    pub proposal_id: u32,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RejectArgs {
+    /// Proposal id, as propose_changes returned it.
+    pub proposal_id: u32,
+    /// The user's reason, if given.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -216,6 +240,17 @@ fn param_value(v: &Value) -> Result<ParamValue, String> {
             "{other} is not a number, true/false or a choice name"
         )),
     }
+}
+
+fn changes_of(given: Vec<Change>) -> Result<Vec<ParamChange>, CallToolResult> {
+    given
+        .into_iter()
+        .map(|c| {
+            param_value(&c.value)
+                .map(|v| ParamChange::new(c.key.clone(), v))
+                .map_err(|e| fail(format!("{}: {e}; nothing applied", c.key)))
+        })
+        .collect()
 }
 
 fn render_ref(v: Option<&Value>) -> Result<RenderRef, String> {
@@ -429,6 +464,7 @@ impl SonderServer {
         self.with(|s| {
             let mut v = Self::session_summary(s);
             v["changed_parameters"] = Value::Array(param_rows(s.state(), None, true));
+            v["proposals"] = serde_json::to_value(s.proposals()).expect("proposals serialize");
             Ok(v)
         })
     }
@@ -528,13 +564,10 @@ impl SonderServer {
         description = "Apply several parameter changes together, all or nothing, with one rationale and its kind. Returns old and new values."
     )]
     fn apply_parameter_changes(&self, Parameters(a): Parameters<ApplyArgs>) -> CallToolResult {
-        let mut changes = Vec::with_capacity(a.changes.len());
-        for c in a.changes {
-            match param_value(&c.value) {
-                Ok(v) => changes.push(ParamChange::new(c.key, v)),
-                Err(e) => return fail(format!("{}: {e}; nothing applied", c.key)),
-            }
-        }
+        let changes = match changes_of(a.changes) {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
         let why = Rationale::new(a.rationale_kind.into(), a.rationale);
         self.with(|s| {
             s.apply(&changes, Some(why), Author::Agent)
@@ -552,9 +585,64 @@ impl SonderServer {
             Err(e) => return fail(e),
         };
         let sections = a.sections.unwrap_or(true);
+        let target_lufs = a.target_lufs;
         self.with(|s| {
             s.analyze(target)
-                .map(|r| analysis_json(r, sections))
+                .map(|r| {
+                    let mut v = analysis_json(r, sections);
+                    v["observations"] = serde_json::to_value(observe(r, target_lufs))
+                        .expect("observations serialize");
+                    v
+                })
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(
+        description = "Propose parameter changes to the user without applying them: checked now (refused if they could not apply), held as pending with the rationale and its kind. Present them to the user, then apply_proposal or reject_proposal on the user's answer."
+    )]
+    fn propose_changes(&self, Parameters(a): Parameters<ApplyArgs>) -> CallToolResult {
+        let changes = match changes_of(a.changes) {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        let why = Rationale::new(a.rationale_kind.into(), a.rationale);
+        self.with(|s| {
+            s.propose(&changes, why)
+                .map(|id| json!({ "proposal_id": id, "status": "pending" }))
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(
+        description = "Apply a pending proposal, only after the user accepted it (logged as the user's decision). Returns old and new values."
+    )]
+    fn apply_proposal(&self, Parameters(a): Parameters<ProposalArgs>) -> CallToolResult {
+        self.with(|s| {
+            s.apply_proposal(ProposalId(a.proposal_id), Author::User)
+                .map(|changes| json!({ "changes": changes }))
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(
+        description = "Reject a pending proposal on the user's answer, with their reason if given. Settings are not touched."
+    )]
+    fn reject_proposal(&self, Parameters(a): Parameters<RejectArgs>) -> CallToolResult {
+        self.with(|s| {
+            s.reject_proposal(ProposalId(a.proposal_id), a.reason.as_deref(), Author::User)
+                .map(|()| json!({ "proposal_id": a.proposal_id, "status": "rejected" }))
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(
+        description = "Undo an applied proposal: its parameters go back exactly to their values before it. Refused if one of them changed since (then restore a snapshot)."
+    )]
+    fn revert_proposal(&self, Parameters(a): Parameters<ProposalArgs>) -> CallToolResult {
+        self.with(|s| {
+            s.revert_proposal(ProposalId(a.proposal_id), Author::User)
+                .map(|changes| json!({ "changes": changes }))
                 .map_err(|e| agent_error(&e))
         })
     }

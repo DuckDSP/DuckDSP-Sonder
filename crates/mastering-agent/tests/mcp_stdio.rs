@@ -94,10 +94,11 @@ fn tmp(tag: &str) -> PathBuf {
 }
 
 /// ADR 0005 §4.4 as built, sorted.
-const TOOLS: [&str; 17] = [
+const TOOLS: [&str; 21] = [
     "analyze_audio",
     "analyze_reference",
     "apply_parameter_changes",
+    "apply_proposal",
     "compare_renders",
     "get_engine_capabilities",
     "get_mastering_state",
@@ -107,9 +108,12 @@ const TOOLS: [&str; 17] = [
     "list_sessions",
     "measure_render",
     "open_session",
+    "propose_changes",
+    "reject_proposal",
     "render_preview",
     "restore_snapshot",
     "resume_session",
+    "revert_proposal",
     "save_snapshot",
     "set_parameter",
 ];
@@ -280,6 +284,58 @@ fn a_generic_client_runs_a_whole_session() {
 
     let back = c.ok("restore_snapshot", json!({"snapshot_id": 1}));
     assert_eq!(back["changes"].as_array().unwrap().len(), 1, "{back}");
+    // Observations come with the analysis; a target adds its distance.
+    let a = c.ok(
+        "analyze_audio",
+        json!({"target_lufs": -40.0, "sections": false}),
+    );
+    let obs = a["observations"].as_array().unwrap();
+    assert!(
+        obs.iter().any(|o| o["id"] == "loudness_vs_target"),
+        "{obs:?}"
+    );
+
+    // Proposal: pending until the user decides, then undone exactly.
+    let before = c.ok("get_parameters", json!({"only_changed": true}));
+    let p = c.ok(
+        "propose_changes",
+        json!({
+            "changes": [{"key": "output.gain_db", "value": -1.5}],
+            "rationale": "leave headroom", "rationale_kind": "aesthetic"
+        }),
+    );
+    assert_eq!(p["status"], "pending");
+    let id = p["proposal_id"].clone();
+    assert_eq!(
+        c.ok("get_parameters", json!({"only_changed": true})),
+        before
+    );
+    c.ok("apply_proposal", json!({"proposal_id": id}));
+    assert_ne!(
+        c.ok("get_parameters", json!({"only_changed": true})),
+        before
+    );
+    c.ok("revert_proposal", json!({"proposal_id": id}));
+    assert_eq!(
+        c.ok("get_parameters", json!({"only_changed": true})),
+        before
+    );
+    let (err, _) = c.call("apply_proposal", json!({"proposal_id": id}));
+    assert!(err, "a reverted proposal is not pending");
+    let p2 = c.ok(
+        "propose_changes",
+        json!({
+            "changes": [{"key": "output.gain_db", "value": 1.0}],
+            "rationale": "a bit louder", "rationale_kind": "aesthetic"
+        }),
+    );
+    c.ok(
+        "reject_proposal",
+        json!({"proposal_id": p2["proposal_id"], "reason": "too loud"}),
+    );
+    let state = c.ok("get_mastering_state", json!({}));
+    assert_eq!(state["proposals"][1]["status"], "rejected", "{state}");
+
     let report = c.ok("get_processing_report", json!({}));
     assert!(
         report["markdown"]

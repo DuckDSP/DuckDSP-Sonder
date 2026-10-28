@@ -97,11 +97,17 @@ pub(crate) fn markdown(s: &mut Session) -> Result<String, AgentError> {
             EventKind::Restore => format!("restored a snapshot ({} change(s))", e.changes.len()),
             EventKind::Render => "rendered".to_string(),
             EventKind::Compare => "compared".to_string(),
+            EventKind::Propose => "proposed changes".to_string(),
+            EventKind::Reject => "rejected a proposal".to_string(),
+            EventKind::Revert => format!("reverted a proposal ({} change(s))", e.changes.len()),
         };
         let _ = write!(out, "{}. {} — {who} {what}", e.seq, e.time);
         if let Some(d) = &e.detail {
             if let Some(name) = d.get("name").and_then(|v| v.as_str()) {
                 let _ = write!(out, " \"{name}\"");
+            }
+            if let Some(id) = d.get("proposal") {
+                let _ = write!(out, " #{id}");
             }
             if let Some(id) = d.get("render") {
                 let _ = write!(out, " r{id:0>3}");

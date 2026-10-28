@@ -28,6 +28,7 @@ pub enum AgentError {
     Changes(Vec<ChangeError>),
     UnknownSnapshot(u32),
     UnknownRender(u32),
+    UnknownProposal(u32),
     /// A request that does not make sense (empty rationale, segment
     /// outside the file, …).
     Invalid(String),
@@ -62,6 +63,7 @@ impl fmt::Display for AgentError {
             }
             Self::UnknownSnapshot(id) => write!(f, "no snapshot {id} in this session"),
             Self::UnknownRender(id) => write!(f, "no render {id} in this session"),
+            Self::UnknownProposal(id) => write!(f, "no proposal {id} in this session"),
             Self::Invalid(why) => f.write_str(why),
         }
     }

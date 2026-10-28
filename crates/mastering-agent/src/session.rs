@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mastering_analysis::full::AnalysisReport;
-use mastering_protocol::{AppliedChange, EngineState, ParamChange, apply_changes, diff};
+use mastering_protocol::{AppliedChange, EngineState, ParamChange, ParamId, apply_changes, diff};
 use mastering_renderer::{RenderOptions, StereoAudio, read_wav_channels, render, write_wav_f32};
 use serde::{Deserialize, Serialize};
 
@@ -122,6 +122,37 @@ struct SessionFile {
     state: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProposalId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalStatus {
+    /// Waiting for the user's decision.
+    Pending,
+    Applied,
+    Rejected,
+    /// Applied, then undone.
+    Reverted,
+}
+
+/// Changes the agent suggests, held until the user decides (ADR 0005 É7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub id: ProposalId,
+    pub created: String,
+    pub changes: Vec<ParamChange>,
+    pub rationale: Rationale,
+    pub status: ProposalStatus,
+    /// What applying it changed (empty until applied).
+    #[serde(default)]
+    pub applied: Vec<LoggedChange>,
+    /// Why it was rejected, when it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// A mastering session: see the crate documentation.
 pub struct Session {
     dir: PathBuf,
@@ -133,6 +164,7 @@ pub struct Session {
     seq: u64,
     snapshots: Vec<SnapshotInfo>,
     renders: Vec<RenderInfo>,
+    proposals: Vec<Proposal>,
     /// Analyses by (render or source range), computed on demand.
     analyses: HashMap<AnalysisKey, AnalysisReport>,
 }
@@ -252,7 +284,7 @@ impl Session {
             dir = root.join(format!("{base}-{n}"));
             n += 1;
         }
-        for sub in ["", "snapshots", "renders"] {
+        for sub in ["", "snapshots", "renders", "proposals"] {
             fs::create_dir_all(dir.join(sub)).map_err(io(dir.join(sub)))?;
         }
         let mut s = Self {
@@ -265,6 +297,7 @@ impl Session {
             seq: 0,
             snapshots: Vec::new(),
             renders: Vec::new(),
+            proposals: Vec::new(),
             analyses: HashMap::new(),
         };
         s.save()?;
@@ -323,6 +356,20 @@ impl Session {
                 }
             }
         }
+        // Sessions from before É7 have no proposals folder.
+        let pdir = dir.join("proposals");
+        let mut proposals: Vec<Proposal> = Vec::new();
+        if pdir.is_dir() {
+            let mut entries: Vec<PathBuf> = fs::read_dir(&pdir)
+                .map_err(io(&pdir))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .collect();
+            entries.sort();
+            for p in entries {
+                proposals.push(read_json(&p)?);
+            }
+        }
         let seq = history::read(&dir.join("history.jsonl"))?
             .last()
             .map_or(0, |e| e.seq);
@@ -336,6 +383,7 @@ impl Session {
             seq,
             snapshots,
             renders,
+            proposals,
             analyses: HashMap::new(),
         })
     }
@@ -474,6 +522,173 @@ impl Session {
         self.save()?;
         self.log(author, EventKind::Restore, &changes, why, Some(detail))?;
         Ok(changes)
+    }
+
+    #[must_use]
+    pub fn proposals(&self) -> &[Proposal] {
+        &self.proposals
+    }
+
+    /// Hold `changes` as a pending proposal: checked now (a proposal
+    /// that could not apply is refused), the state is not touched.
+    ///
+    /// # Errors
+    /// Refused changes; no changes; an empty rationale; I/O.
+    pub fn propose(
+        &mut self,
+        changes: &[ParamChange],
+        why: Rationale,
+    ) -> Result<ProposalId, AgentError> {
+        check_rationale(Some(&why), Author::Agent)?;
+        if changes.is_empty() {
+            return Err(AgentError::Invalid("no changes given".into()));
+        }
+        let mut trial = self.state;
+        apply_changes(&mut trial, changes).map_err(AgentError::Changes)?;
+        let id = ProposalId(self.proposals.last().map_or(1, |p| p.id.0 + 1));
+        let p = Proposal {
+            id,
+            created: time::iso(time::now_s()),
+            changes: changes.to_vec(),
+            rationale: why.clone(),
+            status: ProposalStatus::Pending,
+            applied: Vec::new(),
+            reason: None,
+        };
+        self.write_proposal(&p)?;
+        let detail = serde_json::json!({ "proposal": id, "changes": changes });
+        self.proposals.push(p);
+        self.log(
+            Author::Agent,
+            EventKind::Propose,
+            &[],
+            Some(why),
+            Some(detail),
+        )?;
+        Ok(id)
+    }
+
+    /// Apply a pending proposal, with its rationale.
+    ///
+    /// # Errors
+    /// Unknown or not pending; I/O.
+    pub fn apply_proposal(
+        &mut self,
+        id: ProposalId,
+        author: Author,
+    ) -> Result<Vec<AppliedChange>, AgentError> {
+        let i = self.pending(id)?;
+        let mut next = self.state;
+        let applied =
+            apply_changes(&mut next, &self.proposals[i].changes).map_err(AgentError::Changes)?;
+        self.state = next;
+        self.save()?;
+        let p = &mut self.proposals[i];
+        p.status = ProposalStatus::Applied;
+        p.applied = applied.iter().map(LoggedChange::from).collect();
+        let p = p.clone();
+        self.write_proposal(&p)?;
+        let detail = serde_json::json!({ "proposal": id });
+        self.log(
+            author,
+            EventKind::Apply,
+            &applied,
+            Some(p.rationale),
+            Some(detail),
+        )?;
+        Ok(applied)
+    }
+
+    /// Turn a pending proposal down; the state is not touched.
+    ///
+    /// # Errors
+    /// Unknown or not pending; I/O.
+    pub fn reject_proposal(
+        &mut self,
+        id: ProposalId,
+        reason: Option<&str>,
+        author: Author,
+    ) -> Result<(), AgentError> {
+        let i = self.pending(id)?;
+        let p = &mut self.proposals[i];
+        p.status = ProposalStatus::Rejected;
+        p.reason = reason.map(str::to_string).filter(|r| !r.trim().is_empty());
+        let p = p.clone();
+        self.write_proposal(&p)?;
+        let detail = serde_json::json!({ "proposal": id, "reason": p.reason });
+        self.log(author, EventKind::Reject, &[], None, Some(detail))
+    }
+
+    /// Undo an applied proposal: its parameters go back to their values
+    /// before it, bit for bit. Refused when one of them changed since
+    /// (restore a snapshot instead).
+    ///
+    /// # Errors
+    /// Unknown or not applied; parameters changed since; I/O.
+    pub fn revert_proposal(
+        &mut self,
+        id: ProposalId,
+        author: Author,
+    ) -> Result<Vec<AppliedChange>, AgentError> {
+        let i = self
+            .proposals
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or(AgentError::UnknownProposal(id.0))?;
+        let p = &self.proposals[i];
+        if p.status != ProposalStatus::Applied {
+            return Err(AgentError::Invalid(format!(
+                "proposal {} is {:?}, only an applied one can be reverted",
+                id.0, p.status
+            )));
+        }
+        let mut next = self.state;
+        for c in p.applied.iter().rev() {
+            let pid = ParamId::from_key(&c.key).ok_or_else(|| {
+                AgentError::Invalid(format!("unknown key {} in proposal {}", c.key, id.0))
+            })?;
+            if next.get(pid).to_bits() != c.new.to_bits() {
+                return Err(AgentError::Invalid(format!(
+                    "{} changed since proposal {} was applied: restore a snapshot instead",
+                    c.key, id.0
+                )));
+            }
+            next.set(pid, c.old);
+        }
+        let changes = diff(&self.state, &next);
+        self.state = next;
+        self.save()?;
+        self.proposals[i].status = ProposalStatus::Reverted;
+        let p = self.proposals[i].clone();
+        self.write_proposal(&p)?;
+        let detail = serde_json::json!({ "proposal": id });
+        self.log(author, EventKind::Revert, &changes, None, Some(detail))?;
+        Ok(changes)
+    }
+
+    fn pending(&self, id: ProposalId) -> Result<usize, AgentError> {
+        let i = self
+            .proposals
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or(AgentError::UnknownProposal(id.0))?;
+        match self.proposals[i].status {
+            ProposalStatus::Pending => Ok(i),
+            s => Err(AgentError::Invalid(format!(
+                "proposal {} is already {s:?}",
+                id.0
+            ))),
+        }
+    }
+
+    fn write_proposal(&self, p: &Proposal) -> Result<(), AgentError> {
+        write_json(
+            &self
+                .dir
+                .join("proposals")
+                .join(format!("{:03}.json", p.id.0)),
+            p,
+        )
     }
 
     /// Source frames covered by `range`, after checking it.
