@@ -304,3 +304,12 @@
 - É12a : outillage de la validation de fin de phase. `scripts/phase2-validation.sh` rend aussi les références des presets d'usine Loud & Modern et Gentle Glue (depuis leurs JSON) et d'une automatisation du bypass du compresseur, et compare les bounces de Logic avec les seuils fixés par le coordinateur : hors ligne au bit près, temps réel sous −120 dBFS, automatisation sous −60 dBFS. Checklist Logic : `docs/phase2-logic-checklist.md`, section 5 (environ 20 minutes).
 
 - É12 : validation de fin de phase 2 dans Logic par Vincent (28/10). Projet de phase 1 rouvert, limiteur, preset hors ligne, preset en temps réel et preset après réouverture : identiques au bit près, latence compensée exactement. Plafond −1,0049 dBTP. Loudness Logic −3,9 LUFS contre −3,85 pour Sonder. 20 instances sans surcharge. Automatisation exacte au point automatisé ; écart de 8 ms au début du bounce, dû au dernier état du plugin gardé par Logic (fondu voulu). Rapport : `docs/validation/phase2-report.md`. Fin de la phase 2.
+
+## Phase 4 (ADR 0006)
+
+- É1 : chaîne généralisée. Schéma de paramètres 4 : `chain.slot1` à `chain.slot6` (ids hôte 4 à 9, non automatisables, cachés) remplacent `chain.order`. Un état venu de l'hôte avec un doublon est normalisé (le premier emplacement l'emporte, les modules manquants à la fin dans l'ordre canonique) ; `apply_changes` refuse un lot qui laisse un doublon ; l'éditeur échange deux emplacements en un seul geste hôte.
+  - Migration : un fichier v3 passe ses `chain.order` dans les emplacements (`v3_to_v4`) ; dans Logic, `chain.order` reste déclaré sous l'id 3, caché, et `migrate_loaded_state` le lit une fois pour un projet de schéma 3, puis le remet à 0. Il ne fait plus partie des paramètres du protocole.
+  - Le corpus garde ses définitions : la clé `chain.order` de ses cas (états et automatisation) est lue comme la migration la lit. Audio identique au bit près, sans re-bless.
+  - Ordre canonique et par défaut : EQ, EQ dynamique, compresseur, multibande, exciter, imager. L'exciter est réordonnable comme les autres (latence nulle, ADR 0006 décision 2) : pas de retard de contrôle ni de file d'événements datée.
+  - Limites : l'EQ dynamique, le multibande, l'exciter et l'imager ont déjà un emplacement mais ne sont pas encore construits (le moteur les saute). Changer l'ordre fait le creux de 10 ms même si seuls ces modules bougent.
+  - Presets d'usine pour les hôtes régénérés (emplacements à la place de l'id 3).

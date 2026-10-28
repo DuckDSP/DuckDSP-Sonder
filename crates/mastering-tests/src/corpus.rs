@@ -4,7 +4,7 @@
 //! [`CORPUS_VERSION`] when the change is not just an addition, and
 //! re-bless the expected values (`sonder-corpus --bless`).
 
-use mastering_protocol::{EngineState, ParamId};
+use mastering_protocol::{ChainOrder, EngineState, LEGACY_CHAIN_ORDER, ParamId};
 use mastering_renderer::{AutomationPoint, RenderOptions, StereoAudio, render};
 
 use crate::signals::Signal;
@@ -80,10 +80,30 @@ pub fn state(spec: &str) -> EngineState {
     };
     for o in parts {
         let (key, value) = o.split_once('=').expect("override key=value");
-        let id = ParamId::from_key(key).unwrap_or_else(|| panic!("unknown key {key}"));
-        s.set(id, value.parse().expect("override value"));
+        let value: f64 = value.parse().expect("override value");
+        for (id, v) in resolve_key(key, value) {
+            s.set(id, v);
+        }
     }
     s
+}
+
+/// The parameters a corpus key sets. The definitions predate schema 4
+/// and use `chain.order`, retired since (ADR 0006 §3.1); it is read as
+/// the v3 → v4 migration reads it, so the cases keep their definition
+/// and their expected audio.
+fn resolve_key(key: &str, value: f64) -> Vec<(ParamId, f64)> {
+    if key == LEGACY_CHAIN_ORDER.key {
+        let order = ChainOrder::from_plain(LEGACY_CHAIN_ORDER.kind.sanitize(value));
+        return order
+            .slots()
+            .iter()
+            .enumerate()
+            .map(|(slot, m)| (ParamId::chain_slot(slot), f64::from(*m as u8)))
+            .collect();
+    }
+    let id = ParamId::from_key(key).unwrap_or_else(|| panic!("unknown key {key}"));
+    vec![(id, value)]
 }
 
 /// One rendering of the corpus.
@@ -137,10 +157,10 @@ impl Case {
             automation: self
                 .automation
                 .iter()
-                .map(|&(frame, key, plain)| AutomationPoint {
-                    frame,
-                    id: ParamId::from_key(key).expect("automation key"),
-                    plain,
+                .flat_map(|&(frame, key, plain)| {
+                    resolve_key(key, plain)
+                        .into_iter()
+                        .map(move |(id, plain)| AutomationPoint { frame, id, plain })
                 })
                 .collect(),
             ..RenderOptions::default()

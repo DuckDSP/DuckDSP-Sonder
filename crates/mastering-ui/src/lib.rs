@@ -31,7 +31,9 @@ pub use comp_view::{CURVE_HI_DB, CURVE_LO_DB, settings as comp_settings, transfe
 pub use eq_view::{NodeHit, hit_test, node_position};
 pub use lim_view::CEILING_NOTE;
 pub use presets::PresetLibrary;
-pub use shell::{card_rects, chain_pages, order_after_drag, output_gain_rect, power_rect};
+pub use shell::{
+    Order, card_rects, chain_pages, order_after_drag, output_gain_rect, power_rect, read_order,
+};
 
 /// Parameter access, implemented by the plugin adapter over the host.
 pub trait ParamAccess {

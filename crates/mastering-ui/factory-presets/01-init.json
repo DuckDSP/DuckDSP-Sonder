@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "name": "Init",
   "author": "DuckDSP",
   "description": "Neutral start: flat EQ, compressor and limiter off.",
