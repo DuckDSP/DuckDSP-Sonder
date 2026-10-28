@@ -83,12 +83,14 @@ fn with_compressor(mut s: EngineState) -> EngineState {
     s
 }
 
-/// The limiter on and limiting (noise at -12 dBFS, +12 dB in), with
-/// 4× or 8× detection.
-fn with_limiter(mut s: EngineState, x8: bool) -> EngineState {
+/// The limiter on and limiting (noise at -12 dBFS, `input_db` in), with
+/// 4× or 8× detection. +12 dB limits hard: the 8x detection then runs on
+/// almost every sample. +4 dB limits the peaks only, as on a typical
+/// master: the 8x bound skips most of them (ADR 0005 É2).
+fn with_limiter(mut s: EngineState, x8: bool, input_db: f64) -> EngineState {
     for (f, v) in [
         (LimiterField::Bypass, 0.0),
-        (LimiterField::Input, 12.0),
+        (LimiterField::Input, input_db),
         (LimiterField::TpOversampling, if x8 { 1.0 } else { 0.0 }),
     ] {
         s.set(ParamId::limiter(f), v);
@@ -252,12 +254,22 @@ fn run(mut it: impl Iterator<Item = String>) -> Result<(), String> {
         },
         Scenario {
             name: "8 bands + comp + limiter 4x",
-            state: with_limiter(with_compressor(all_bands()), false),
+            state: with_limiter(with_compressor(all_bands()), false, 12.0),
             automate: false,
         },
         Scenario {
             name: "8 bands + comp + limiter 8x",
-            state: with_limiter(with_compressor(all_bands()), true),
+            state: with_limiter(with_compressor(all_bands()), true, 12.0),
+            automate: false,
+        },
+        Scenario {
+            name: "  same, +4 dB in, limiter 4x",
+            state: with_limiter(with_compressor(all_bands()), false, 4.0),
+            automate: false,
+        },
+        Scenario {
+            name: "  same, +4 dB in, limiter 8x",
+            state: with_limiter(with_compressor(all_bands()), true, 4.0),
             automate: false,
         },
     ];

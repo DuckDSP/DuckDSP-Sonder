@@ -376,12 +376,15 @@ impl TruePeakLimiter {
     fn envelope(&mut self) -> f64 {
         let f = self.frame(0);
         let (xl, xr) = (f.l * f.input_gain, f.r * f.input_gain);
+        let limit = f.ceiling * self.margin;
         let mut peak = 0.0f64;
         for (ch, x) in [xl, xr].into_iter().enumerate() {
             let [x4, x8] = &mut self.detectors[ch];
             peak = peak.max(x4.process_f64(x));
             if self.fine {
-                peak = peak.max(x8.process_f64(x));
+                // Only `peak > limit` matters below: the 8x convolution
+                // runs only when its bound reaches the limit (ADR 0005 É2).
+                peak = peak.max(x8.process_f64_above(x, limit));
             } else {
                 x8.push_f64(x);
             }
@@ -393,7 +396,6 @@ impl TruePeakLimiter {
             .max((s.l * s.input_gain).abs())
             .max((s.r * s.input_gain).abs());
 
-        let limit = f.ceiling * self.margin;
         let target = if peak > limit { limit / peak } else { 1.0 };
         if target < 1.0 {
             self.over_run += 1;
