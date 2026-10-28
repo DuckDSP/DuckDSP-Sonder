@@ -69,6 +69,8 @@ pub struct TruePeakDetector {
     /// always contiguous: `hist[pos..pos + taps]`, newest first.
     hist: [f64; 2 * MAX_TAPS],
     pos: usize,
+    /// The CPU runs AVX2: use the AVX2 build of the convolution.
+    avx2: bool,
 }
 
 impl TruePeakDetector {
@@ -101,6 +103,7 @@ impl TruePeakDetector {
             coefs,
             hist: [0.0; 2 * MAX_TAPS],
             pos: 0,
+            avx2: has_avx2(),
         }
     }
 
@@ -143,13 +146,28 @@ impl TruePeakDetector {
         self.push_f64(x);
         let t = self.taps;
         let h = &self.hist[self.pos..self.pos + t];
+        let c = &self.coefs[..t];
+        #[cfg(target_arch = "x86_64")]
+        if self.avx2 {
+            // SAFETY: `avx2` is set only when the CPU reports AVX2.
+            return unsafe {
+                if self.phases == 4 {
+                    peak_of_avx2::<4>(c, h)
+                } else {
+                    peak_of_avx2::<8>(c, h)
+                }
+            };
+        }
         if self.phases == 4 {
-            Self::peak_of::<4>(&self.coefs[..t], h)
+            Self::peak_of::<4>(c, h)
         } else {
-            Self::peak_of::<8>(&self.coefs[..t], h)
+            Self::peak_of::<8>(c, h)
         }
     }
 
+    /// The convolution of every phase. Plain `*` and `+`: Rust never
+    /// fuses them into an FMA, so every build (scalar, SSE2, AVX2) rounds
+    /// the same way and gives the same bits.
     #[inline(always)]
     fn peak_of<const P: usize>(coefs: &[[f64; MAX_PHASES]], h: &[f64]) -> f64 {
         let mut y = [0.0f64; P];
@@ -171,6 +189,27 @@ impl TruePeakDetector {
         self.hist[self.pos] = v;
         self.hist[self.pos + t] = v;
     }
+}
+
+fn has_avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// [`TruePeakDetector::peak_of`] compiled for AVX2 (4 f64 lanes instead
+/// of SSE2's 2). AVX2 only, not FMA: the products and sums stay separate
+/// roundings, so the result is bit-identical to the baseline build
+/// (ADR 0005 É1). aarch64 needs nothing: NEON is its baseline.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn peak_of_avx2<const P: usize>(coefs: &[[f64; MAX_PHASES]], h: &[f64]) -> f64 {
+    TruePeakDetector::peak_of::<P>(coefs, h)
 }
 
 #[cfg(test)]
@@ -276,6 +315,35 @@ mod tests {
 
     /// Response of the 8x prototype filter at `f` (fraction of the
     /// input rate), normalized to 1 in the passband.
+    /// The AVX2 build matches the baseline build bit for bit (4x and
+    /// 8x, random input). Skipped on CPUs without AVX2.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2_build_is_bit_identical_to_the_baseline() {
+        if !has_avx2() {
+            eprintln!("no AVX2 on this CPU: skipped");
+            return;
+        }
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 4.0 - 2.0
+        };
+        for os in [TpOversampling::X4, TpOversampling::X8] {
+            let mut fast = TruePeakDetector::new(os);
+            let mut base = TruePeakDetector::new(os);
+            base.avx2 = false;
+            assert!(fast.avx2);
+            for i in 0..1_000_000 {
+                let x = next();
+                let (a, b) = (fast.process_f64(x), base.process_f64(x));
+                assert_eq!(a.to_bits(), b.to_bits(), "{os:?} sample {i}: {a} vs {b}");
+            }
+        }
+    }
+
     fn x8_response_db(f: f64) -> f64 {
         let (mut re, mut im) = (0.0, 0.0);
         for i in 0..8 * X8_TAPS {

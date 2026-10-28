@@ -6,6 +6,11 @@
 #                                          signal and the offline references
 #   scripts/phase2-validation.sh check     compare Logic's bounces with the
 #                                          references, measure the true peak
+#   scripts/phase2-validation.sh check --skip-ms N
+#                                          same, but the automation test
+#                                          ignores the first N ms of its
+#                                          bounce (Logic starts it from the
+#                                          last played state: phase 2 report)
 #
 # Everything goes to validation-logs/phase2/.
 set -uo pipefail
@@ -25,6 +30,8 @@ REALTIME=-120
 AUTOMATION=-60
 # Comp bypass automated on at bar 4 (6 s at 120 BPM, 48 kHz).
 AUTO_FRAME=288000
+# check --skip-ms: start of the automation bounce left out (0 = none).
+AUTO_SKIP_MS=0
 
 build() {
     cargo build --release -p mastering-renderer --bins >"$DIR/build.log" 2>&1 || {
@@ -54,9 +61,9 @@ prepare() {
     echo "Put Logic's bounces in: $BOUNCES/"
 }
 
-# compare NAME A B THRESHOLD: one comparison, logged.
+# compare NAME A B THRESHOLD [SKIP_MS]: one comparison, logged.
 compare() {
-    local name="$1" a="$2" b="$3" threshold="$4"
+    local name="$1" a="$2" b="$3" threshold="$4" skip_ms="${5:-0}"
     echo "== $name"
     for f in "$a" "$b"; do
         if [ ! -f "$f" ]; then
@@ -66,7 +73,7 @@ compare() {
         fi
     done
     if "$BIN/sonder-compare" "$a" "$b" --threshold "$threshold" --max-lag 4096 \
-        >"$DIR/$name.log" 2>&1; then
+        --skip-ms "$skip_ms" >"$DIR/$name.log" 2>&1; then
         echo "   PASS"
     else
         echo "   FAIL"
@@ -110,7 +117,7 @@ check() {
     compare loud-offline "$DIR/ref-loud.wav" "$BOUNCES/loud-offline.wav" "$EXACT"
     compare loud-realtime "$DIR/ref-loud.wav" "$BOUNCES/loud-realtime.wav" "$REALTIME"
     compare glue-reopened "$DIR/ref-glue.wav" "$BOUNCES/glue-reopened.wav" "$EXACT"
-    compare automation "$DIR/ref-glue-auto.wav" "$BOUNCES/glue-auto.wav" "$AUTOMATION"
+    compare automation "$DIR/ref-glue-auto.wav" "$BOUNCES/glue-auto.wav" "$AUTOMATION" "$AUTO_SKIP_MS"
     echo "== loudness of the Loud & Modern reference (compare with Logic's Loudness Meter: ±0.1 LU, TP +0.2/-0.4 dB)"
     "$BIN/sonder-measure" "$DIR/ref-loud.wav" | grep -E "integrated|true peak" | sed 's/^/   /'
     return $status
@@ -119,6 +126,14 @@ check() {
 mkdir -p "$DIR"
 case "${1:-}" in
     prepare) prepare ;;
-    check) check ;;
-    *) echo "usage: $0 prepare|check"; exit 2 ;;
+    check)
+        if [ "${2:-}" = "--skip-ms" ]; then
+            AUTO_SKIP_MS="${3:?--skip-ms needs a duration in ms}"
+        elif [ -n "${2:-}" ]; then
+            echo "usage: $0 check [--skip-ms N]"
+            exit 2
+        fi
+        check
+        ;;
+    *) echo "usage: $0 prepare|check [--skip-ms N]"; exit 2 ;;
 esac

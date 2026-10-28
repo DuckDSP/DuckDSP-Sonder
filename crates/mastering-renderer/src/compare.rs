@@ -46,7 +46,18 @@ impl Comparison {
 /// linear residual above which a frame counts as divergent.
 #[must_use]
 pub fn compare(a: &StereoAudio, b: &StereoAudio, threshold: f64) -> Comparison {
-    let compared = a.frames().min(b.frames());
+    compare_from(a, b, threshold, 0)
+}
+
+/// [`compare`] that ignores the first `skip` frames: the residual,
+/// `bit_exact` and `compared` cover frames `skip..` only; frame numbers
+/// stay absolute. Used for a bounce whose start carries the host's
+/// previous state (phase 2 report, automation test).
+#[must_use]
+pub fn compare_from(a: &StereoAudio, b: &StereoAudio, threshold: f64, skip: usize) -> Comparison {
+    let common = a.frames().min(b.frames());
+    let start = skip.min(common);
+    let compared = common - start;
     let mut peak = [0.0f64; 2];
     let mut peak_at = None;
     let mut best = 0.0f64;
@@ -54,7 +65,7 @@ pub fn compare(a: &StereoAudio, b: &StereoAudio, threshold: f64) -> Comparison {
     let mut first_above = None;
     let mut last_above = None;
     let mut bit_exact = a.frames() == b.frames();
-    for i in 0..compared {
+    for i in start..common {
         let pairs = [(a.left[i], b.left[i]), (a.right[i], b.right[i])];
         for (ch, (x, y)) in pairs.into_iter().enumerate() {
             bit_exact &= x.to_bits() == y.to_bits();
