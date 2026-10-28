@@ -23,6 +23,5 @@ Date: 28/10/2026. PRs #36–#45 (steps É0–É9, ADR 0005).
 - Agent export: −14.55 LUFS, LRA 9.4 LU, true peak −1.00 dBTP.
 
 ## Open follow-ups
-- Clippy failure seen once by validate-macos.sh on the Mac (log not yet
-  reviewed; Linux clippy --all-features is clean).
+- Clippy on Apple Silicon: unused `avx2` field off x86_64, fixed.
 - Optional É10: Cmd+Z via baseview.
