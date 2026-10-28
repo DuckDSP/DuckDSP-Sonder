@@ -785,6 +785,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mastering-agent"
+version = "0.0.1"
+dependencies = [
+ "mastering-analysis",
+ "mastering-protocol",
+ "mastering-renderer",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mastering-analysis"
 version = "0.0.1"
 dependencies = [
