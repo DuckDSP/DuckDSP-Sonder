@@ -13,6 +13,7 @@ mod analysis;
 mod comp_view;
 mod controls;
 mod eq_view;
+mod lim_view;
 pub mod mock;
 mod paint;
 mod panels;
@@ -26,6 +27,7 @@ pub use analysis::{
 };
 pub use comp_view::{CURVE_HI_DB, CURVE_LO_DB, settings as comp_settings, transfer_points};
 pub use eq_view::{NodeHit, hit_test, node_position};
+pub use lim_view::CEILING_NOTE;
 pub use shell::{card_rects, chain_pages, order_after_drag, output_gain_rect, power_rect};
 
 /// Parameter access, implemented by the plugin adapter over the host.
@@ -130,6 +132,8 @@ pub struct UiState {
     pub(crate) controls: Vec<(ParamId, egui::Rect)>,
     /// Sidechain filter switch of the compressor page, last frame.
     pub(crate) comp_hpf: egui::Rect,
+    /// Limiter page: auto-release switch and 4×/8× selector, last frame.
+    pub(crate) lim_switches: [egui::Rect; 2],
     /// Band pills of the last frame, then the "+" pill.
     pub(crate) pills: [egui::Rect; EQ_BAND_COUNT + 1],
     /// Short message shown on the graph, and the egui time it expires.
@@ -165,6 +169,13 @@ impl UiState {
     #[must_use]
     pub fn comp_hpf_rect(&self) -> egui::Rect {
         self.comp_hpf
+    }
+
+    /// Limiter page, last frame: the auto-release switch (0) and the
+    /// 4×/8× selector (1).
+    #[must_use]
+    pub fn limiter_switch_rect(&self, k: usize) -> egui::Rect {
+        self.lim_switches[k]
     }
 
     /// Band pill `b` of the last frame; `EQ_BAND_COUNT` is the "+" pill.
@@ -243,6 +254,7 @@ impl Default for UiState {
             controls: Vec::new(),
             pills: [egui::Rect::NOTHING; EQ_BAND_COUNT + 1],
             comp_hpf: egui::Rect::NOTHING,
+            lim_switches: [egui::Rect::NOTHING; 2],
             notice: None,
         }
     }

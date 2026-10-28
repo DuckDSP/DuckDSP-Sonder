@@ -12,7 +12,7 @@ use crate::paint::{
     METER_FLOOR, chevron, editor_title, gradient_v, meter_bar, panel, pill, power, rounded, spaced,
     text, value, y_of,
 };
-use crate::panels::{self, format_level};
+use crate::panels::format_level;
 use crate::theme::{color, radius, size, space};
 use crate::{
     AnalysisView, MeterDisplay, Page, ParamAccess, UiState, ZOOM_STEPS, eq_view, read_bands,
@@ -203,7 +203,7 @@ fn subtitle(page: Page, params: &dyn ParamAccess) -> String {
             params.get_plain(ParamId::comp(CompField::Ratio)),
         ),
         Page::Limiter => format!(
-            "Ceiling {:.1} dBTP",
+            "{:.1} dBTP",
             params.get_plain(ParamId::limiter(LimiterField::Ceiling)),
         ),
     }
@@ -441,7 +441,7 @@ fn editor(
             eq_view::page(ui, p, r, title_y, params, analysis.spectrum.as_ref(), st);
         }
         Page::Compressor => crate::comp_view::page(ui, p, r, title_y, params, analysis, st),
-        Page::Limiter => panels::limiter_controls(&mut child, params),
+        Page::Limiter => crate::lim_view::page(ui, p, r, title_y, params, analysis, st),
     }
 }
 
