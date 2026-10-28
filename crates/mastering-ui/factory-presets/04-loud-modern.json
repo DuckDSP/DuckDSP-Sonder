@@ -1,0 +1,21 @@
+{
+  "schema_version": 3,
+  "name": "Loud & Modern",
+  "author": "DuckDSP",
+  "description": "Firm compression into a hard-driven limiter. Check the gain reduction before committing.",
+  "params": {
+    "comp.bypass": 0,
+    "comp.threshold_db": -16,
+    "comp.ratio": 3,
+    "comp.attack_ms": 10,
+    "comp.release_ms": 100,
+    "comp.knee_db": 6,
+    "comp.makeup_db": 2,
+    "comp.sc_hpf_on": 1,
+    "comp.sc_hpf_hz": 90,
+    "limiter.bypass": 0,
+    "limiter.input_db": 6,
+    "limiter.ceiling_db": -1,
+    "limiter.tp_oversampling": 1
+  }
+}

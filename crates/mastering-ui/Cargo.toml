@@ -8,7 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-mastering-protocol = { workspace = true }
+# `serde`: presets are JSON (ADR 0004 §3.6).
+mastering-protocol = { workspace = true, features = ["serde"] }
 # Meter readings, sample rings and the spectrum (ADR 0004 §3.7).
 mastering-analysis = { workspace = true }
 # Only the pure `eq_magnitude_db` design function is used (ADR 0002 §3.6).

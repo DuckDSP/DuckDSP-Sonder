@@ -1,0 +1,17 @@
+{
+  "schema_version": 3,
+  "name": "Gentle Glue",
+  "author": "DuckDSP",
+  "description": "Low-ratio slow compression that holds the mix together, safety limiter at -1 dBTP.",
+  "params": {
+    "comp.bypass": 0,
+    "comp.threshold_db": -20,
+    "comp.ratio": 1.5,
+    "comp.attack_ms": 30,
+    "comp.release_ms": 200,
+    "comp.knee_db": 8,
+    "comp.makeup_db": 1,
+    "limiter.bypass": 0,
+    "limiter.ceiling_db": -1
+  }
+}

@@ -57,6 +57,8 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
         color::TEXT_FAINT,
     );
 
+    preset_browser(ui, p, r, params, st);
+
     let h = 34.0;
     let zoom_r = Rect::from_min_size(
         pos2(r.right() - space::XL - 84.0, y - h / 2.0),
@@ -111,6 +113,135 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
             if bypassed { 0.0 } else { 1.0 },
         );
     }
+}
+
+/// Preset browser: previous, name (opens the menu), next. Loading a
+/// preset is one gesture over every parameter it changes.
+fn preset_browser(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    r: Rect,
+    params: &dyn ParamAccess,
+    st: &mut UiState,
+) {
+    let y = r.center().y;
+    let full = Rect::from_center_size(pos2(r.center().x - 110.0, y), vec2(260.0, 34.0));
+    let prev = Rect::from_min_size(full.min, vec2(34.0, full.height()));
+    let next = Rect::from_min_size(pos2(full.right() - 34.0, full.top()), prev.size());
+    let name = Rect::from_min_max(
+        pos2(prev.right(), full.top()),
+        pos2(next.left(), full.bottom()),
+    );
+    st.browser = [prev, name, next];
+
+    let id = ui.id().with("sonder-presets");
+    let resp_prev = ui
+        .interact(prev, id.with(0), Sense::click())
+        .on_hover_text("Preset précédent");
+    let resp_name = ui.interact(name, id.with(1), Sense::click());
+    let resp_next = ui
+        .interact(next, id.with(2), Sense::click())
+        .on_hover_text("Preset suivant");
+    let state = crate::presets::read_state(params);
+    for (resp, step) in [(&resp_prev, -1), (&resp_next, 1)] {
+        if resp.clicked()
+            && let Some(preset) = st.presets.neighbour(&state, step)
+        {
+            st.presets.load(params, &preset);
+        }
+    }
+
+    rounded(
+        p,
+        full,
+        radius::CONTROL,
+        if resp_name.hovered() {
+            color::RAISED
+        } else {
+            color::WELL
+        },
+        color::BORDER,
+    );
+    for (rect, resp, s) in [(prev, &resp_prev, "‹"), (next, &resp_next, "›")] {
+        let c = if resp.hovered() {
+            color::TEXT
+        } else {
+            color::TEXT_DIM
+        };
+        text(
+            p,
+            rect.center() - vec2(0.0, 1.0),
+            Align2::CENTER_CENTER,
+            s,
+            20.0,
+            c,
+        );
+    }
+    let mut label = st.presets.label(&state);
+    if label.chars().count() > 24 {
+        label = label.chars().take(23).collect::<String>() + "…";
+    }
+    text(
+        p,
+        name.center(),
+        Align2::CENTER_CENTER,
+        &label,
+        15.0,
+        color::TEXT,
+    );
+
+    if resp_name.clicked() {
+        // The user folder is read when the menu opens, on this thread.
+        st.presets.scan();
+    }
+    egui::Popup::menu(&resp_name)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(240.0);
+            let mut chosen = None;
+            ui.weak("Factory");
+            for preset in st.presets.factory_presets() {
+                if ui
+                    .selectable_label(false, &preset.name)
+                    .on_hover_text(&preset.description)
+                    .clicked()
+                {
+                    chosen = Some(preset.clone());
+                }
+            }
+            ui.separator();
+            ui.weak("User");
+            if st.presets.user_presets().is_empty() {
+                ui.weak("  (aucun)");
+            }
+            for preset in st.presets.user_presets() {
+                if ui.selectable_label(false, &preset.name).clicked() {
+                    chosen = Some(preset.clone());
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut st.presets.save_name)
+                        .hint_text("Nom du preset")
+                        .desired_width(150.0),
+                );
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("Save").clicked() || enter {
+                    let name = st.presets.save_name.clone();
+                    if st.presets.save(&name, &state).is_ok() {
+                        st.presets.save_name.clear();
+                    }
+                }
+            });
+            if let Some(msg) = st.presets.message() {
+                ui.colored_label(color::METER_OVER, msg);
+            }
+            if let Some(preset) = chosen {
+                st.presets.load(params, &preset);
+                ui.close();
+            }
+        });
 }
 
 // --- Chain ------------------------------------------------------------------

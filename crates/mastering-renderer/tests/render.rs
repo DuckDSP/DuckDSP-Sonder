@@ -314,6 +314,39 @@ fn cli_reports_state_errors_readably() {
     assert!(!err.contains("Parse("), "Display, not Debug: {err}");
 }
 
+/// A preset file is a state with a name (ADR 0004 É11): the CLI renders
+/// it exactly as the state it holds.
+#[test]
+fn cli_renders_a_preset_like_its_state() {
+    let in_path = tmp("preset-in.wav");
+    write_wav_f32(&in_path, &signal(4_000), 48_000).unwrap();
+    let preset = mastering_protocol::Preset {
+        name: "Test".into(),
+        author: String::new(),
+        description: String::new(),
+        state: state(),
+    };
+    let (p_path, s_path) = (tmp("preset.json"), tmp("preset-state.json"));
+    std::fs::write(&p_path, preset.to_json()).unwrap();
+    std::fs::write(&s_path, state().to_json()).unwrap();
+    let mut outs = Vec::new();
+    for (file, out) in [
+        (&p_path, tmp("preset-a.wav")),
+        (&s_path, tmp("preset-b.wav")),
+    ] {
+        let st = Command::new(env!("CARGO_BIN_EXE_sonder-render"))
+            .arg(&in_path)
+            .arg(&out)
+            .arg("--state")
+            .arg(file)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        outs.push(read_wav(&out).unwrap().0);
+    }
+    assert_eq!(outs[0], outs[1]);
+}
+
 /// Latency compensation (ADR 0004 É7): with every module transparent the
 /// output is the input, frame for frame, whatever the sample rate; with
 /// compensation off it is the input delayed by the engine latency.

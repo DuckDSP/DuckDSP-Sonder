@@ -42,3 +42,5 @@ truce-au = { workspace = true, optional = true }
 truce-test = { workspace = true }
 mastering-renderer = { workspace = true }
 truce-driver = { workspace = true }
+# Reads the generated factory presets with truce's own parser.
+truce-build = "=6.3.0"

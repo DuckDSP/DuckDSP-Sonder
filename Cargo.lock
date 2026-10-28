@@ -825,6 +825,7 @@ dependencies = [
  "mastering-ui",
  "truce",
  "truce-au",
+ "truce-build",
  "truce-clap",
  "truce-core",
  "truce-driver",

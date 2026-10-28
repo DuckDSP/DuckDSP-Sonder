@@ -17,6 +17,7 @@ mod lim_view;
 pub mod mock;
 mod paint;
 mod panels;
+pub mod presets;
 pub mod scale;
 mod shell;
 pub mod theme;
@@ -28,6 +29,7 @@ pub use analysis::{
 pub use comp_view::{CURVE_HI_DB, CURVE_LO_DB, settings as comp_settings, transfer_points};
 pub use eq_view::{NodeHit, hit_test, node_position};
 pub use lim_view::CEILING_NOTE;
+pub use presets::PresetLibrary;
 pub use shell::{card_rects, chain_pages, order_after_drag, output_gain_rect, power_rect};
 
 /// Parameter access, implemented by the plugin adapter over the host.
@@ -138,6 +140,10 @@ pub struct UiState {
     pub(crate) pills: [egui::Rect; EQ_BAND_COUNT + 1],
     /// Short message shown on the graph, and the egui time it expires.
     pub(crate) notice: Option<(String, f64)>,
+    /// Factory and user presets, for the header browser.
+    pub presets: PresetLibrary,
+    /// Header preset browser, last frame: previous, name, next.
+    pub(crate) browser: [egui::Rect; 3],
 }
 
 impl UiState {
@@ -222,6 +228,13 @@ impl UiState {
         }
     }
 
+    /// Header preset browser of the last frame: previous, name (opens
+    /// the menu), next.
+    #[must_use]
+    pub fn browser_rects(&self) -> [egui::Rect; 3] {
+        self.browser
+    }
+
     /// Message currently shown on the graph, if any.
     #[must_use]
     pub fn notice(&self) -> Option<&str> {
@@ -256,6 +269,8 @@ impl Default for UiState {
             comp_hpf: egui::Rect::NOTHING,
             lim_switches: [egui::Rect::NOTHING; 2],
             notice: None,
+            presets: PresetLibrary::default(),
+            browser: [egui::Rect::NOTHING; 3],
         }
     }
 }

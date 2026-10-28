@@ -1,0 +1,25 @@
+{
+  "schema_version": 3,
+  "name": "Warm Tilt",
+  "author": "DuckDSP",
+  "description": "Gentle low lift and soft top, with light glue.",
+  "params": {
+    "eq.band1.enabled": 1,
+    "eq.band1.type": 1,
+    "eq.band1.freq_hz": 110,
+    "eq.band1.gain_db": 1.5,
+    "eq.band1.q": 0.7,
+    "eq.band2.enabled": 1,
+    "eq.band2.type": 2,
+    "eq.band2.freq_hz": 9000,
+    "eq.band2.gain_db": -1,
+    "eq.band2.q": 0.7,
+    "comp.bypass": 0,
+    "comp.threshold_db": -22,
+    "comp.ratio": 1.8,
+    "comp.attack_ms": 30,
+    "comp.release_ms": 250,
+    "limiter.bypass": 0,
+    "limiter.ceiling_db": -1
+  }
+}

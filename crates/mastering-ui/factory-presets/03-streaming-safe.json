@@ -1,0 +1,13 @@
+{
+  "schema_version": 3,
+  "name": "Streaming Safe",
+  "author": "DuckDSP",
+  "description": "Light limiting with true-peak headroom for lossy encoding (-1 dBTP, 8x detection).",
+  "params": {
+    "limiter.bypass": 0,
+    "limiter.input_db": 3,
+    "limiter.ceiling_db": -1,
+    "limiter.auto_release": 1,
+    "limiter.tp_oversampling": 1
+  }
+}
