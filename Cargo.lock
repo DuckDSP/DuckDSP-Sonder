@@ -959,10 +959,12 @@ dependencies = [
 name = "mastering-agent"
 version = "0.0.1"
 dependencies = [
+ "hound",
  "mastering-analysis",
  "mastering-engine",
  "mastering-protocol",
  "mastering-renderer",
+ "mastering-ui",
  "rmcp",
  "serde",
  "serde_json",

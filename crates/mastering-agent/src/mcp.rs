@@ -27,6 +27,7 @@ use crate::{
     AgentError, Author, ProposalId, Rationale, RationaleKind, RenderId, RenderRange, RenderRef,
     SUPPORTED_RATES, Session, SnapshotId, Summary,
 };
+use mastering_renderer::export::ExportFormat;
 
 /// Rules for the agent (cahier §8.4), sent at initialization.
 pub const INSTRUCTIONS: &str = "\
@@ -161,6 +162,25 @@ pub struct TargetArgs {
     /// observation when the measure is more than 1 LU away.
     #[serde(default)]
     pub target_lufs: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ExportMasterArgs {
+    /// "24" (default), "16" (both with TPDF dither) or "float" (32-bit, as rendered).
+    #[serde(default)]
+    pub format: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ExportPresetArgs {
+    /// Preset name, as the plugin's browser will show it.
+    pub name: String,
+    /// One line on what the preset does.
+    #[serde(default)]
+    pub description: String,
+    /// Replace an existing preset of that name (default false).
+    #[serde(default)]
+    pub replace: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -310,17 +330,21 @@ pub struct SonderServer {
     tool_router: ToolRouter<Self>,
     session: Arc<Mutex<Option<Session>>>,
     sessions_dir: Option<PathBuf>,
+    presets_dir: Option<PathBuf>,
 }
 
 impl SonderServer {
-    /// `sessions_dir`: where sessions go when a tool call names none
-    /// (`None`: [`crate::default_root`]).
+    /// `sessions_dir`: where sessions go (`None`: [`crate::default_root`]);
+    /// `presets_dir`: where `export_preset` writes (`None`:
+    /// [`crate::default_presets_dir`]). Fixed at launch, never chosen by
+    /// the client.
     #[must_use]
-    pub fn new(sessions_dir: Option<PathBuf>) -> Self {
+    pub fn new(sessions_dir: Option<PathBuf>, presets_dir: Option<PathBuf>) -> Self {
         Self {
             tool_router: Self::tool_router(),
             session: Arc::new(Mutex::new(None)),
             sessions_dir,
+            presets_dir,
         }
     }
 
@@ -632,6 +656,45 @@ impl SonderServer {
         self.with(|s| {
             s.reject_proposal(ProposalId(a.proposal_id), a.reason.as_deref(), Author::User)
                 .map(|()| json!({ "proposal_id": a.proposal_id, "status": "rejected" }))
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(
+        description = "Export the master: the whole file with the current settings, as 24-bit (default) or 16-bit WAV with TPDF dither, or 32-bit float without. Written in the session's exports folder; returns its path and measurements. Do it once the user is happy."
+    )]
+    fn export_master(&self, Parameters(a): Parameters<ExportMasterArgs>) -> CallToolResult {
+        let format = match a.format.as_deref().unwrap_or("24") {
+            "24" => ExportFormat::Pcm24,
+            "16" => ExportFormat::Pcm16,
+            "float" | "32" => ExportFormat::Float32,
+            other => return fail(format!("format \"{other}\": 24, 16 or float")),
+        };
+        self.with(|s| {
+            let path = s
+                .export_master(format, Author::Agent)
+                .map_err(|e| agent_error(&e))?;
+            let (audio, sr) = mastering_renderer::read_wav(&path)
+                .map_err(|e| fail(format!("{}: {e}", path.display())))?;
+            let summary = Summary::of(&mastering_renderer::analyze(&audio, sr));
+            Ok(json!({
+                "file": path, "bits": format.bits(),
+                "dither": if format == ExportFormat::Float32 { "none" } else { "TPDF, fixed seed" },
+                "summary": summary,
+            }))
+        })
+    }
+
+    #[tool(
+        description = "Save the current settings as a user preset in Sonder's preset folder, so the plugin in Logic loads them (its bounce then matches the export). Returns the file."
+    )]
+    fn export_preset(&self, Parameters(a): Parameters<ExportPresetArgs>) -> CallToolResult {
+        let Some(dir) = self.presets_dir.clone().or_else(crate::default_presets_dir) else {
+            return fail("no presets folder: start sonder-mcp with --presets-dir");
+        };
+        self.with(|s| {
+            s.export_preset(&a.name, &a.description, &dir, a.replace, Author::Agent)
+                .map(|file| json!({ "file": file, "name": a.name.trim() }))
                 .map_err(|e| agent_error(&e))
         })
     }

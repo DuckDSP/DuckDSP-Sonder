@@ -9,6 +9,8 @@
 //!   history.jsonl            one event per line, append only
 //!   snapshots/NNN-<name>.json
 //!   renders/rNNN.wav, rNNN.json   render + its state and analysis
+//!   proposals/NNN.json       proposals and their status
+//!   exports/<name>-master-NNN-<format>.wav
 //!   report.md                readable report, rewritten on demand
 //! ```
 //!
@@ -39,5 +41,5 @@ pub use error::AgentError;
 pub use history::{Author, Event, EventKind, Rationale, RationaleKind};
 pub use session::{
     Proposal, ProposalId, ProposalStatus, RenderId, RenderInfo, RenderRange, SUPPORTED_RATES,
-    Session, SnapshotId, SnapshotInfo, SourceInfo, default_root,
+    Session, SnapshotId, SnapshotInfo, SourceInfo, default_presets_dir, default_root,
 };

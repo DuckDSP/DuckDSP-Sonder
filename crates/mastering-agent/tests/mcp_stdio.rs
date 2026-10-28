@@ -23,6 +23,8 @@ impl Client {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sonder-mcp"))
             .arg("--sessions-dir")
             .arg(sessions)
+            .arg("--presets-dir")
+            .arg(sessions.join("Presets"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -94,12 +96,14 @@ fn tmp(tag: &str) -> PathBuf {
 }
 
 /// ADR 0005 §4.4 as built, sorted.
-const TOOLS: [&str; 21] = [
+const TOOLS: [&str; 23] = [
     "analyze_audio",
     "analyze_reference",
     "apply_parameter_changes",
     "apply_proposal",
     "compare_renders",
+    "export_master",
+    "export_preset",
     "get_engine_capabilities",
     "get_mastering_state",
     "get_parameters",
@@ -335,6 +339,15 @@ fn a_generic_client_runs_a_whole_session() {
     );
     let state = c.ok("get_mastering_state", json!({}));
     assert_eq!(state["proposals"][1]["status"], "rejected", "{state}");
+
+    // Exports: the master (dithered 24-bit by default) and the preset.
+    let m = c.ok("export_master", json!({}));
+    assert_eq!(m["bits"], 24, "{m}");
+    assert!(std::path::Path::new(m["file"].as_str().unwrap()).is_file());
+    let (err, _) = c.call("export_master", json!({"format": "8"}));
+    assert!(err);
+    let p = c.ok("export_preset", json!({"name": "Agent test"}));
+    assert!(p["file"].as_str().unwrap().contains("Presets"), "{p}");
 
     let report = c.ok("get_processing_report", json!({}));
     assert!(

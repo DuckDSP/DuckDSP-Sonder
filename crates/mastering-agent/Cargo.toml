@@ -30,3 +30,8 @@ tokio = { workspace = true, optional = true, features = ["rt", "macros", "io-std
 [[test]]
 name = "mcp_stdio"
 required-features = ["mcp"]
+
+[dev-dependencies]
+# The exported preset is read back by the plugin's preset browser (É8).
+mastering-ui = { workspace = true }
+hound = { workspace = true }

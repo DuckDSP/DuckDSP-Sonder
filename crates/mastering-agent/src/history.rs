@@ -61,6 +61,7 @@ pub enum EventKind {
     Propose,
     Reject,
     Revert,
+    Export,
 }
 
 /// One change as logged: plain values before and after.
