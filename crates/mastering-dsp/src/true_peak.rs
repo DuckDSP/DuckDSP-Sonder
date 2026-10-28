@@ -75,6 +75,7 @@ pub struct TruePeakDetector {
     hist: [f64; 2 * MAX_TAPS],
     pos: usize,
     /// The CPU runs AVX2: use the AVX2 build of the convolution.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     avx2: bool,
     /// Samples left during which `process_f64_above` convolves without
     /// trying the bound, after the bound failed.

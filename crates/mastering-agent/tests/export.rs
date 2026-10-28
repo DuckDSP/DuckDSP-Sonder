@@ -135,3 +135,35 @@ fn the_preset_loads_in_the_plugin_and_in_sonder_render() {
             .is_err()
     );
 }
+
+#[test]
+fn export_numbers_never_reuse_a_deleted_one() {
+    let (_dir, mut s) = session();
+    let a = s.export_master(ExportFormat::Pcm16, Author::Agent).unwrap();
+    let b = s.export_master(ExportFormat::Pcm16, Author::Agent).unwrap();
+    std::fs::remove_file(&a).unwrap();
+    let c = s.export_master(ExportFormat::Pcm16, Author::Agent).unwrap();
+    assert_ne!(c, b);
+    assert!(
+        c.to_string_lossy().contains("-master-003-"),
+        "{}",
+        c.display()
+    );
+    assert!(b.is_file());
+}
+
+#[test]
+fn a_non_finite_render_is_not_exported() {
+    let (dir, _) = session();
+    let src = dir.join("nan.wav");
+    let mut a = generate(SignalKind::Noise, SR, 44_100, -6.0);
+    a.left[1000] = f32::NAN;
+    write_wav_f32(&src, &a, 44_100).unwrap();
+    let Ok(mut s) = Session::open(&src, &dir.join("sessions"), Some("nan")) else {
+        return; // refused at the door: fine too
+    };
+    let e = s.export_master(ExportFormat::Pcm24, Author::Agent);
+    assert!(matches!(e, Err(AgentError::Invalid(_))), "{e:?}");
+    let exports = s.dir().join("exports");
+    assert_eq!(std::fs::read_dir(&exports).map_or(0, |d| d.count()), 0);
+}
