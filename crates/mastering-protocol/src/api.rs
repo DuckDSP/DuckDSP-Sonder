@@ -56,7 +56,7 @@ impl ModuleId {
             Self::Global => "Global bypass and the order of the reorderable modules (chain slots).",
             Self::Eq => {
                 "8-band minimum-phase parametric EQ: bell, low/high shelf, low/high pass \
-                 (6 to 48 dB/oct). Stereo (no M/S in this version)."
+                 (6 to 48 dB/oct). Each band acts on stereo, mid or side."
             }
             Self::Output => "Output gain, after the limiter.",
             Self::Compressor => {

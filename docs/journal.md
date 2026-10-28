@@ -313,3 +313,7 @@
   - Ordre canonique et par défaut : EQ, EQ dynamique, compresseur, multibande, exciter, imager. L'exciter est réordonnable comme les autres (latence nulle, ADR 0006 décision 2) : pas de retard de contrôle ni de file d'événements datée.
   - Limites : l'EQ dynamique, le multibande, l'exciter et l'imager ont déjà un emplacement mais ne sont pas encore construits (le moteur les saute). Changer l'ordre fait le creux de 10 ms même si seuls ces modules bougent.
   - Presets d'usine pour les hôtes régénérés (emplacements à la place de l'id 3).
+- É2 : M/S par bande dans l'EQ. Champ `eq.bandN.channel` (Stéréo, Mid, Side ; id de champ 6, automatisable : un changement fait un fondu comme un changement de forme). Une bande M/S encode m=(l+r)/2, s=(l−r)/2, filtre l'un des deux, puis décode. Sans bande M/S, l'EQ est identique au bit près.
+  - Tests : `eq_ms.rs` (signal mono : Mid égal à Stéréo et Side transparent ; signal en opposition de phase : l'inverse ; une bande Mid ne touche que le mid ; encodage et décodage seuls transparents ; changement de canal sans clic et indépendant de la taille de bloc).
+  - Éditeur : courbe du mid pleine, courbe du side en pointillés (violet `SIDE`), lettre M ou S près du nœud et dans la pastille, menu Canal. Bench de frame EQ : 247 µs contre 212 µs sur main (1,5 % d'un cœur à 60 images/s).
+  - Corpus : 7 cas ajoutés (état `eq-ms`, 44,1 et 96 kHz, automatisation), hashes Linux bénis ; hashes Mac en É12. Cas existants inchangés.

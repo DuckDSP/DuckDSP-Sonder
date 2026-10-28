@@ -1,0 +1,27 @@
+{
+  "schema_version": 4,
+  "params": {
+    "eq.band1.enabled": 1,
+    "eq.band1.type": 4,
+    "eq.band1.freq_hz": 120,
+    "eq.band1.slope": 3,
+    "eq.band1.channel": 2,
+    "eq.band2.enabled": 1,
+    "eq.band2.type": 1,
+    "eq.band2.freq_hz": 90,
+    "eq.band2.gain_db": 2,
+    "eq.band2.q": 0.7071067811865476,
+    "eq.band3.enabled": 1,
+    "eq.band3.type": 0,
+    "eq.band3.freq_hz": 2500,
+    "eq.band3.gain_db": 3,
+    "eq.band3.q": 1.2,
+    "eq.band3.channel": 1,
+    "eq.band4.enabled": 1,
+    "eq.band4.type": 2,
+    "eq.band4.freq_hz": 8000,
+    "eq.band4.gain_db": 2.5,
+    "eq.band4.q": 0.7071067811865476,
+    "eq.band4.channel": 2
+  }
+}

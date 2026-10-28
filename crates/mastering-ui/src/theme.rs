@@ -40,6 +40,8 @@ pub mod color {
     pub const EQ: Color32 = Color32::from_rgb(0x3D, 0xA9, 0xFF);
     pub const COMP: Color32 = Color32::from_rgb(0xF5, 0xB0, 0x2E);
     pub const LIMITER: Color32 = Color32::from_rgb(0xF2, 0x4E, 0x6E);
+    /// Side response of the EQ graph (mid/side bands).
+    pub const SIDE: Color32 = Color32::from_rgb(0xB4, 0x8C, 0xFF);
 
     /// Meters: under −6 dBFS, up to the ceiling, over it.
     pub const METER_OK: Color32 = Color32::from_rgb(0x2E, 0xD3, 0x8C);

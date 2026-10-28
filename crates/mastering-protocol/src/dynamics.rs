@@ -457,10 +457,11 @@ mod tests {
     #[test]
     fn phase2_params_are_tagged_v3_and_older_ones_are_not() {
         let slot = |p: &ParamSpec| p.key.starts_with("chain.slot");
+        let v4 = |p: &ParamSpec| slot(p) || p.key.ends_with(".channel");
         for p in ALL_PARAMS {
             let new = matches!(p.module, ModuleId::Compressor | ModuleId::Limiter);
             assert_eq!(p.since == 3, new, "{}", p.key);
-            assert_eq!(p.since == 4, slot(p), "{}", p.key);
+            assert_eq!(p.since == 4, v4(p), "{}", p.key);
             assert!((1..=PARAM_SCHEMA_VERSION).contains(&p.since), "{}", p.key);
         }
         // Only the chain slots are not automatable.

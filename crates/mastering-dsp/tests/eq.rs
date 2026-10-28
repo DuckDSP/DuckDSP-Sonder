@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use mastering_dsp::biquad::design;
 use mastering_dsp::{ParametricEq, StereoProcessor, eq_magnitude_db};
-use mastering_protocol::{EQ_BAND_COUNT, EngineState, EqBand, FilterType, Slope};
+use mastering_protocol::{EQ_BAND_COUNT, EngineState, EqBand, EqChannel, FilterType, Slope};
 
 const RATES: [f64; 6] = [44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0];
 
@@ -21,6 +21,7 @@ fn band(kind: FilterType, freq_hz: f64, gain_db: f64, q: f64, slope: Slope) -> E
         gain_db,
         q,
         slope,
+        channel: EqChannel::Stereo,
     }
 }
 

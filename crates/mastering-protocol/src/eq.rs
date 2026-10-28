@@ -1,9 +1,9 @@
-//! Parametric EQ parameters: 8 bands of 6 parameters each.
+//! Parametric EQ parameters: 8 bands of 7 parameters each.
 
 use crate::{EngineState, ModuleId, ParamId, ParamKind, ParamSpec, Taper, Unit, ids};
 
 pub const EQ_BAND_COUNT: usize = 8;
-pub const EQ_BAND_PARAMS: usize = 6;
+pub const EQ_BAND_PARAMS: usize = 7;
 
 /// Parameters of one band. The discriminant is the host-id offset
 /// within the band (`ids::eq_band`) and the order in [`crate::ALL_PARAMS`].
@@ -16,6 +16,8 @@ pub enum EqField {
     Gain = 3,
     Q = 4,
     Slope = 5,
+    /// Schema 4 (ADR 0006, É2).
+    Channel = 6,
 }
 
 impl EqField {
@@ -26,6 +28,7 @@ impl EqField {
         Self::Gain,
         Self::Q,
         Self::Slope,
+        Self::Channel,
     ];
 }
 
@@ -132,6 +135,28 @@ fn index(plain: f64, count: usize) -> usize {
     i.min(count - 1)
 }
 
+/// Signal a band acts on. The order is the stored enum value: never
+/// reorder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EqChannel {
+    /// Left and right alike.
+    Stereo,
+    /// Mid, `(L + R) / 2`; the side passes untouched.
+    Mid,
+    /// Side, `(L − R) / 2`; the mid passes untouched.
+    Side,
+}
+
+impl EqChannel {
+    pub const ALL: [Self; 3] = [Self::Stereo, Self::Mid, Self::Side];
+    pub const NAMES: &'static [&'static str] = &["Stereo", "Mid", "Side"];
+
+    #[must_use]
+    pub fn from_plain(plain: f64) -> Self {
+        Self::ALL[index(plain, Self::ALL.len())]
+    }
+}
+
 /// Typed view of one band's plain values.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EqBand {
@@ -141,6 +166,7 @@ pub struct EqBand {
     pub gain_db: f64,
     pub q: f64,
     pub slope: Slope,
+    pub channel: EqChannel,
 }
 
 impl EqBand {
@@ -155,6 +181,7 @@ impl EqBand {
             gain_db: get(EqField::Gain),
             q: get(EqField::Q),
             slope: Slope::from_plain(get(EqField::Slope)),
+            channel: EqChannel::from_plain(get(EqField::Channel)),
         }
     }
 }
@@ -260,6 +287,21 @@ macro_rules! band {
                 since: 2,
                 description: "Low/high-pass slope, 6 to 48 dB/oct. Ignored by other shapes. Changes crossfade.",
             },
+            ParamSpec {
+                key: concat!("eq.band", $n, ".channel"),
+                host_id: ids::eq_band($n - 1, EqField::Channel as u32),
+                name: concat!("EQ ", $n, " Channel"),
+                module: ModuleId::Eq,
+                unit: Unit::None,
+                kind: ParamKind::Enum {
+                    variants: EqChannel::NAMES,
+                    default: EqChannel::Stereo as u32,
+                },
+                smoothing_ms: 10.0,
+                automatable: true,
+                since: 4,
+                description: "Signal the band acts on: stereo (left and right alike), mid ((L+R)/2, the side untouched) or side ((L-R)/2, the mid untouched). Changes crossfade.",
+            },
         ]
     };
 }
@@ -281,7 +323,9 @@ mod tests {
 
     #[test]
     fn band_params_follow_the_id_rule() {
-        let suffix = ["enabled", "type", "freq_hz", "gain_db", "q", "slope"];
+        let suffix = [
+            "enabled", "type", "freq_hz", "gain_db", "q", "slope", "channel",
+        ];
         for (b, &default_freq) in DEFAULT_FREQS_HZ.iter().enumerate() {
             for f in EqField::ALL {
                 let spec = ParamId::eq(b, f).spec();
@@ -300,6 +344,10 @@ mod tests {
     fn enum_names_match_variants() {
         assert_eq!(FilterType::NAMES.len(), FilterType::ALL.len());
         assert_eq!(Slope::NAMES.len(), Slope::ALL.len());
+        assert_eq!(EqChannel::NAMES.len(), EqChannel::ALL.len());
+        for (i, c) in EqChannel::ALL.iter().enumerate() {
+            assert_eq!(*c as usize, i);
+        }
         for (i, t) in FilterType::ALL.iter().enumerate() {
             assert_eq!(*t as usize, i);
             #[allow(clippy::cast_precision_loss)]
@@ -331,6 +379,7 @@ mod tests {
             assert!(!band.enabled);
             assert_eq!(band.kind, FilterType::Bell);
             assert_eq!(band.slope, Slope::Db12);
+            assert_eq!(band.channel, EqChannel::Stereo);
             assert_eq!(band.gain_db, 0.0);
             assert!((band.q - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15);
         }

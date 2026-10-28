@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, Vec2, pos2, vec2};
 use mastering_dsp::eq::eq_magnitude_db;
-use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqField, FilterType, ParamId, Slope};
+use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqChannel, EqField, FilterType, ParamId, Slope};
 
 use crate::controls;
 use crate::paint::{fill_shape, glow, rounded, text, value, well};
@@ -35,7 +35,12 @@ pub(crate) type MeshKey = (u64, u32, usize, bool);
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CurveCache {
     key: Option<([EqBand; EQ_BAND_COUNT], u64, Rect)>,
+    /// Response heard on the mid: stereo and mid bands (every band when
+    /// none is mid or side).
     total: Vec<Pos2>,
+    /// Response heard on the side, when a side band is on (empty
+    /// otherwise).
+    side: Vec<Pos2>,
     /// Each enabled band alone (empty when off).
     bands: Vec<Vec<Pos2>>,
     pub(crate) computations: u64,
@@ -51,7 +56,15 @@ impl CurveCache {
             return;
         }
         self.key = Some(key);
-        self.total = curve(map, bands, None, sr);
+        self.total = curve(map, &heard_on(bands, EqChannel::Mid), None, sr);
+        self.side = if bands
+            .iter()
+            .any(|b| b.enabled && b.channel == EqChannel::Side)
+        {
+            curve(map, &heard_on(bands, EqChannel::Side), None, sr)
+        } else {
+            Vec::new()
+        };
         self.bands = (0..EQ_BAND_COUNT)
             .map(|b| {
                 if bands[b].enabled {
@@ -108,6 +121,14 @@ impl CurveCache {
             Stroke::new(4.4_f32, c.gamma_multiply(0.16)),
         ));
         shapes.push(Shape::line(self.total.clone(), Stroke::new(2.0_f32, c)));
+        if !self.side.is_empty() {
+            shapes.extend(Shape::dashed_line(
+                &self.side,
+                Stroke::new(1.5_f32, color::SIDE.gamma_multiply(fade)),
+                6.0,
+                4.0,
+            ));
+        }
         let m = Arc::new(tessellate(ctx, shapes));
         self.mesh = Some((key, Arc::clone(&m)));
         (key, m)
@@ -173,6 +194,25 @@ pub fn hit_test(
         }
     }
     best.map_or(NodeHit::Background, |(b, _)| NodeHit::Band(b))
+}
+
+/// `bands` with only those a signal on `view` hears switched on: stereo
+/// bands and the bands of that channel.
+fn heard_on(bands: &[EqBand; EQ_BAND_COUNT], view: EqChannel) -> [EqBand; EQ_BAND_COUNT] {
+    let mut out = *bands;
+    for b in &mut out {
+        b.enabled &= b.channel == EqChannel::Stereo || b.channel == view;
+    }
+    out
+}
+
+/// Letter shown by a band's node and number: none for stereo.
+pub(crate) fn channel_tag(channel: EqChannel) -> &'static str {
+    match channel {
+        EqChannel::Stereo => "",
+        EqChannel::Mid => "M",
+        EqChannel::Side => "S",
+    }
 }
 
 /// Sum of all enabled bands, or one band alone, along the graph width.
@@ -468,6 +508,39 @@ fn graph(
                 Stroke::new(1.5_f32, col.gamma_multiply(0.8)),
             );
         }
+        if band.enabled && band.channel != EqChannel::Stereo {
+            text(
+                &clip,
+                c + vec2(0.0, -NODE_RADIUS - 9.0),
+                Align2::CENTER_BOTTOM,
+                channel_tag(band.channel),
+                size::CAPTION,
+                col.gamma_multiply(fade),
+            );
+        }
+    }
+    if bands
+        .iter()
+        .any(|b| b.enabled && b.channel != EqChannel::Stereo)
+    {
+        // Which line is which once the bands split mid and side.
+        let at = inner.left_top() + vec2(space::M, space::S);
+        let mid = value(
+            p,
+            at,
+            Align2::LEFT_TOP,
+            "— Mid",
+            size::CAPTION,
+            color::TEXT_DIM,
+        );
+        value(
+            p,
+            pos2(mid.right() + space::M, at.y),
+            Align2::LEFT_TOP,
+            "-- Side",
+            size::CAPTION,
+            color::SIDE,
+        );
     }
 
     let now = ui.input(|i| i.time);
@@ -570,7 +643,7 @@ fn pills(
             p,
             pos2(pr.left() + space::M, pr.center().y),
             Align2::LEFT_CENTER,
-            &format!("{}", b + 1),
+            &format!("{}{}", b + 1, channel_tag(band.channel)),
             size::BODY,
             num_c,
         );
@@ -683,6 +756,8 @@ fn detail(
         None,
         names,
     );
+    // Second row: the slope (low/high pass), then the channel.
+    let mut x2 = x;
     if band.kind.uses_slope() {
         let w = controls::chip_rect(p, Pos2::ZERO, None, Slope::NAMES[band.slope as usize]).width();
         controls::dropdown(
@@ -694,16 +769,19 @@ fn detail(
             None,
             Slope::NAMES,
         );
-    } else {
-        text(
-            p,
-            pos2(x + space::S, cy + 18.0),
-            Align2::LEFT_CENTER,
-            &format!("Band {}{}", b + 1, if band.enabled { "" } else { " · off" }),
-            size::LABEL,
-            color::TEXT_DIM,
-        );
+        x2 += w + space::S;
     }
+    let w =
+        controls::chip_rect(p, Pos2::ZERO, None, EqChannel::NAMES[band.channel as usize]).width();
+    controls::dropdown(
+        ui,
+        p,
+        params,
+        ParamId::eq(b, EqField::Channel),
+        pos2(x2 + w, cy + 18.0),
+        None,
+        EqChannel::NAMES,
+    );
     let sep = icon.right() + 190.0;
     p.line_segment(
         [pos2(sep, det.top() + 14.0), pos2(sep, det.bottom() - 14.0)],
