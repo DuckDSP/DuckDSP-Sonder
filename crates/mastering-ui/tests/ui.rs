@@ -1203,3 +1203,78 @@ fn the_release_label_says_it_is_a_base_under_auto_release() {
     let t = texts(&host);
     assert!(t.iter().any(|s| s == "Release") && !t.iter().any(|s| s == "Release (base)"));
 }
+
+#[test]
+fn the_preset_arrows_load_a_preset_in_one_gesture() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let factory = mastering_ui::presets::factory();
+    assert_eq!(h.st.presets.label(&host.state.borrow()), "Init");
+    let [prev, _, next] = h.st.browser_rects();
+    host.clear();
+    h.click(&host, next.center());
+    assert!(
+        mastering_ui::presets::same_setting(&host.state.borrow(), &factory[1].state),
+        "next loads the second factory preset"
+    );
+    // Every begin, then every set, then every end: one host gesture.
+    let calls = host.calls();
+    let n = calls.len() / 3;
+    assert!(n > 0 && calls.len() == 3 * n);
+    assert!(calls[..n].iter().all(|c| matches!(c, Call::Begin(_))));
+    assert!(calls[n..2 * n].iter().all(|c| matches!(c, Call::Set(..))));
+    assert!(calls[2 * n..].iter().all(|c| matches!(c, Call::End(_))));
+    assert_eq!(h.st.presets.label(&host.state.borrow()), factory[1].name);
+
+    // A change marks the preset as modified; back to the previous one.
+    host.state.borrow_mut().set(ParamId::OUTPUT_GAIN, -3.0);
+    assert_eq!(
+        h.st.presets.label(&host.state.borrow()),
+        format!("{} *", factory[1].name)
+    );
+    h.click(&host, prev.center());
+    assert_eq!(*host.state.borrow(), factory[0].state);
+    h.click(&host, prev.center());
+    assert_eq!(
+        *host.state.borrow(),
+        factory.last().unwrap().state,
+        "wraps around"
+    );
+}
+
+#[test]
+fn user_presets_save_load_and_survive_a_bad_file() {
+    let dir = std::env::temp_dir().join(format!("sonder-presets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut lib = mastering_ui::PresetLibrary::new(Some(dir.join("Presets")));
+    lib.scan();
+    assert!(
+        lib.user_presets().is_empty() && lib.message().is_none(),
+        "no folder is no preset"
+    );
+
+    let mut state = EngineState::default();
+    state.set(ParamId::comp(CompField::Ratio), 4.0);
+    lib.save("Bus/Master", &state).unwrap();
+    assert!(
+        dir.join("Presets/Bus_Master.json").exists(),
+        "folder created on demand"
+    );
+    assert!(lib.save("  ", &state).is_err());
+    assert!(lib.message().is_some());
+
+    std::fs::write(dir.join("Presets/broken.json"), "{ not json").unwrap();
+    lib.scan();
+    assert_eq!(lib.user_presets().len(), 1);
+    assert_eq!(lib.user_presets()[0].name, "Bus/Master");
+    assert_eq!(lib.user_presets()[0].state, state, "bit-exact round trip");
+    assert!(lib.message().unwrap().contains("broken.json"));
+
+    let host = Host::new();
+    let p = lib.user_presets()[0].clone();
+    lib.load(&host, &p);
+    assert_eq!(*host.state.borrow(), state);
+    assert_eq!(lib.label(&host.state.borrow()), "Bus/Master");
+    let _ = std::fs::remove_dir_all(&dir);
+}

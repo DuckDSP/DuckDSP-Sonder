@@ -299,6 +299,7 @@ ADR 0002 §4 inchangé et étendu : les fonctions TR incluent `Compressor`, `Tru
 9. **Design** : une étape de maquette (É9) soumise à ton accord avant les panneaux. La taille de base passera probablement de 760 × 460 à environ 1000 × 620 pour loger la colonne de mesures ; police d'interface sans empattement (licence OFL) pour les libellés, JetBrains Mono gardée pour les valeurs.
 10. **Corpus musical** (cahier §9.3) : je ne peux pas mettre d'extraits commerciaux dans le dépôt. Proposition : corpus synthétique dans le dépôt ; extraits musicaux fournis par toi, gardés sur ton Mac hors dépôt, seules leurs métriques attendues sont commitées.
 11. **Presets d'usine dans Logic** (à trancher avant É11) : `.trucepreset` générés depuis les JSON au moment du bundle (recommandé) ou patch 4 de truce-au.
+   **Tranché le 2026-10-28 par le coordinateur** : génération au bundle, sans patch. Les JSON de `crates/mastering-ui/factory-presets/` sont la seule source (intégrés au plugin pour le navigateur). Les fichiers `crates/mastering-plugin/presets/Factory/*.preset` (format d'auteur de truce, que `cargo truce install` convertit en `.trucepreset`) en sont générés ; un test vérifie qu'ils sont à jour et que le lecteur de truce y trouve chaque paramètre à sa valeur. Le premier preset (« Init », état par défaut) est le défaut de la liste. Un preset d'usine ne porte pas l'entrée `schema_version` : chargé par l'hôte, il fixe tous les paramètres et ne touche ni à la version ni au zoom.
 
 ## 6. Hors périmètre de la phase 2
 

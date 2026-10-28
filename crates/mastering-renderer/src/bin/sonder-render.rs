@@ -2,7 +2,8 @@
 //!               [--set FRAME:KEY=VALUE]... [--report REPORT.json]
 //!
 //! Renders IN through the Sonder engine and writes OUT as stereo float
-//! 32-bit WAV at the input sample rate. Without --state, the engine runs
+//! 32-bit WAV at the input sample rate. STATE is an engine state or a
+//! preset (same JSON, with a name). Without --state, the engine runs
 //! at its defaults (bit-exact pass-through). Each --set changes one
 //! parameter (plain value) at a frame, as host automation would. With
 //! --report, also writes the measurements of the input and the output
