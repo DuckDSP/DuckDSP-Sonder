@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use mastering_analysis::AnalysisShared;
 use mastering_protocol::{
     CHAIN_SLOTS, ChainOrder, CompField, DynEqField, EngineState, EqField, LimiterField,
-    PARAM_SCHEMA_VERSION, ParamId, ids,
+    MbBandField, MbField, PARAM_SCHEMA_VERSION, ParamId, ids,
 };
 use truce::core::custom_state::{PersistField, StateCursor, StateField};
 use truce::params::FloatParamReadF64;
@@ -1088,6 +1088,292 @@ pub struct DynEqBand4 {
 }
 
 /// Sonder's full parameter set.
+/// Multiband band count, in protocol order (`MbBandCount`).
+#[derive(ParamEnum)]
+pub enum MbBandCountParam {
+    #[name = "3 Bands"]
+    Three,
+    #[name = "4 Bands"]
+    Four,
+}
+
+/// Multiband compressor header (ADR 0006 §3.2), host ids 5000–5005.
+#[derive(Params)]
+pub struct MbParams {
+    #[param(id = 0, name = "MB Bypass", default = true, flags = "automatable")]
+    pub bypass: BoolParam,
+
+    #[param(id = 1, name = "MB Bands", default = 0)]
+    pub band_count: EnumParam<MbBandCountParam>,
+
+    #[param(
+        id = 2,
+        name = "MB Crossover 1",
+        range = "log(40, 16000)",
+        default = 120.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub xover1: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "MB Crossover 2",
+        range = "log(40, 16000)",
+        default = 1000.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub xover2: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "MB Crossover 3",
+        range = "log(40, 16000)",
+        default = 5000.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub xover3: FloatParam,
+
+    #[param(id = 5, name = "MB Detection", default = 1)]
+    pub detection: EnumParam<DetectionParam>,
+}
+
+/// One multiband band. Local ids are the protocol's field offsets
+/// (`MbBandField`), host id `5100 + 16·band + local`.
+#[derive(Params)]
+pub struct MbBand1 {
+    #[param(
+        id = 0,
+        name = "MB 1 Threshold",
+        range = "linear(-60, 0)",
+        default = -20.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub threshold: FloatParam,
+
+    #[param(
+        id = 1,
+        name = "MB 1 Ratio",
+        range = "log(1, 20)",
+        default = 2.0,
+        smooth = "none"
+    )]
+    pub ratio: FloatParam,
+
+    #[param(
+        id = 2,
+        name = "MB 1 Attack",
+        range = "log(0.1, 100)",
+        default = 10.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub attack: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "MB 1 Release",
+        range = "log(10, 2000)",
+        default = 150.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub release: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "MB 1 Makeup",
+        range = "linear(0, 24)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub makeup: FloatParam,
+
+    #[param(id = 5, name = "MB 1 Bypass", flags = "automatable")]
+    pub bypass: BoolParam,
+
+    #[param(id = 6, name = "MB 1 Solo", flags = "automatable")]
+    pub solo: BoolParam,
+}
+
+#[derive(Params)]
+pub struct MbBand2 {
+    #[param(
+        id = 0,
+        name = "MB 2 Threshold",
+        range = "linear(-60, 0)",
+        default = -20.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub threshold: FloatParam,
+
+    #[param(
+        id = 1,
+        name = "MB 2 Ratio",
+        range = "log(1, 20)",
+        default = 2.0,
+        smooth = "none"
+    )]
+    pub ratio: FloatParam,
+
+    #[param(
+        id = 2,
+        name = "MB 2 Attack",
+        range = "log(0.1, 100)",
+        default = 10.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub attack: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "MB 2 Release",
+        range = "log(10, 2000)",
+        default = 150.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub release: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "MB 2 Makeup",
+        range = "linear(0, 24)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub makeup: FloatParam,
+
+    #[param(id = 5, name = "MB 2 Bypass", flags = "automatable")]
+    pub bypass: BoolParam,
+
+    #[param(id = 6, name = "MB 2 Solo", flags = "automatable")]
+    pub solo: BoolParam,
+}
+
+#[derive(Params)]
+pub struct MbBand3 {
+    #[param(
+        id = 0,
+        name = "MB 3 Threshold",
+        range = "linear(-60, 0)",
+        default = -20.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub threshold: FloatParam,
+
+    #[param(
+        id = 1,
+        name = "MB 3 Ratio",
+        range = "log(1, 20)",
+        default = 2.0,
+        smooth = "none"
+    )]
+    pub ratio: FloatParam,
+
+    #[param(
+        id = 2,
+        name = "MB 3 Attack",
+        range = "log(0.1, 100)",
+        default = 10.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub attack: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "MB 3 Release",
+        range = "log(10, 2000)",
+        default = 150.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub release: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "MB 3 Makeup",
+        range = "linear(0, 24)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub makeup: FloatParam,
+
+    #[param(id = 5, name = "MB 3 Bypass", flags = "automatable")]
+    pub bypass: BoolParam,
+
+    #[param(id = 6, name = "MB 3 Solo", flags = "automatable")]
+    pub solo: BoolParam,
+}
+
+#[derive(Params)]
+pub struct MbBand4 {
+    #[param(
+        id = 0,
+        name = "MB 4 Threshold",
+        range = "linear(-60, 0)",
+        default = -20.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub threshold: FloatParam,
+
+    #[param(
+        id = 1,
+        name = "MB 4 Ratio",
+        range = "log(1, 20)",
+        default = 2.0,
+        smooth = "none"
+    )]
+    pub ratio: FloatParam,
+
+    #[param(
+        id = 2,
+        name = "MB 4 Attack",
+        range = "log(0.1, 100)",
+        default = 10.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub attack: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "MB 4 Release",
+        range = "log(10, 2000)",
+        default = 150.0,
+        unit = "ms",
+        smooth = "none"
+    )]
+    pub release: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "MB 4 Makeup",
+        range = "linear(0, 24)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub makeup: FloatParam,
+
+    #[param(id = 5, name = "MB 4 Bypass", flags = "automatable")]
+    pub bypass: BoolParam,
+
+    #[param(id = 6, name = "MB 4 Solo", flags = "automatable")]
+    pub solo: BoolParam,
+}
+
 #[derive(Params)]
 pub struct SonderParams {
     #[param(
@@ -1145,6 +1431,16 @@ pub struct SonderParams {
     pub dyn_band3: DynEqBand3,
     #[nested(base = 4048)]
     pub dyn_band4: DynEqBand4,
+    #[nested(base = 5000)]
+    pub mb: MbParams,
+    #[nested(base = 5100)]
+    pub mb_band1: MbBand1,
+    #[nested(base = 5116)]
+    pub mb_band2: MbBand2,
+    #[nested(base = 5132)]
+    pub mb_band3: MbBand3,
+    #[nested(base = 5148)]
+    pub mb_band4: MbBand4,
 
     /// Saved with the host state so a later protocol version can
     /// migrate projects written by this one (see [`SchemaVersionCell`]).
@@ -1369,6 +1665,34 @@ impl SonderParams {
             })*};
         }
         read_dyn_band!(0 => dyn_band1, 1 => dyn_band2, 2 => dyn_band3, 3 => dyn_band4);
+        let m = &self.mb;
+        for (field, value) in [
+            (MbField::Bypass, f64::from(u8::from(m.bypass.value()))),
+            (MbField::BandCount, f64::from(m.band_count.index())),
+            (MbField::Xover1, plain(&m.xover1)),
+            (MbField::Xover2, plain(&m.xover2)),
+            (MbField::Xover3, plain(&m.xover3)),
+            (MbField::Detection, f64::from(m.detection.index())),
+        ] {
+            s.set(ParamId::mb(field), value);
+        }
+        macro_rules! read_mb_band {
+            ($($index:literal => $field:ident),* $(,)?) => {$({
+                let b = &self.$field;
+                for (field, value) in [
+                    (MbBandField::Threshold, plain(&b.threshold)),
+                    (MbBandField::Ratio, plain(&b.ratio)),
+                    (MbBandField::Attack, plain(&b.attack)),
+                    (MbBandField::Release, plain(&b.release)),
+                    (MbBandField::Makeup, plain(&b.makeup)),
+                    (MbBandField::Bypass, f64::from(u8::from(b.bypass.value()))),
+                    (MbBandField::Solo, f64::from(u8::from(b.solo.value()))),
+                ] {
+                    s.set(ParamId::mb_band($index, field), value);
+                }
+            })*};
+        }
+        read_mb_band!(0 => mb_band1, 1 => mb_band2, 2 => mb_band3, 3 => mb_band4);
         s
     }
 }

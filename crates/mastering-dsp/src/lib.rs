@@ -10,11 +10,13 @@
 
 pub mod biquad;
 pub mod compressor;
+pub mod crossover;
 pub mod denormal;
 pub mod dynamic_eq;
 pub mod eq;
 pub mod gain;
 pub mod limiter;
+pub mod multiband;
 pub mod smoother;
 pub mod true_peak;
 mod true_peak_x8;
@@ -24,6 +26,7 @@ pub use dynamic_eq::{DynamicEq, dyn_eq_band_response_db};
 pub use eq::{ParametricEq, eq_channel_magnitude_db, eq_magnitude_db};
 pub use gain::GainStage;
 pub use limiter::TruePeakLimiter;
+pub use multiband::MultibandDynamics;
 pub use true_peak::TruePeakDetector;
 
 /// A stereo processing module.

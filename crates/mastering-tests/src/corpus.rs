@@ -52,6 +52,7 @@ pub const STATES: &[(&str, &str)] = &[
     ),
     ("eq-ms", include_str!("../corpus/states/eq-ms.json")),
     ("dyneq", include_str!("../corpus/states/dyneq.json")),
+    ("multiband", include_str!("../corpus/states/multiband.json")),
 ];
 
 /// A named state: `"default"` or one of [`STATES`], optionally followed
@@ -522,6 +523,41 @@ fn phase4_cases(signals: &[(&str, Signal)]) -> Vec<Case> {
         (96_001, "chain.slot1", 2.0),
         (96_001, "chain.slot3", 0.0),
         (120_000, "dyneq.band2.freq_hz", 3000.0),
+    ];
+    out.push(automation);
+    // Multiband compressor (É4).
+    for sig in ["pink", "loud-master", "sweep", "left-only", "anti-phase"] {
+        out.push(Case::new(
+            &format!("{sig}/multiband"),
+            by_name(sig),
+            "multiband",
+        ));
+    }
+    out.push(
+        Case::new(
+            "loud-master/multiband@44100",
+            by_name("loud-master"),
+            "multiband",
+        )
+        .at(44_100.0),
+    );
+    let mut automation = Case::new(
+        "loud-master/multiband-automation",
+        by_name("loud-master"),
+        "multiband",
+    );
+    automation.automation = vec![
+        (12_000, "mb.xover2_hz", 2000.0),
+        (30_000, "mb.band_count", 0.0),
+        (48_123, "mb.band2.solo", 1.0),
+        (54_000, "mb.band2.solo", 0.0),
+        (60_000, "mb.bypass", 1.0),
+        (72_000, "mb.bypass", 0.0),
+        (84_000, "mb.band1.bypass", 1.0),
+        (90_000, "mb.detection", 0.0),
+        (96_001, "chain.slot3", 3.0),
+        (96_001, "chain.slot4", 2.0),
+        (120_000, "mb.band_count", 1.0),
     ];
     out.push(automation);
     out

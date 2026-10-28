@@ -13,7 +13,7 @@ use std::fmt;
 use crate::{ALL_PARAMS, EngineState, ModuleId, ParamId, ParamKind, ParamSpec, Taper, Unit};
 
 /// How the signal flows through the modules, for the agent.
-pub const SIGNAL_FLOW: &str = "input -> the reorderable modules (EQ, dynamic EQ, compressor), in the order of \
+pub const SIGNAL_FLOW: &str = "input -> the reorderable modules (EQ, dynamic EQ, compressor, multiband), in the order of \
      chain.slot1 to chain.slot6 -> true-peak limiter (constant latency) -> output gain (capped at 0 dB while the limiter is \
      on) -> output. global.bypass crossfades the whole chain with a dry path delayed by the \
      same latency.";
@@ -29,14 +29,16 @@ impl ModuleId {
             Self::Compressor => "compressor",
             Self::Limiter => "limiter",
             Self::DynamicEq => "dyneq",
+            Self::Multiband => "multiband",
         }
     }
 
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Global,
         Self::Eq,
         Self::DynamicEq,
         Self::Compressor,
+        Self::Multiband,
         Self::Limiter,
         Self::Output,
     ];
@@ -50,6 +52,7 @@ impl ModuleId {
             Self::Compressor => "Compressor",
             Self::Limiter => "True-peak limiter",
             Self::DynamicEq => "Dynamic EQ",
+            Self::Multiband => "Multiband compressor",
         }
     }
 
@@ -62,6 +65,11 @@ impl ModuleId {
                  (6 to 48 dB/oct). Each band acts on stereo, mid or side."
             }
             Self::Output => "Output gain, after the limiter.",
+            Self::Multiband => {
+                "3- or 4-band compressor: Linkwitz-Riley 24 dB/oct crossovers whose bands \
+                 sum flat (an all-pass), one compressor per band (threshold, ratio, \
+                 attack, release, makeup, bypass, solo), peak or RMS detection, stereo linked."
+            }
             Self::DynamicEq => {
                 "4-band dynamic EQ: bell or shelf bands whose gain follows the band's own \
                  level (threshold, ratio, signed range, above or below the threshold, \
@@ -88,6 +96,7 @@ impl ModuleId {
             Self::Compressor => Some("comp.bypass"),
             Self::Limiter => Some("limiter.bypass"),
             Self::DynamicEq => Some("dyneq.bypass"),
+            Self::Multiband => Some("mb.bypass"),
             Self::Output => None,
         }
     }
