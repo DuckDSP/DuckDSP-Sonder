@@ -169,10 +169,21 @@ impl TruePeakDetector {
     /// bit, so `max(…, result) > limit` decides the same either way.
     ///
     /// The bound is `B = Σk maxp |c[k][p]| · |x[n − k]|` ≥ `|y_p|` for
-    /// every phase `p` (triangle inequality). Both sums round, by at most
-    /// `taps·ε` relative (about 1.5e-14 for 64 taps); skipping only when
-    /// `B ≤ limit·(1 − 1e-9)` keeps a margin far above that. The bound
-    /// costs one multiply-add per tap in 8 independent partial sums, an
+    /// every phase `p` (triangle inequality).
+    ///
+    /// Rounding (all in f64, `u = 2⁻⁵³`; `γₙ = n·u / (1 − n·u)`): the
+    /// coefficients `maxp |c|` and `|x|` are exact; every term of `B` is
+    /// non-negative, and each goes through one product, at most 7 additions
+    /// in its partial sum and 7 more when the 8 partial sums are added, so
+    /// the computed `B̂ ≥ B·(1 − γ₁₅)`. The convolution rounds each phase
+    /// through 64 products and 64 additions in sequence:
+    /// `|ŷ_p| ≤ |y_p| + γ₆₄·Σk |c[k][p]|·|x[n − k]| ≤ B·(1 + γ₆₄)`. Hence
+    /// `B̂ ≤ limit·(1 − 1e-9)` gives
+    /// `|ŷ_p| ≤ limit·(1 − 1e-9)·(1 + γ₆₄)/(1 − γ₁₅) < limit`, since
+    /// `γ₆₄ + γ₁₅ ≈ 8.8e-15` is five orders of magnitude below the 1e-9
+    /// margin (the product `limit·(1 − 1e-9)` adds one more `u`). Flush to
+    /// zero can only drop terms below 2⁻¹⁰²², far under any ceiling. The
+    /// bound costs one multiply-add per tap in 8 independent partial sums, an
     /// eighth of the 8x convolution (ADR 0005 É2). Where the bound fails
     /// (a signal at the limit), it is not tried again for
     /// [`BOUND_COOLDOWN`] samples, so hard limiting pays for it on one
@@ -464,6 +475,65 @@ mod tests {
                             skipped > n / 2,
                             "signal {s}: {skipped} quiet at limit 5 (the bound is at most 4.64)"
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Worst case for the bound: a history whose signs follow one
+    /// phase's coefficients, so that phase sums `Σ|c|` with no
+    /// cancellation and comes closest to `B`. Just above its peak, the
+    /// convolution must be skipped only when that is safe; just below, it
+    /// must run and report the peak, bit for bit.
+    #[test]
+    fn the_bound_holds_with_signs_aligned_on_each_phase() {
+        let probe = TruePeakDetector::new(TpOversampling::X8);
+        for p in 0..8 {
+            for amp in [0.3, 1.0, 1.7] {
+                let history: Vec<f64> = (0..X8_TAPS)
+                    .map(|k| amp * probe.coefs[k][p].signum())
+                    .collect();
+                // hist[k] = x[n - k]: push the oldest first.
+                let feed = |d: &mut TruePeakDetector, limit: f64| {
+                    let mut last = 0.0;
+                    for k in (0..X8_TAPS).rev() {
+                        last = d.process_f64_above(history[k], limit);
+                    }
+                    last
+                };
+                let mut full = TruePeakDetector::new(TpOversampling::X8);
+                let mut peak = 0.0;
+                for k in (0..X8_TAPS).rev() {
+                    peak = full.process_f64(history[k]);
+                }
+                let aligned: f64 = (0..X8_TAPS).map(|k| probe.coefs[k][p].abs() * amp).sum();
+                assert!(
+                    peak >= aligned * (1.0 - 1e-12),
+                    "phase {p}: {peak} < {aligned}"
+                );
+                let bound: f64 = (0..X8_TAPS).map(|k| probe.bound[k] * amp).sum();
+                for limit in [
+                    peak * (1.0 - 1e-12),
+                    peak,
+                    bound * (1.0 - 1e-9) * (1.0 - 1e-15),
+                    bound * (1.0 - 1e-9) * (1.0 + 1e-15),
+                    bound * 1.000_001,
+                ] {
+                    let got = feed(&mut TruePeakDetector::new(TpOversampling::X8), limit);
+                    if got == 0.0 {
+                        assert!(
+                            peak <= limit,
+                            "phase {p}, amp {amp}: skipped {peak} > {limit}"
+                        );
+                    } else {
+                        assert_eq!(got.to_bits(), peak.to_bits(), "phase {p}, amp {amp}");
+                    }
+                    if limit < peak {
+                        assert_eq!(got.to_bits(), peak.to_bits(), "a peak over the limit runs");
+                    }
+                    if limit > bound {
+                        assert_eq!(got, 0.0, "phase {p}: the bound proves this one safe");
                     }
                 }
             }
