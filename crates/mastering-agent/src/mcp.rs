@@ -1,0 +1,725 @@
+//! The MCP server (ADR 0005 É6): standard MCP over stdio, the tools of
+//! cahier §8.2 mapped onto [`Session`]. Every answer is JSON text, so any
+//! MCP client reads it (Claude Code, Codex, …); errors come back as tool
+//! errors with a message that says what to do.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use mastering_protocol::{
+    ALL_PARAMS, ChainOrder, EngineState, ModuleId, ParamChange, ParamId, ParamValue, api, catalog,
+};
+use rmcp::RoleServer;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{
+    CallToolResult, ContentBlock, ErrorData, GetPromptRequestParams, GetPromptResponse,
+    GetPromptResult, Implementation, ListPromptsResult, PaginatedRequestParams, Prompt,
+    PromptMessage, Role, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{
+    AgentError, Author, Rationale, RationaleKind, RenderId, RenderRange, RenderRef,
+    SUPPORTED_RATES, Session, SnapshotId, Summary,
+};
+
+/// Rules for the agent (cahier §8.4), sent at initialization.
+pub const INSTRUCTIONS: &str = "\
+Sonder is an offline mastering engine (EQ, compressor, true-peak limiter, output gain). You \
+drive it on a WAV file: open_session, analyze_audio, change parameters, render_preview, \
+measure and compare, snapshot and restore. Rules:
+1. Always separate what you MEASURED, what you SUPPOSE (technical hypothesis), what is a matter \
+of TASTE (aesthetic proposal), and what you VERIFIED on a render. Every change needs a rationale \
+and its kind (measurement, hypothesis, aesthetic, verified).
+2. Never call a change better only because a metric improved. Louder reads as better: compare \
+at equal loudness (compare_renders gives matched figures) and say so.
+3. Be conservative and reversible: small moves, snapshot before a risky step, explain how to \
+undo. The user decides; propose, then apply only what they accept.
+4. Say what you are unsure of and the limits of the measurements (the ceiling is guaranteed per \
+BS.1770 4x; content above 0.45 fs can peak higher between samples).
+5. A reference track's spectrum is not a target to copy.
+Values are plain units (dB, Hz, ms, ratio, %); switches take true/false; choices take their \
+name. get_engine_capabilities lists every parameter with its range and meaning.";
+
+fn ok(value: &impl serde::Serialize) -> CallToolResult {
+    CallToolResult::success(vec![ContentBlock::text(
+        serde_json::to_string_pretty(value).expect("tool answers serialize"),
+    )])
+}
+
+fn fail(message: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(message.into())])
+}
+
+fn agent_error(e: &AgentError) -> CallToolResult {
+    match e {
+        AgentError::Changes(errors) => {
+            let list = serde_json::to_value(errors).unwrap_or(Value::Null);
+            CallToolResult::error(vec![ContentBlock::text(format!(
+                "nothing applied, every change was refused or the batch had an error:\n{}",
+                serde_json::to_string_pretty(&list).unwrap_or_default()
+            ))])
+        }
+        e => fail(e.to_string()),
+    }
+}
+
+/// What a justification rests on (cahier §8.4).
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A measured fact.
+    Measurement,
+    /// A technical hypothesis.
+    Hypothesis,
+    /// A matter of taste.
+    Aesthetic,
+    /// Checked on a render.
+    Verified,
+}
+
+impl From<Kind> for RationaleKind {
+    fn from(k: Kind) -> Self {
+        match k {
+            Kind::Measurement => Self::Measurement,
+            Kind::Hypothesis => Self::Hypothesis,
+            Kind::Aesthetic => Self::Aesthetic,
+            Kind::Verified => Self::Verified,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct OpenArgs {
+    /// Path of the WAV file to master (44.1 to 192 kHz, mono or stereo). Never modified.
+    pub path: String,
+    /// Session name (default: the file name).
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ResumeArgs {
+    /// Session folder, as open_session or list_sessions gave it.
+    pub dir: String,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct GetParamsArgs {
+    /// Only this module: global, eq, compressor, limiter or output.
+    #[serde(default)]
+    pub module: Option<String>,
+    /// Only parameters that differ from their default.
+    #[serde(default)]
+    pub only_changed: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct Change {
+    /// Parameter key, e.g. "eq.band3.gain_db".
+    pub key: String,
+    /// A number (plain units), true/false for switches, or a choice name.
+    pub value: Value,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SetArgs {
+    pub key: String,
+    /// A number (plain units), true/false for switches, or a choice name.
+    pub value: Value,
+    /// Why: what it rests on and what it should do.
+    pub rationale: String,
+    pub rationale_kind: Kind,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ApplyArgs {
+    /// Applied together, all or nothing.
+    pub changes: Vec<Change>,
+    pub rationale: String,
+    pub rationale_kind: Kind,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct TargetArgs {
+    /// "source" (default) or a render id (a number).
+    #[serde(default)]
+    pub target: Option<Value>,
+    /// Include the 3 s sections over time (default true).
+    #[serde(default)]
+    pub sections: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RenderArgs {
+    /// "loudest" (default: the loudest stretch of length_s), "segment" (start_s, length_s) or "full".
+    #[serde(default)]
+    pub range: Option<String>,
+    #[serde(default)]
+    pub start_s: Option<f64>,
+    /// Default 30 s.
+    #[serde(default)]
+    pub length_s: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct MeasureArgs {
+    pub render_id: u32,
+    /// Include the 3 s sections over time (default true).
+    #[serde(default)]
+    pub sections: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CompareArgs {
+    /// "source" or a render id.
+    pub a: Value,
+    /// "source" or a render id.
+    pub b: Value,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SnapshotArgs {
+    pub name: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RestoreArgs {
+    pub snapshot_id: u32,
+    #[serde(default)]
+    pub rationale: Option<String>,
+    #[serde(default)]
+    pub rationale_kind: Option<Kind>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ReferenceArgs {
+    /// Path of the reference WAV.
+    pub path: String,
+}
+
+fn param_value(v: &Value) -> Result<ParamValue, String> {
+    match v {
+        Value::Bool(b) => Ok(ParamValue::Bool(*b)),
+        Value::Number(n) => n
+            .as_f64()
+            .map(ParamValue::Number)
+            .ok_or_else(|| format!("{n} is not a usable number")),
+        Value::String(s) => Ok(ParamValue::Choice(s.clone())),
+        other => Err(format!(
+            "{other} is not a number, true/false or a choice name"
+        )),
+    }
+}
+
+fn render_ref(v: Option<&Value>) -> Result<RenderRef, String> {
+    match v {
+        None => Ok(RenderRef::Source),
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("source") => Ok(RenderRef::Source),
+        Some(Value::String(s)) => s
+            .trim_start_matches(['r', 'R'])
+            .parse()
+            .map(|n| RenderRef::Render(RenderId(n)))
+            .map_err(|_| format!("\"{s}\": expected \"source\" or a render id")),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .map(|n| RenderRef::Render(RenderId(n)))
+            .ok_or_else(|| format!("{n}: expected a render id")),
+        Some(other) => Err(format!("{other}: expected \"source\" or a render id")),
+    }
+}
+
+fn param_rows(state: &EngineState, module: Option<ModuleId>, only_changed: bool) -> Vec<Value> {
+    ParamId::all()
+        .filter(|id| module.is_none_or(|m| id.spec().module == m))
+        .filter(|id| !only_changed || state.get(*id) != id.spec().kind.default_plain())
+        .map(|id| {
+            let spec = id.spec();
+            json!({
+                "key": spec.key,
+                "value": state.get(id),
+                "text": api::format_value(spec, state.get(id)),
+                "default": spec.kind.default_plain(),
+            })
+        })
+        .collect()
+}
+
+fn module_by_key(key: &str) -> Option<ModuleId> {
+    ModuleId::ALL.into_iter().find(|m| m.key() == key)
+}
+
+fn analysis_json(r: &mastering_analysis::full::AnalysisReport, sections: bool) -> Value {
+    let mut v = serde_json::to_value(r).expect("analysis serializes");
+    if let Some(levels) = v.get_mut("levels").and_then(Value::as_object_mut) {
+        // The per-second series repeats what the sections say.
+        levels.remove("short_term_series");
+    }
+    if !sections && let Some(o) = v.as_object_mut() {
+        o.remove("sections");
+    }
+    v
+}
+
+/// The server: one session at a time.
+#[derive(Clone)]
+pub struct SonderServer {
+    #[allow(dead_code)]
+    tool_router: ToolRouter<Self>,
+    session: Arc<Mutex<Option<Session>>>,
+    sessions_dir: Option<PathBuf>,
+}
+
+impl SonderServer {
+    /// `sessions_dir`: where sessions go when a tool call names none
+    /// (`None`: [`crate::default_root`]).
+    #[must_use]
+    pub fn new(sessions_dir: Option<PathBuf>) -> Self {
+        Self {
+            tool_router: Self::tool_router(),
+            session: Arc::new(Mutex::new(None)),
+            sessions_dir,
+        }
+    }
+
+    /// The sessions folder: `--sessions-dir`, else the default. Clients
+    /// cannot choose another one: the server writes only under it.
+    fn root(&self) -> Result<PathBuf, CallToolResult> {
+        self.sessions_dir
+            .clone()
+            .or_else(crate::default_root)
+            .ok_or_else(|| fail("no sessions folder: start sonder-mcp with --sessions-dir"))
+    }
+
+    /// Run `f` on the open session.
+    fn with<T>(&self, f: impl FnOnce(&mut Session) -> Result<T, CallToolResult>) -> CallToolResult
+    where
+        T: serde::Serialize,
+    {
+        let mut guard = self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_mut() {
+            None => fail("no session open: call open_session (or resume_session) first"),
+            Some(s) => match f(s) {
+                Ok(v) => ok(&v),
+                Err(e) => e,
+            },
+        }
+    }
+
+    fn session_summary(s: &Session) -> Value {
+        json!({
+            "dir": s.dir(),
+            "name": s.name(),
+            "created": s.created(),
+            "source": s.source(),
+            "snapshots": s.snapshots().iter().map(|x| json!({"id": x.id, "name": x.name, "note": x.note})).collect::<Vec<_>>(),
+            "renders": s.renders().iter().map(|r| json!({
+                "id": r.id, "range": r.range, "start_s": r.start_s, "length_s": r.length_s,
+                "file": s.dir().join(&r.file), "snapshot": r.snapshot,
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+#[tool_router]
+impl SonderServer {
+    #[tool(
+        description = "What the engine can do: modules, every parameter (key, range, unit, default, meaning), signal flow, supported sample rates, latency, limits of this version.",
+        annotations(read_only_hint = true)
+    )]
+    fn get_engine_capabilities(&self) -> CallToolResult {
+        let latency: Vec<Value> = SUPPORTED_RATES
+            .iter()
+            .map(|&sr| {
+                let mut e = mastering_engine::Engine::new();
+                e.prepare(sr, 512);
+                json!({ "sample_rate": sr, "latency_samples": e.latency_samples() })
+            })
+            .collect();
+        ok(&json!({
+            "engine": "Sonder (DuckDSP)",
+            "version": env!("CARGO_PKG_VERSION"),
+            "catalog": catalog(),
+            "sample_rates": SUPPORTED_RATES,
+            "latency": latency,
+            "audio_files": "WAV only (16/24/32-bit integer or 32-bit float), mono or stereo",
+            "not_available_yet": [
+                "reference analysis (phase 4)", "mid/side processing (phase 4)",
+                "dynamic EQ, multiband, imager, exciter (phase 4)",
+                "control of the plugin open in Logic (phase 5)"
+            ],
+        }))
+    }
+
+    #[tool(
+        description = "The modules in signal order, whether each is on, and the order of EQ and compressor.",
+        annotations(read_only_hint = true)
+    )]
+    fn list_modules(&self) -> CallToolResult {
+        let guard = self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = guard
+            .as_ref()
+            .map_or_else(EngineState::default, |s| *s.state());
+        let order = ChainOrder::from_plain(state.get(ParamId::CHAIN_ORDER));
+        let modules: Vec<Value> = ModuleId::ALL
+            .iter()
+            .map(|m| {
+                let on = m
+                    .bypass_key()
+                    .and_then(ParamId::from_key)
+                    .map(|id| state.get(id) < 0.5);
+                json!({ "key": m.key(), "name": m.name(), "on": on, "description": m.description() })
+            })
+            .collect();
+        ok(&json!({
+            "session_open": guard.is_some(),
+            "chain_order": ChainOrder::NAMES[order as usize],
+            "signal_flow": api::SIGNAL_FLOW,
+            "modules": modules,
+        }))
+    }
+
+    #[tool(
+        description = "Current parameter values (plain units and readable text), optionally for one module or only those changed from default.",
+        annotations(read_only_hint = true)
+    )]
+    fn get_parameters(&self, Parameters(a): Parameters<GetParamsArgs>) -> CallToolResult {
+        let module = match a.module.as_deref() {
+            None => None,
+            Some(m) => match module_by_key(m) {
+                Some(m) => Some(m),
+                None => {
+                    return fail(format!(
+                        "unknown module {m}: global, eq, compressor, limiter or output"
+                    ));
+                }
+            },
+        };
+        let guard = self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = guard
+            .as_ref()
+            .map_or_else(EngineState::default, |s| *s.state());
+        ok(&json!({
+            "session_open": guard.is_some(),
+            "parameters": param_rows(&state, module, a.only_changed),
+        }))
+    }
+
+    #[tool(
+        description = "The open session: source file, settings changed from default, snapshots, renders and their files.",
+        annotations(read_only_hint = true)
+    )]
+    fn get_mastering_state(&self) -> CallToolResult {
+        self.with(|s| {
+            let mut v = Self::session_summary(s);
+            v["changed_parameters"] = Value::Array(param_rows(s.state(), None, true));
+            Ok(v)
+        })
+    }
+
+    #[tool(
+        description = "Open a new mastering session on a WAV file. The file is never modified; everything goes to a new session folder. Settings start neutral."
+    )]
+    fn open_session(&self, Parameters(a): Parameters<OpenArgs>) -> CallToolResult {
+        let root = match self.root() {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        match Session::open(std::path::Path::new(&a.path), &root, a.name.as_deref()) {
+            Ok(s) => {
+                let v = Self::session_summary(&s);
+                *self
+                    .session
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(s);
+                ok(&v)
+            }
+            Err(e) => agent_error(&e),
+        }
+    }
+
+    #[tool(
+        description = "Reopen an earlier session folder, with its settings, snapshots, renders and history."
+    )]
+    fn resume_session(&self, Parameters(a): Parameters<ResumeArgs>) -> CallToolResult {
+        let root = match self.root() {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        // Only session folders under the sessions folder: a resumed
+        // session writes into its folder.
+        let inside = std::fs::canonicalize(&root)
+            .ok()
+            .zip(std::fs::canonicalize(&a.dir).ok())
+            .is_some_and(|(r, d)| d != r && d.starts_with(&r));
+        if !inside {
+            return fail(format!(
+                "{}: not a session folder under {} (see list_sessions)",
+                a.dir,
+                root.display()
+            ));
+        }
+        match Session::resume(std::path::Path::new(&a.dir)) {
+            Ok(s) => {
+                let v = Self::session_summary(&s);
+                *self
+                    .session
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(s);
+                ok(&v)
+            }
+            Err(e) => agent_error(&e),
+        }
+    }
+
+    #[tool(
+        description = "Session folders in the sessions folder, newest first.",
+        annotations(read_only_hint = true)
+    )]
+    fn list_sessions(&self) -> CallToolResult {
+        let root = match self.root() {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.join("session.json").is_file())
+                    .collect()
+            })
+            .unwrap_or_default();
+        dirs.sort();
+        dirs.reverse();
+        ok(&json!({ "sessions_dir": root, "sessions": dirs }))
+    }
+
+    #[tool(
+        description = "Change one parameter. Needs a rationale and its kind. Out-of-range values are refused, not clamped."
+    )]
+    fn set_parameter(&self, Parameters(a): Parameters<SetArgs>) -> CallToolResult {
+        let value = match param_value(&a.value) {
+            Ok(v) => v,
+            Err(e) => return fail(format!("{}: {e}", a.key)),
+        };
+        let why = Rationale::new(a.rationale_kind.into(), a.rationale);
+        self.with(|s| {
+            s.apply(&[ParamChange::new(a.key, value)], Some(why), Author::Agent)
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(
+        description = "Apply several parameter changes together, all or nothing, with one rationale and its kind. Returns old and new values."
+    )]
+    fn apply_parameter_changes(&self, Parameters(a): Parameters<ApplyArgs>) -> CallToolResult {
+        let mut changes = Vec::with_capacity(a.changes.len());
+        for c in a.changes {
+            match param_value(&c.value) {
+                Ok(v) => changes.push(ParamChange::new(c.key, v)),
+                Err(e) => return fail(format!("{}: {e}; nothing applied", c.key)),
+            }
+        }
+        let why = Rationale::new(a.rationale_kind.into(), a.rationale);
+        self.with(|s| {
+            s.apply(&changes, Some(why), Author::Agent)
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(
+        description = "Measure the source (default) or a render: loudness (integrated, short-term, LRA), true and sample peak, PLR, crest, clipping, average spectrum in 1/6-octave band powers (pink noise is flat), five band energies, stereo correlation (global and per band), mid/side, loudness lost in mono, and 3 s sections over time.",
+        annotations(read_only_hint = true)
+    )]
+    fn analyze_audio(&self, Parameters(a): Parameters<TargetArgs>) -> CallToolResult {
+        let target = match render_ref(a.target.as_ref()) {
+            Ok(t) => t,
+            Err(e) => return fail(e),
+        };
+        let sections = a.sections.unwrap_or(true);
+        self.with(|s| {
+            s.analyze(target)
+                .map(|r| analysis_json(r, sections))
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(
+        description = "Not available in this version (phase 4 of the specification).",
+        annotations(read_only_hint = true)
+    )]
+    fn analyze_reference(&self, Parameters(_a): Parameters<ReferenceArgs>) -> CallToolResult {
+        fail(
+            "reference analysis comes in phase 4; meanwhile, open a session on the reference and analyze_audio it, keeping in mind that its spectrum is not a target to copy",
+        )
+    }
+
+    #[tool(
+        description = "Render the current settings: the loudest stretch (default 30 s), a segment, or the full file. Returns the render id, its WAV path and its main figures."
+    )]
+    fn render_preview(&self, Parameters(a): Parameters<RenderArgs>) -> CallToolResult {
+        let length_s = a.length_s.unwrap_or(30.0);
+        let range = match a.range.as_deref().unwrap_or("loudest") {
+            "full" => RenderRange::Full,
+            "loudest" => RenderRange::Loudest { length_s },
+            "segment" => RenderRange::Segment {
+                start_s: a.start_s.unwrap_or(0.0),
+                length_s,
+            },
+            other => return fail(format!("range \"{other}\": full, loudest or segment")),
+        };
+        self.with(|s| {
+            let id = s
+                .render(range, Author::Agent)
+                .map_err(|e| agent_error(&e))?;
+            let info = s.render_info(id).expect("just rendered").clone();
+            let summary = Summary::of(
+                s.analyze(RenderRef::Render(id))
+                    .map_err(|e| agent_error(&e))?,
+            );
+            Ok(json!({
+                "render_id": id, "file": s.dir().join(&info.file),
+                "start_s": info.start_s, "length_s": info.length_s,
+                "summary": summary,
+            }))
+        })
+    }
+
+    #[tool(
+        description = "Full measurements of a render (same content as analyze_audio).",
+        annotations(read_only_hint = true)
+    )]
+    fn measure_render(&self, Parameters(a): Parameters<MeasureArgs>) -> CallToolResult {
+        let sections = a.sections.unwrap_or(true);
+        self.with(|s| {
+            s.analyze(RenderRef::Render(RenderId(a.render_id)))
+                .map(|r| analysis_json(r, sections))
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(
+        description = "Compare b against a (each \"source\" or a render id): level differences, and band and octave differences at equal loudness. The source side follows the other side's range."
+    )]
+    fn compare_renders(&self, Parameters(a): Parameters<CompareArgs>) -> CallToolResult {
+        let (ra, rb) = match (render_ref(Some(&a.a)), render_ref(Some(&a.b))) {
+            (Ok(x), Ok(y)) => (x, y),
+            (Err(e), _) | (_, Err(e)) => return fail(e),
+        };
+        self.with(|s| {
+            s.compare(ra, rb, Author::Agent)
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(description = "Save the current settings under a name, to come back to them later.")]
+    fn save_snapshot(&self, Parameters(a): Parameters<SnapshotArgs>) -> CallToolResult {
+        self.with(|s| {
+            s.snapshot(&a.name, &a.note, Author::Agent)
+                .map(|id| json!({ "snapshot_id": id }))
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(description = "Go back to a snapshot's settings. Returns what changed.")]
+    fn restore_snapshot(&self, Parameters(a): Parameters<RestoreArgs>) -> CallToolResult {
+        let why = a.rationale.map(|t| {
+            Rationale::new(
+                a.rationale_kind
+                    .map_or(RationaleKind::Hypothesis, Into::into),
+                t,
+            )
+        });
+        self.with(|s| {
+            s.restore(SnapshotId(a.snapshot_id), why, Author::Agent)
+                .map(|changes| json!({ "changes": changes }))
+                .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[tool(
+        description = "The session's report: settings, measurements of the source and every render, snapshots, and the history with each rationale. Also written to report.md in the session folder."
+    )]
+    fn get_processing_report(&self) -> CallToolResult {
+        self.with(|s| {
+            let path = s.write_report().map_err(|e| agent_error(&e))?;
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            Ok(json!({ "file": path, "markdown": text }))
+        })
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for SonderServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .build(),
+        )
+        .with_server_info(Implementation::new("sonder-mcp", env!("CARGO_PKG_VERSION")))
+        .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        Ok(ListPromptsResult::with_all_items(vec![Prompt::new(
+            GUIDE,
+            Some("How to master a WAV file with Sonder: the workflow and the rules."),
+            None,
+        )]))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        if request.name != GUIDE {
+            return Err(ErrorData::invalid_params(
+                format!("unknown prompt {}", request.name),
+                None,
+            ));
+        }
+        Ok(GetPromptResult::new(vec![PromptMessage::new_text(
+            Role::User,
+            format!("{INSTRUCTIONS}\n\n{WORKFLOW}"),
+        )])
+        .with_description("Sonder mastering guide")
+        .into())
+    }
+}
+
+/// Name of the prompt that carries the rules (ADR 0005 É6).
+pub const GUIDE: &str = "sonder-guide";
+
+const WORKFLOW: &str = "\
+Workflow: open_session on the file; analyze_audio and read its observations; tell the user what \
+you measured and what you suppose; save_snapshot; propose_changes with small moves and wait for \
+the user; on yes, apply_proposal, render_preview and compare_renders against the source at \
+equal loudness; report what you verified. Repeat. get_processing_report sums it up.";
+
+/// Every parameter key, for tests.
+#[must_use]
+pub fn all_keys() -> Vec<&'static str> {
+    ALL_PARAMS.iter().map(|p| p.key).collect()
+}

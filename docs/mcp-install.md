@@ -1,0 +1,50 @@
+# Sonder MCP server: installation
+
+`sonder-mcp` is a standard MCP server over stdio. Any client that can start
+an MCP server process works; nothing is specific to one client. It works
+offline, on WAV files, and never modifies the source.
+
+## Build
+
+```sh
+source "$HOME/.cargo/env"
+cd ~/AI/mastering/sonder
+cargo build --release -p mastering-agent --features mcp --bin sonder-mcp
+# → target/release/sonder-mcp
+```
+
+Sessions go to `--sessions-dir DIR`, else `$SONDER_SESSIONS_DIR`, else
+`~/Library/Application Support/DuckDSP/Sonder/Sessions` on macOS.
+
+## Claude Code
+
+```sh
+claude mcp add sonder -- ~/AI/mastering/sonder/target/release/sonder-mcp
+```
+
+(add `--scope user` to have it in every project). Check with `claude mcp list`
+or `/mcp` inside Claude Code.
+
+## Codex
+
+In `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.sonder]
+command = "/Users/<you>/AI/mastering/sonder/target/release/sonder-mcp"
+args = []
+```
+
+## Any other client
+
+Command: the path of `sonder-mcp`; transport: stdio; optional argument
+`--sessions-dir DIR`. The MCP inspector also works:
+`npx @modelcontextprotocol/inspector target/release/sonder-mcp`.
+
+## A first session
+
+Ask the agent, for instance: "Open ~/Music/song.wav with Sonder, analyze it
+and propose a gentle master." The server's instructions make it separate
+measurements, hypotheses and matters of taste, compare at equal loudness,
+and snapshot before risky steps. Everything it did is in `report.md` in the
+session folder.

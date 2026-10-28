@@ -27,6 +27,8 @@
 mod compare;
 mod error;
 mod history;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 mod report;
 mod session;
 mod time;
