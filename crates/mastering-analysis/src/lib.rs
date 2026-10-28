@@ -11,9 +11,12 @@
 //! - [`PeakMeter`]: sample peak, true peak (BS.1770-4 annex 2), clipped
 //!   samples, RMS.
 //! - [`measure`]: whole-file report built from both.
+//! - [`full`]: whole-file analysis for the agent (spectrum, bands,
+//!   stereo image, sections), offline only.
 //! - [`share`]: audio → UI transport (rings, meter cells, commands).
 //! - [`spectrum`]: the editor's spectrum analyzer (UI thread only).
 
+pub mod full;
 mod histogram;
 pub mod kweight;
 pub mod loudness;
@@ -22,6 +25,7 @@ pub mod report;
 pub mod share;
 pub mod spectrum;
 
+pub use full::{AnalysisReport, analyze};
 pub use loudness::LoudnessMeter;
 pub use peak::PeakMeter;
 pub use report::{Report, SeriesPoint, measure, measure_mono};

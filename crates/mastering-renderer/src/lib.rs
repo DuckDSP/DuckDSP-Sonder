@@ -11,6 +11,7 @@ use std::path::Path;
 pub mod compare;
 pub mod signal;
 
+pub use mastering_analysis::full::AnalysisReport;
 pub use mastering_analysis::report::Report;
 use mastering_dsp::denormal::ScopedFlushToZero;
 use mastering_engine::Engine;
@@ -123,6 +124,15 @@ pub fn render(
 #[must_use]
 pub fn measure(audio: &StereoAudio, sample_rate: f64) -> Report {
     mastering_analysis::measure(&audio.left, &audio.right, sample_rate)
+}
+
+/// Whole-file analysis of `audio` (ADR 0005 É3): the measurement report
+/// plus spectrum, bands, stereo image and sections. A mono file comes in
+/// with the same samples on both sides, so it is analyzed as it plays on
+/// a stereo bus.
+#[must_use]
+pub fn analyze(audio: &StereoAudio, sample_rate: f64) -> AnalysisReport {
+    mastering_analysis::analyze(&audio.left, &audio.right, sample_rate)
 }
 
 /// Report of a file read with [`read_wav_channels`]: a mono file

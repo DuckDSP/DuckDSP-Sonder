@@ -85,6 +85,28 @@ fn measure_cli_prints_the_library_report() {
 }
 
 #[test]
+fn measure_cli_full_prints_the_analysis() {
+    let path = tmp("sine-full.wav");
+    let audio = sine();
+    write_wav_f32(&path, &audio, 48_000).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_sonder-measure"))
+        .arg(&path)
+        .arg("--full")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let got: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(got["version"], 1);
+    assert_same(&got["levels"], &json_of(&measure(&audio, SR)));
+    assert_eq!(
+        got["spectrum"]["freqs_hz"].as_array().unwrap().len(),
+        got["spectrum"]["level_db"].as_array().unwrap().len()
+    );
+    assert_eq!(got["bands"].as_array().unwrap().len(), 5);
+    assert!((got["stereo"]["correlation"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+}
+
+#[test]
 fn measure_cli_rejects_bad_arguments() {
     let bin = env!("CARGO_BIN_EXE_sonder-measure");
     let code = |args: &[&str]| Command::new(bin).args(args).output().unwrap().status.code();
