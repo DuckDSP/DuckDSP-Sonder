@@ -235,20 +235,30 @@ fn phase1_state(output_gain: f64) -> Vec<u8> {
 
 /// A state as a schema 3 build wrote it: every v3 parameter at its
 /// default except the compressor (on) and `chain.order`.
+fn phase3_state_without_order() -> Vec<u8> {
+    phase3_state_with(None)
+}
+
 fn phase3_state(chain_order: f64) -> Vec<u8> {
+    phase3_state_with(Some(chain_order))
+}
+
+fn phase3_state_with(chain_order: Option<f64>) -> Vec<u8> {
     use mastering_protocol::CompField;
     let mut ids: Vec<u32> = ParamId::all()
         .map(|id| id.spec())
         .filter(|s| s.since <= 3)
         .map(|s| s.host_id)
         .collect();
-    ids.push(mastering_protocol::LEGACY_CHAIN_ORDER.host_id);
+    if chain_order.is_some() {
+        ids.push(mastering_protocol::LEGACY_CHAIN_ORDER.host_id);
+    }
     let comp = ParamId::comp(CompField::Bypass).spec().host_id;
     let values: Vec<f64> = ids
         .iter()
         .map(|&id| {
             if id == mastering_protocol::LEGACY_CHAIN_ORDER.host_id {
-                chain_order
+                chain_order.unwrap()
             } else if id == comp {
                 0.0
             } else {
@@ -308,7 +318,16 @@ fn phase3_chain_order_migrates_to_slots() {
         );
         assert_eq!(
             params.get_plain(mastering_protocol::LEGACY_CHAIN_ORDER.host_id),
-            Some(0.0)
+            Some(0.0),
+            "back to its default once read"
+        );
+        // A schema 3 state without id 3, loaded next, gets the default
+        // order rather than the value the previous load left.
+        truce_core::state::restore_plugin(&mut plugin, &phase3_state_without_order()).unwrap();
+        assert!(plugin.params().migrate_loaded_state(&EventList::default()));
+        assert_eq!(
+            chain_order(&plugin.params().to_state()),
+            ChainModule::CANONICAL
         );
         // A phase 1 project loaded next gets the default order.
         truce_core::state::restore_plugin(&mut plugin, &phase1_state(0.0)).unwrap();
