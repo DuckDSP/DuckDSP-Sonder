@@ -388,8 +388,6 @@ mod tests {
         }
     }
 
-    /// Response of the 8x prototype filter at `f` (fraction of the
-    /// input rate), normalized to 1 in the passband.
     /// The AVX2 build matches the baseline build bit for bit (4x and
     /// 8x, random input). Skipped on CPUs without AVX2.
     #[cfg(target_arch = "x86_64")]
@@ -540,6 +538,8 @@ mod tests {
         }
     }
 
+    /// Response of the 8x prototype filter at `f` (fraction of the
+    /// input rate), normalized to 1 in the passband.
     fn x8_response_db(f: f64) -> f64 {
         let (mut re, mut im) = (0.0, 0.0);
         for i in 0..8 * X8_TAPS {
