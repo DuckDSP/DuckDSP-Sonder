@@ -9,9 +9,15 @@ use std::sync::{Arc, Mutex};
 use mastering_protocol::{
     ALL_PARAMS, ChainOrder, EngineState, ModuleId, ParamChange, ParamId, ParamValue, api, catalog,
 };
+use rmcp::RoleServer;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::model::{
+    CallToolResult, ContentBlock, ErrorData, GetPromptRequestParams, GetPromptResponse,
+    GetPromptResult, Implementation, ListPromptsResult, PaginatedRequestParams, Prompt,
+    PromptMessage, Role, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
 use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -94,22 +100,12 @@ pub struct OpenArgs {
     /// Session name (default: the file name).
     #[serde(default)]
     pub name: Option<String>,
-    /// Folder that holds the sessions (default: the server's).
-    #[serde(default)]
-    pub sessions_dir: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ResumeArgs {
     /// Session folder, as open_session or list_sessions gave it.
     pub dir: String,
-}
-
-#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
-pub struct ListSessionsArgs {
-    /// Folder that holds the sessions (default: the server's).
-    #[serde(default)]
-    pub sessions_dir: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -293,12 +289,13 @@ impl SonderServer {
         }
     }
 
-    fn root(&self, given: Option<&String>) -> Result<PathBuf, CallToolResult> {
-        given
-            .map(PathBuf::from)
-            .or_else(|| self.sessions_dir.clone())
+    /// The sessions folder: `--sessions-dir`, else the default. Clients
+    /// cannot choose another one: the server writes only under it.
+    fn root(&self) -> Result<PathBuf, CallToolResult> {
+        self.sessions_dir
+            .clone()
             .or_else(crate::default_root)
-            .ok_or_else(|| fail("no sessions folder: pass sessions_dir"))
+            .ok_or_else(|| fail("no sessions folder: start sonder-mcp with --sessions-dir"))
     }
 
     /// Run `f` on the open session.
@@ -440,7 +437,7 @@ impl SonderServer {
         description = "Open a new mastering session on a WAV file. The file is never modified; everything goes to a new session folder. Settings start neutral."
     )]
     fn open_session(&self, Parameters(a): Parameters<OpenArgs>) -> CallToolResult {
-        let root = match self.root(a.sessions_dir.as_ref()) {
+        let root = match self.root() {
             Ok(r) => r,
             Err(e) => return e,
         };
@@ -461,6 +458,23 @@ impl SonderServer {
         description = "Reopen an earlier session folder, with its settings, snapshots, renders and history."
     )]
     fn resume_session(&self, Parameters(a): Parameters<ResumeArgs>) -> CallToolResult {
+        let root = match self.root() {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        // Only session folders under the sessions folder: a resumed
+        // session writes into its folder.
+        let inside = std::fs::canonicalize(&root)
+            .ok()
+            .zip(std::fs::canonicalize(&a.dir).ok())
+            .is_some_and(|(r, d)| d != r && d.starts_with(&r));
+        if !inside {
+            return fail(format!(
+                "{}: not a session folder under {} (see list_sessions)",
+                a.dir,
+                root.display()
+            ));
+        }
         match Session::resume(std::path::Path::new(&a.dir)) {
             Ok(s) => {
                 let v = Self::session_summary(&s);
@@ -478,8 +492,8 @@ impl SonderServer {
         description = "Session folders in the sessions folder, newest first.",
         annotations(read_only_hint = true)
     )]
-    fn list_sessions(&self, Parameters(a): Parameters<ListSessionsArgs>) -> CallToolResult {
-        let root = match self.root(a.sessions_dir.as_ref()) {
+    fn list_sessions(&self) -> CallToolResult {
+        let root = match self.root() {
             Ok(r) => r,
             Err(e) => return e,
         };
@@ -653,11 +667,56 @@ impl SonderServer {
 #[tool_handler]
 impl ServerHandler for SonderServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("sonder-mcp", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .build(),
+        )
+        .with_server_info(Implementation::new("sonder-mcp", env!("CARGO_PKG_VERSION")))
+        .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        Ok(ListPromptsResult::with_all_items(vec![Prompt::new(
+            GUIDE,
+            Some("How to master a WAV file with Sonder: the workflow and the rules."),
+            None,
+        )]))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        if request.name != GUIDE {
+            return Err(ErrorData::invalid_params(
+                format!("unknown prompt {}", request.name),
+                None,
+            ));
+        }
+        Ok(GetPromptResult::new(vec![PromptMessage::new_text(
+            Role::User,
+            format!("{INSTRUCTIONS}\n\n{WORKFLOW}"),
+        )])
+        .with_description("Sonder mastering guide")
+        .into())
     }
 }
+
+/// Name of the prompt that carries the rules (ADR 0005 É6).
+pub const GUIDE: &str = "sonder-guide";
+
+const WORKFLOW: &str = "\
+Workflow: open_session on the file; analyze_audio and read its observations; tell the user what \
+you measured and what you suppose; save_snapshot; propose_changes with small moves and wait for \
+the user; on yes, apply_proposal, render_preview and compare_renders against the source at \
+equal loudness; report what you verified. Repeat. get_processing_report sums it up.";
 
 /// Every parameter key, for tests.
 #[must_use]

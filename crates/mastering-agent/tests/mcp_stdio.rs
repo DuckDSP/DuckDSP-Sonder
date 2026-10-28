@@ -86,16 +86,109 @@ impl Drop for Client {
     }
 }
 
-fn tmp() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("sonder-mcp-test-{}", std::process::id()));
+fn tmp(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sonder-mcp-test-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
+/// ADR 0005 §4.4 as built, sorted.
+const TOOLS: [&str; 17] = [
+    "analyze_audio",
+    "analyze_reference",
+    "apply_parameter_changes",
+    "compare_renders",
+    "get_engine_capabilities",
+    "get_mastering_state",
+    "get_parameters",
+    "get_processing_report",
+    "list_modules",
+    "list_sessions",
+    "measure_render",
+    "open_session",
+    "render_preview",
+    "restore_snapshot",
+    "resume_session",
+    "save_snapshot",
+    "set_parameter",
+];
+
+fn initialized(c: &mut Client) {
+    c.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"}
+        }),
+    );
+    c.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+}
+
+#[test]
+fn sessions_stay_under_the_sessions_folder() {
+    let dir = tmp("confine");
+    let wav = dir.join("song.wav");
+    write_wav_f32(
+        &wav,
+        &generate(SignalKind::Noise, 48_000.0, 48_000 * 2, -12.0),
+        48_000,
+    )
+    .unwrap();
+    let root = dir.join("sessions");
+    let mut c = Client::start(&root);
+    initialized(&mut c);
+
+    // An extra argument is ignored, not obeyed.
+    let open = c.ok(
+        "open_session",
+        json!({"path": wav, "sessions_dir": dir.join("outside")}),
+    );
+    let session = open["dir"].as_str().unwrap().to_string();
+    assert!(
+        std::fs::canonicalize(&session)
+            .unwrap()
+            .starts_with(std::fs::canonicalize(&root).unwrap())
+    );
+    assert!(!dir.join("outside").exists());
+    // A name cannot climb out either.
+    let o = c.ok(
+        "open_session",
+        json!({"path": wav, "name": "../../outside"}),
+    );
+    assert!(
+        std::fs::canonicalize(o["dir"].as_str().unwrap())
+            .unwrap()
+            .starts_with(std::fs::canonicalize(&root).unwrap())
+    );
+
+    // Resume: only below the root.
+    c.ok("resume_session", json!({"dir": session}));
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let copy = elsewhere.join("s");
+    std::fs::create_dir_all(&copy).unwrap();
+    for f in ["session.json", "history.jsonl"] {
+        std::fs::copy(std::path::Path::new(&session).join(f), copy.join(f)).unwrap();
+    }
+    for bad in [
+        copy.to_string_lossy().to_string(),
+        format!("{}/../elsewhere/s", root.display()),
+        root.to_string_lossy().to_string(),
+        "/".to_string(),
+    ] {
+        let (err, v) = c.call("resume_session", json!({"dir": bad}));
+        assert!(
+            err && v.to_string().contains("not a session folder"),
+            "{bad}: {v}"
+        );
+    }
+}
+
 #[test]
 fn a_generic_client_runs_a_whole_session() {
-    let dir = tmp();
+    let dir = tmp("session");
     let wav = dir.join("song.wav");
     write_wav_f32(
         &wav,
@@ -124,19 +217,27 @@ fn a_generic_client_runs_a_whole_session() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    for want in [
-        "get_engine_capabilities",
-        "open_session",
-        "analyze_audio",
-        "apply_parameter_changes",
-        "render_preview",
-        "compare_renders",
-        "save_snapshot",
-        "restore_snapshot",
-        "get_processing_report",
-    ] {
-        assert!(names.contains(&want), "{want} missing from {names:?}");
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, TOOLS, "the tool list of ADR 0005 §4.4");
+    for t in tools["tools"].as_array().unwrap() {
+        assert_eq!(t["inputSchema"]["type"], "object", "{t}");
+        assert!(
+            t["inputSchema"]
+                .get("properties")
+                .is_none_or(|p| p.get("sessions_dir").is_none()),
+            "clients cannot pick the sessions folder: {t}"
+        );
     }
+
+    let prompts = c.request("prompts/list", json!({}));
+    assert_eq!(prompts["prompts"][0]["name"], "sonder-guide", "{prompts}");
+    let guide = c.request("prompts/get", json!({"name": "sonder-guide"}));
+    let text = guide["messages"][0]["content"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("MEASURED") && text.contains("Workflow"),
+        "{text}"
+    );
 
     // Before a session: a tool error that says what to do.
     let (err, v) = c.call("render_preview", json!({}));
