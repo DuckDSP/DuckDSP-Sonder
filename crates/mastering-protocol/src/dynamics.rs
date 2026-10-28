@@ -279,7 +279,7 @@ pub(crate) const COMP: [ParamSpec; COMP_PARAMS] = [
             default: Detection::Rms as u32,
         },
         10.0,
-        "Level detector: peak or RMS.",
+        "Level detector: Peak follows every peak; RMS (10 ms window) follows the average level and compresses more gently.",
     ),
     comp(
         CompField::StereoLink,
@@ -297,7 +297,7 @@ pub(crate) const COMP: [ParamSpec; COMP_PARAMS] = [
         Unit::None,
         ParamKind::Bool { default: false },
         10.0,
-        "High-pass filter on the detector (sidechain) signal.",
+        "High-pass filter on the detector (sidechain) signal, so the low end does not drive the gain reduction.",
     ),
     comp(
         CompField::ScHpfFreq,
@@ -336,7 +336,7 @@ pub(crate) const LIMITER: [ParamSpec; LIMITER_PARAMS] = [
         Unit::Decibels,
         float(0.0, 24.0, 0.0, Taper::Linear),
         20.0,
-        "Gain into the limiter, in dB.",
+        "Gain into the limiter, in dB: drives the signal into the ceiling (louder output, more gain reduction).",
     ),
     limiter(
         LimiterField::Ceiling,
