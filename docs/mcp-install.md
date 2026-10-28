@@ -14,7 +14,10 @@ cargo build --release -p mastering-agent --features mcp --bin sonder-mcp
 ```
 
 Sessions go to `--sessions-dir DIR`, else `$SONDER_SESSIONS_DIR`, else
-`~/Library/Application Support/DuckDSP/Sonder/Sessions` on macOS.
+`~/Library/Application Support/DuckDSP/Sonder/Sessions` on macOS. Presets
+exported by the agent go to `--presets-dir DIR`, else `$SONDER_PRESETS_DIR`,
+else the plugin's preset folder (`…/DuckDSP/Sonder/Presets`), where Sonder's
+preset browser lists them. Masters are written in the session's `exports/`.
 
 ## Claude Code
 

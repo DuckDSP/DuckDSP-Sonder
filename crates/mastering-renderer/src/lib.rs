@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::Path;
 
 pub mod compare;
+pub mod export;
 pub mod signal;
 
 pub use mastering_analysis::full::AnalysisReport;
@@ -264,7 +265,7 @@ pub fn write_wav_f32(
 
 /// Hidden sibling of `path`, unique to this process, so the rename stays
 /// on one file system.
-fn temp_path(path: &Path) -> std::path::PathBuf {
+pub(crate) fn temp_path(path: &Path) -> std::path::PathBuf {
     let name = path
         .file_name()
         .map_or_else(|| "out.wav".into(), |n| n.to_string_lossy().into_owned());

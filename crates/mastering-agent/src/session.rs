@@ -3,7 +3,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mastering_analysis::full::AnalysisReport;
-use mastering_protocol::{AppliedChange, EngineState, ParamChange, ParamId, apply_changes, diff};
+use mastering_protocol::{
+    AppliedChange, EngineState, ParamChange, ParamId, Preset, apply_changes, diff,
+};
+use mastering_renderer::export::{ExportFormat, write_master};
 use mastering_renderer::{RenderOptions, StereoAudio, read_wav_channels, render, write_wav_f32};
 use serde::{Deserialize, Serialize};
 
@@ -30,22 +33,51 @@ const LOUDEST_STEP_S: f64 = 0.5;
 /// a home folder.
 #[must_use]
 pub fn default_root() -> Option<PathBuf> {
-    let env = |k| {
-        std::env::var_os(k)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    if let Some(dir) = env("SONDER_SESSIONS_DIR") {
-        return Some(dir);
-    }
+    env_dir("SONDER_SESSIONS_DIR").or_else(|| Some(data_dir()?.join("Sessions")))
+}
+
+/// Where Sonder's preset browser reads user presets (the same folder as
+/// `mastering_ui::presets::default_user_dir`): `$SONDER_PRESETS_DIR`, else
+/// `~/Library/Application Support/DuckDSP/Sonder/Presets` on macOS.
+#[must_use]
+pub fn default_presets_dir() -> Option<PathBuf> {
+    env_dir("SONDER_PRESETS_DIR").or_else(|| Some(data_dir()?.join("Presets")))
+}
+
+fn env_dir(k: &str) -> Option<PathBuf> {
+    std::env::var_os(k)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// `…/DuckDSP/Sonder` in the platform's data folder.
+fn data_dir() -> Option<PathBuf> {
     let base = if cfg!(target_os = "macos") {
-        env("HOME")?.join("Library/Application Support")
+        env_dir("HOME")?.join("Library/Application Support")
     } else if cfg!(windows) {
-        env("APPDATA")?
+        env_dir("APPDATA")?
     } else {
-        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share")))?
+        env_dir("XDG_DATA_HOME").or_else(|| env_dir("HOME").map(|h| h.join(".local/share")))?
     };
-    Some(base.join("DuckDSP/Sonder/Sessions"))
+    Some(base.join("DuckDSP/Sonder"))
+}
+
+/// File name for a preset name, by the preset browser's rule
+/// (`mastering_ui::presets::file_stem`): letters, digits, spaces, `-` and
+/// `_` kept, anything else replaced, so a name cannot leave the folder.
+fn preset_stem(name: &str) -> String {
+    let s: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if s.is_empty() { "preset".into() } else { s }
 }
 
 /// The source file as the session first read it.
@@ -689,6 +721,80 @@ impl Session {
                 .join(format!("{:03}.json", p.id.0)),
             p,
         )
+    }
+
+    /// Render the whole file with the current settings and write it as
+    /// the master in `exports/` (see `mastering_renderer::export`: TPDF
+    /// dither for 16 and 24 bits, none for float). Returns its path.
+    ///
+    /// # Errors
+    /// A changed source; I/O.
+    pub fn export_master(
+        &mut self,
+        format: ExportFormat,
+        author: Author,
+    ) -> Result<PathBuf, AgentError> {
+        self.check_source()?;
+        let sr = self.source.sample_rate;
+        let out = render(&self.audio, sr, &self.state, &RenderOptions::default());
+        let dir = self.dir.join("exports");
+        fs::create_dir_all(&dir).map_err(io(&dir))?;
+        let n = fs::read_dir(&dir).map_err(io(&dir))?.count() + 1;
+        let kind = match format {
+            ExportFormat::Float32 => "float".to_string(),
+            f => format!("{}bit", f.bits()),
+        };
+        let path = dir.join(format!("{}-master-{n:03}-{kind}.wav", slug(&self.name)));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        write_master(&path, &out, sr as u32, format).map_err(|e| AgentError::Audio {
+            path: path.clone(),
+            error: e.to_string(),
+        })?;
+        let detail = serde_json::json!({
+            "export": "master", "file": path, "bits": format.bits(),
+            "dither": format != ExportFormat::Float32, "state": state_value(&self.state),
+        });
+        self.log(author, EventKind::Export, &[], None, Some(detail))?;
+        Ok(path)
+    }
+
+    /// Write the current settings as a user preset named `name` in `dir`
+    /// (Sonder's preset folder), readable by the plugin's browser and by
+    /// `sonder-render --state`. An existing preset of that name is
+    /// replaced only with `replace`.
+    ///
+    /// # Errors
+    /// Empty name; the preset exists; I/O.
+    pub fn export_preset(
+        &mut self,
+        name: &str,
+        description: &str,
+        dir: &Path,
+        replace: bool,
+        author: Author,
+    ) -> Result<PathBuf, AgentError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AgentError::Invalid("a preset needs a name".into()));
+        }
+        fs::create_dir_all(dir).map_err(io(dir))?;
+        let path = dir.join(format!("{}.json", preset_stem(name)));
+        if path.exists() && !replace {
+            return Err(AgentError::Invalid(format!(
+                "a preset named {name} exists ({}): pass replace to overwrite it",
+                path.display()
+            )));
+        }
+        let preset = Preset {
+            name: name.to_string(),
+            author: "Sonder agent".to_string(),
+            description: description.to_string(),
+            state: self.state,
+        };
+        fs::write(&path, preset.to_json()).map_err(io(&path))?;
+        let detail = serde_json::json!({ "export": "preset", "file": path, "name": name });
+        self.log(author, EventKind::Export, &[], None, Some(detail))?;
+        Ok(path)
     }
 
     /// Source frames covered by `range`, after checking it.

@@ -99,6 +99,14 @@ pub(crate) fn markdown(s: &mut Session) -> Result<String, AgentError> {
             EventKind::Compare => "compared".to_string(),
             EventKind::Propose => "proposed changes".to_string(),
             EventKind::Reject => "rejected a proposal".to_string(),
+            EventKind::Export => format!(
+                "exported the {}",
+                e.detail
+                    .as_ref()
+                    .and_then(|d| d.get("export"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("session")
+            ),
             EventKind::Revert => format!("reverted a proposal ({} change(s))", e.changes.len()),
         };
         let _ = write!(out, "{}. {} — {who} {what}", e.seq, e.time);

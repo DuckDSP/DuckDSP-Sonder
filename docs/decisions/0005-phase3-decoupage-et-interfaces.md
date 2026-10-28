@@ -122,7 +122,7 @@ pub struct Rationale { pub text: String, pub kind: RationaleKind /* Measurement 
 | `get_processing_report` | historique + rapport Markdown |
 | `export_master` / `export_preset` | É8 |
 
-Tel que construit en É6 : 17 outils (`get_engine_capabilities`, `list_modules`, `get_parameters`, `get_mastering_state`, `open_session`, `resume_session`, `list_sessions`, `set_parameter`, `apply_parameter_changes`, `analyze_audio`, `analyze_reference`, `render_preview`, `measure_render`, `compare_renders`, `save_snapshot`, `restore_snapshot`, `get_processing_report`) et le prompt `sonder-guide` ; É7 ajoute `propose_changes`, `apply_proposal`, `reject_proposal`, `revert_proposal` (21 outils), et `analyze_audio` renvoie aussi les observations (`target_lufs` optionnel) ; É8 ajoute ses outils.
+Tel que construit en É6 : 17 outils (`get_engine_capabilities`, `list_modules`, `get_parameters`, `get_mastering_state`, `open_session`, `resume_session`, `list_sessions`, `set_parameter`, `apply_parameter_changes`, `analyze_audio`, `analyze_reference`, `render_preview`, `measure_render`, `compare_renders`, `save_snapshot`, `restore_snapshot`, `get_processing_report`) et le prompt `sonder-guide` ; É7 ajoute `propose_changes`, `apply_proposal`, `reject_proposal`, `revert_proposal` (21 outils), et `analyze_audio` renvoie aussi les observations (`target_lufs` optionnel) ; É8 ajoute `export_master` (24 bits par défaut, 16 bits, ou float ; dans `exports/` de la session) et `export_preset` (dossier fixé au lancement par `--presets-dir`, sinon celui du navigateur de presets), soit 23 outils.
 
 Les réponses sont du JSON compact (pas de tableaux d'échantillons) ; le spectre est renvoyé au 1/6 d'octave (~60 points).
 
