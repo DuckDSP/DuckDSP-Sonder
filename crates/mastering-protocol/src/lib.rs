@@ -9,6 +9,7 @@
 //! and `docs/decisions/0004-phase2-decoupage-et-interfaces.md`, §3.1.
 
 pub mod api;
+pub mod chain;
 pub mod dynamics;
 pub mod eq;
 pub mod state;
@@ -17,9 +18,13 @@ pub use api::{
     AppliedChange, Catalog, ChangeError, ParamChange, ParamValue, apply_changes, catalog, diff,
     host_value,
 };
+pub use chain::{
+    CHAIN_SLOTS, ChainModule, ChainOrder, LEGACY_CHAIN_ORDER, chain_order, set_chain_order,
+    slots_are_unique,
+};
 pub use dynamics::{
-    COMP_PARAMS, ChainOrder, CompField, CompressorSettings, Detection, LIMITER_PARAMS,
-    LimiterField, LimiterSettings, TpOversampling,
+    COMP_PARAMS, CompField, CompressorSettings, Detection, LIMITER_PARAMS, LimiterField,
+    LimiterSettings, TpOversampling,
 };
 pub use eq::{EQ_BAND_COUNT, EQ_BAND_PARAMS, EqBand, EqField, FilterType, Slope};
 pub use state::EngineState;
@@ -32,7 +37,8 @@ pub use state::{LoadedPreset, LoadedState, Preset, StateError};
 /// - 1: phase 0 (output gain, global bypass).
 /// - 2: phase 1 (EQ bypass, 8 EQ bands).
 /// - 3: phase 2 (chain order, compressor, limiter).
-pub const PARAM_SCHEMA_VERSION: u32 = 3;
+/// - 4: phase 4 (chain slots replace `chain.order`; advanced modules).
+pub const PARAM_SCHEMA_VERSION: u32 = 4;
 
 /// Unit of a parameter's plain value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,7 +206,10 @@ pub mod ids {
 
     pub const OUTPUT_GAIN: u32 = 1;
     pub const GLOBAL_BYPASS: u32 = 2;
+    /// Schema 3 `chain.order`, retired (never reuse).
     pub const CHAIN_ORDER: u32 = 3;
+    /// `chain.slot1`..`chain.slot6`: 4 to 9 (ADR 0006 §3.1).
+    pub const CHAIN_SLOT_BASE: u32 = 4;
     pub const COMP_BASE: u32 = 2000;
     pub const LIMITER_BASE: u32 = 3000;
     pub const EQ_BYPASS: u32 = 100;
@@ -261,14 +270,14 @@ pub const EQ_BYPASS: ParamSpec = ParamSpec {
 /// Parameters before the EQ bands, in host order.
 const HEADER: [ParamSpec; 3] = [OUTPUT_GAIN, GLOBAL_BYPASS, EQ_BYPASS];
 const EQ_FIRST: usize = HEADER.len();
-/// Phase 2 parameters follow the EQ bands, so phase 1 dense indices do
+/// Later parameters follow the EQ bands, so phase 1 dense indices do
 /// not move (they are internal, but tests and tools read them).
-const CHAIN_ORDER_INDEX: usize = EQ_FIRST + EQ_BAND_COUNT * EQ_BAND_PARAMS;
-const COMP_FIRST: usize = CHAIN_ORDER_INDEX + 1;
+const COMP_FIRST: usize = EQ_FIRST + EQ_BAND_COUNT * EQ_BAND_PARAMS;
 const LIMITER_FIRST: usize = COMP_FIRST + COMP_PARAMS;
+const CHAIN_SLOT_FIRST: usize = LIMITER_FIRST + LIMITER_PARAMS;
 
 /// Number of parameters.
-pub const PARAM_COUNT: usize = LIMITER_FIRST + LIMITER_PARAMS;
+pub const PARAM_COUNT: usize = CHAIN_SLOT_FIRST + CHAIN_SLOTS;
 
 const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     let mut out = [OUTPUT_GAIN; PARAM_COUNT];
@@ -286,7 +295,6 @@ const fn build_all() -> [ParamSpec; PARAM_COUNT] {
         }
         b += 1;
     }
-    out[CHAIN_ORDER_INDEX] = dynamics::CHAIN_ORDER;
     let mut f = 0;
     while f < COMP_PARAMS {
         out[COMP_FIRST + f] = dynamics::COMP[f];
@@ -296,6 +304,11 @@ const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     while f < LIMITER_PARAMS {
         out[LIMITER_FIRST + f] = dynamics::LIMITER[f];
         f += 1;
+    }
+    let mut n = 0;
+    while n < CHAIN_SLOTS {
+        out[CHAIN_SLOT_FIRST + n] = chain::SLOTS[n];
+        n += 1;
     }
     out
 }
@@ -313,8 +326,6 @@ impl ParamId {
     pub const OUTPUT_GAIN: Self = Self(0);
     pub const GLOBAL_BYPASS: Self = Self(1);
     pub const EQ_BYPASS: Self = Self(2);
-    #[allow(clippy::cast_possible_truncation)]
-    pub const CHAIN_ORDER: Self = Self(CHAIN_ORDER_INDEX as u16);
 
     /// Parameter `field` of 0-based EQ band `band`.
     ///
@@ -332,6 +343,17 @@ impl ParamId {
     pub const fn comp(field: CompField) -> Self {
         #[allow(clippy::cast_possible_truncation)]
         Self((COMP_FIRST + field as usize) as u16)
+    }
+
+    /// Chain slot `slot` (0-based).
+    ///
+    /// # Panics
+    /// If `slot >= CHAIN_SLOTS` (at compile time in const contexts).
+    #[must_use]
+    pub const fn chain_slot(slot: usize) -> Self {
+        assert!(slot < CHAIN_SLOTS, "chain slot out of range");
+        #[allow(clippy::cast_possible_truncation)]
+        Self((CHAIN_SLOT_FIRST + slot) as u16)
     }
 
     /// Limiter parameter `field`.

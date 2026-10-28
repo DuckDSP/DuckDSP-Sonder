@@ -13,8 +13,8 @@ use std::fmt;
 use crate::{ALL_PARAMS, EngineState, ModuleId, ParamId, ParamKind, ParamSpec, Taper, Unit};
 
 /// How the signal flows through the modules, for the agent.
-pub const SIGNAL_FLOW: &str = "input -> EQ and compressor (in the order of chain.order) -> \
-     true-peak limiter (constant latency) -> output gain (capped at 0 dB while the limiter is \
+pub const SIGNAL_FLOW: &str = "input -> the reorderable modules (EQ, compressor), in the order of \
+     chain.slot1 to chain.slot6 -> true-peak limiter (constant latency) -> output gain (capped at 0 dB while the limiter is \
      on) -> output. global.bypass crossfades the whole chain with a dry path delayed by the \
      same latency.";
 
@@ -53,7 +53,7 @@ impl ModuleId {
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Global => "Global bypass and the order of the EQ and the compressor.",
+            Self::Global => "Global bypass and the order of the reorderable modules (chain slots).",
             Self::Eq => {
                 "8-band minimum-phase parametric EQ: bell, low/high shelf, low/high pass \
                  (6 to 48 dB/oct). Stereo (no M/S in this version)."
@@ -203,6 +203,12 @@ pub enum ChangeError {
         value: String,
         choices: Vec<&'static str>,
     },
+    /// The batch would leave `module` in more than one chain slot. Move
+    /// modules by changing every slot involved in one batch.
+    ChainDuplicate {
+        module: &'static str,
+        keys: Vec<&'static str>,
+    },
 }
 
 impl fmt::Display for ChangeError {
@@ -223,6 +229,11 @@ impl fmt::Display for ChangeError {
                 value,
                 choices,
             } => write!(f, "{key}: \"{value}\" is not one of {}", choices.join(", ")),
+            Self::ChainDuplicate { module, keys } => write!(
+                f,
+                "{module} would be in {}; each module takes one chain slot (change every slot involved in the same batch)",
+                keys.join(" and ")
+            ),
         }
     }
 }
@@ -366,6 +377,9 @@ pub fn apply_changes(
             Err(e) => errors.push(e),
         }
     }
+    if errors.is_empty() {
+        errors.extend(chain_duplicates(state, &resolved));
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -377,6 +391,35 @@ pub fn apply_changes(
             AppliedChange::new(id, old, state.get(id))
         })
         .collect())
+}
+
+/// The chain-slot duplicates `state` would have after `resolved`, one
+/// error per repeated module. None when no slot changes, so a batch
+/// never fails for a duplicate it did not touch.
+fn chain_duplicates(state: &EngineState, resolved: &[(ParamId, f64)]) -> Vec<ChangeError> {
+    let slots: Vec<ParamId> = (0..crate::CHAIN_SLOTS).map(ParamId::chain_slot).collect();
+    if !resolved.iter().any(|(id, _)| slots.contains(id)) {
+        return Vec::new();
+    }
+    let mut after = *state;
+    for &(id, v) in resolved {
+        after.set(id, v);
+    }
+    let mut errors = Vec::new();
+    for m in crate::ChainModule::ALL {
+        let keys: Vec<&'static str> = slots
+            .iter()
+            .filter(|id| crate::ChainModule::from_plain(after.get(**id)) == m)
+            .map(|id| id.spec().key)
+            .collect();
+        if keys.len() > 1 {
+            errors.push(ChangeError::ChainDuplicate {
+                module: m.name(),
+                keys,
+            });
+        }
+    }
+    errors
 }
 
 /// Parameters whose values differ between `from` and `to`, in host
@@ -674,5 +717,46 @@ mod tests {
         assert_eq!(cat["params"].as_array().unwrap().len(), ALL_PARAMS.len());
         assert_eq!(cat["params"][0]["key"], "output.gain_db");
         assert!(cat["params"][0].get("choices").is_none());
+    }
+
+    #[test]
+    fn a_batch_that_leaves_a_chain_duplicate_is_refused() {
+        let before = EngineState::default();
+        let mut s = before;
+        // Compressor into slot 1 alone: EQ's slot is not freed.
+        let errors =
+            apply_changes(&mut s, &[ParamChange::new("chain.slot1", "Compressor")]).unwrap_err();
+        assert_eq!(s, before, "nothing applied");
+        assert_eq!(
+            errors,
+            [ChangeError::ChainDuplicate {
+                module: "Compressor",
+                keys: vec!["chain.slot1", "chain.slot3"],
+            }]
+        );
+        assert!(errors[0].to_string().contains("one chain slot"));
+        // A swap in one batch is accepted.
+        let applied = apply_changes(
+            &mut s,
+            &[
+                ParamChange::new("chain.slot1", "Compressor"),
+                ParamChange::new("chain.slot3", "EQ"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(applied.len(), 2);
+        assert!(crate::slots_are_unique(&s));
+        assert_eq!(
+            crate::chain_order(&s)[..3],
+            [
+                crate::ChainModule::Compressor,
+                crate::ChainModule::DynamicEq,
+                crate::ChainModule::Eq
+            ]
+        );
+        // A batch that does not touch the slots is never refused for them.
+        let mut dup = EngineState::default();
+        dup.set(ParamId::chain_slot(1), 0.0);
+        assert!(apply_changes(&mut dup, &[ParamChange::new("comp.ratio", 3.0)]).is_ok());
     }
 }

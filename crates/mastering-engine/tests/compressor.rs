@@ -6,8 +6,8 @@ use mastering_dsp::limiter::latency_for;
 use mastering_dsp::{Compressor, ParametricEq, StereoProcessor};
 use mastering_engine::{Engine, ORDER_FADE_MS};
 use mastering_protocol::{
-    ChainOrder, CompField, CompressorSettings, EQ_BAND_COUNT, EngineState, EqBand, EqField,
-    FilterType, ParamId,
+    CHAIN_SLOTS, ChainModule, ChainOrder, CompField, CompressorSettings, EQ_BAND_COUNT,
+    EngineState, EqBand, EqField, FilterType, ParamId, chain_order, set_chain_order,
 };
 
 const SR: f64 = 48_000.0;
@@ -46,8 +46,19 @@ fn state(order: ChainOrder) -> EngineState {
     );
     s.set(ParamId::eq(2, EqField::Freq), 2_500.0);
     s.set(ParamId::eq(2, EqField::Gain), 12.0);
-    s.set(ParamId::CHAIN_ORDER, order as u32 as f64);
+    set_chain_order(&mut s, &order.slots());
     s
+}
+
+/// Events that move the section to `order` at frame `at`: every slot,
+/// one call each, as a host restoring a state would.
+fn order_events(at: usize, order: ChainOrder) -> Events {
+    order
+        .slots()
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (at, ParamId::chain_slot(i), f64::from(*m as u8)))
+        .collect()
 }
 
 fn engine(s: &EngineState) -> Engine {
@@ -93,14 +104,11 @@ fn by_hand(s: &EngineState, input: &(Vec<f32>, Vec<f32>)) -> Vec<f32> {
     c.prepare(SR, 4096);
     c.snap(&CompressorSettings::from_state(s));
     let (mut l, mut r) = input.clone();
-    match ChainOrder::from_plain(s.get(ParamId::CHAIN_ORDER)) {
-        ChainOrder::EqThenComp => {
-            eq.process(&mut l, &mut r);
-            c.process(&mut l, &mut r);
-        }
-        ChainOrder::CompThenEq => {
-            c.process(&mut l, &mut r);
-            eq.process(&mut l, &mut r);
+    for m in chain_order(s) {
+        match m {
+            ChainModule::Eq => eq.process(&mut l, &mut r),
+            ChainModule::Compressor => c.process(&mut l, &mut r),
+            _ => {}
         }
     }
     let d = latency_for(SR);
@@ -130,7 +138,7 @@ fn order_change_dips_for_10_ms_without_a_click() {
     let input = signal(n);
     let at = 20_011;
     let s = state(ChainOrder::EqThenComp);
-    let change: Events = vec![(at, ParamId::CHAIN_ORDER, 1.0)];
+    let change = order_events(at, ChainOrder::CompThenEq);
     let got = render(&mut engine(&s), &input, 512, &change);
     let before = render(&mut engine(&s), &input, 512, &vec![]);
     let after = render(
@@ -165,16 +173,20 @@ fn order_change_dips_for_10_ms_without_a_click() {
 fn order_change_does_not_depend_on_block_size() {
     let input = signal(30_000);
     let s = state(ChainOrder::EqThenComp);
-    let events: Events = vec![
-        (3_001, ParamId::CHAIN_ORDER, 1.0),
+    use ChainOrder::{CompThenEq, EqThenComp};
+    let mut events: Events = Vec::new();
+    for (at, order) in [
+        (3_001, CompThenEq),
         // Back again during the fade out: the swap is cancelled.
-        (9_000, ParamId::CHAIN_ORDER, 0.0),
-        (9_100, ParamId::CHAIN_ORDER, 1.0),
-        (9_150, ParamId::CHAIN_ORDER, 0.0),
-        (15_000, ParamId::comp(CompField::Bypass), 1.0),
-        (20_000, ParamId::comp(CompField::Bypass), 0.0),
-        (25_000, ParamId::CHAIN_ORDER, 1.0),
-    ];
+        (9_000, EqThenComp),
+        (9_100, CompThenEq),
+        (9_150, EqThenComp),
+    ] {
+        events.extend(order_events(at, order));
+    }
+    events.push((15_000, ParamId::comp(CompField::Bypass), 1.0));
+    events.push((20_000, ParamId::comp(CompField::Bypass), 0.0));
+    events.extend(order_events(25_000, CompThenEq));
     let reference = render(&mut engine(&s), &input, 1, &events);
     for block in [2, 37, 512, 4096] {
         assert!(
@@ -188,7 +200,9 @@ fn order_change_does_not_depend_on_block_size() {
 fn reset_completes_a_pending_order_change() {
     let input = signal(4_800);
     let mut e = engine(&state(ChainOrder::EqThenComp));
-    e.set_param(ParamId::CHAIN_ORDER, 1.0);
+    for (_, id, v) in order_events(0, ChainOrder::CompThenEq) {
+        e.set_param(id, v);
+    }
     let _ = render(&mut e, &signal(48), 48, &vec![]);
     e.reset();
     let got = render(&mut e, &input, 512, &vec![]);
@@ -207,4 +221,39 @@ fn gain_reduction_reaches_the_meters() {
     let mut idle = engine(&EngineState::default());
     let _ = render(&mut idle, &input, 512, &vec![]);
     assert_eq!(idle.take_meters().comp_gr_db, 0.0);
+}
+
+/// A host may hand over slots one at a time, with duplicates on the way:
+/// the engine runs the normalized order, and only the final one counts.
+#[test]
+fn slots_set_one_by_one_reach_the_final_order() {
+    let input = signal(24_000);
+    let s = state(ChainOrder::EqThenComp);
+    // Compressor into slot 1 first (EQ twice nowhere, Compressor twice),
+    // then EQ into slot 3: Comp, DynEQ, EQ, ...
+    let mut target = s;
+    target.set(ParamId::chain_slot(0), ChainModule::Compressor as u8 as f64);
+    let mid = chain_order(&target);
+    assert_eq!(
+        &mid[..2],
+        &[ChainModule::Compressor, ChainModule::DynamicEq]
+    );
+    target.set(ParamId::chain_slot(2), ChainModule::Eq as u8 as f64);
+    let events: Events = vec![
+        (
+            4_000,
+            ParamId::chain_slot(0),
+            ChainModule::Compressor as u8 as f64,
+        ),
+        (4_000, ParamId::chain_slot(2), ChainModule::Eq as u8 as f64),
+    ];
+    let mut e = engine(&s);
+    let _ = render(&mut e, &input, 512, &events);
+    assert_eq!(chain_order(e.state()), chain_order(&target));
+    // Long after, the output is the new order's.
+    let tail = signal(9_600);
+    let mut fresh = engine(&target);
+    let _ = render(&mut fresh, &input, 512, &vec![]);
+    assert!(render(&mut e, &tail, 512, &vec![]) == render(&mut fresh, &tail, 512, &vec![]));
+    assert_eq!(CHAIN_SLOTS, 6);
 }

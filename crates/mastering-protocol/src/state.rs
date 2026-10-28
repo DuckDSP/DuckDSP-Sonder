@@ -107,7 +107,8 @@ mod json {
     /// rewrites a version `v` map into version `v + 1` and returns the
     /// keys it dropped. Pure functions, each covered by a test.
     type Migration = fn(&mut BTreeMap<String, f64>) -> Vec<String>;
-    const MIGRATIONS: [Migration; (PARAM_SCHEMA_VERSION - 1) as usize] = [v1_to_v2, v2_to_v3];
+    const MIGRATIONS: [Migration; (PARAM_SCHEMA_VERSION - 1) as usize] =
+        [v1_to_v2, v2_to_v3, v3_to_v4];
 
     /// v1 → v2: EQ added. v1 keys keep their meaning; new keys take
     /// their defaults by being absent.
@@ -122,8 +123,40 @@ mod json {
     /// build), they are dropped and reported as unknown, so a phase 1
     /// state always loads with both modules bypassed.
     fn v2_to_v3(params: &mut BTreeMap<String, f64>) -> Vec<String> {
+        let mut dropped = drop_added_after(params, 2);
+        // Retired in v4, so no longer among the parameters.
+        let key = crate::LEGACY_CHAIN_ORDER.key;
+        if params.remove(key).is_some() {
+            dropped.push(key.to_owned());
+        }
+        dropped
+    }
+
+    /// v3 → v4 (ADR 0006 §3.1): `chain.order` becomes the five chain
+    /// slots, the pair in its order and the modules v3 did not have after
+    /// it; the other v3 keys keep their meaning. Keys introduced in v4 are
+    /// dropped and reported, like v2 → v3 does.
+    fn v3_to_v4(params: &mut BTreeMap<String, f64>) -> Vec<String> {
+        let dropped = drop_added_after(params, 3);
+        let legacy = &crate::LEGACY_CHAIN_ORDER;
+        let order = params
+            .remove(legacy.key)
+            .map_or(crate::ChainOrder::EqThenComp, |v| {
+                crate::ChainOrder::from_plain(legacy.kind.sanitize(v))
+            });
+        for (slot, m) in order.slots().iter().enumerate() {
+            params.insert(
+                ParamId::chain_slot(slot).spec().key.to_owned(),
+                f64::from(*m as u8),
+            );
+        }
+        dropped
+    }
+
+    /// Remove the keys a file at schema `version` cannot carry; return them.
+    fn drop_added_after(params: &mut BTreeMap<String, f64>, version: u32) -> Vec<String> {
         let mut dropped = Vec::new();
-        for id in ParamId::added_after(2) {
+        for id in ParamId::added_after(version) {
             let key = id.spec().key;
             if params.remove(key).is_some() {
                 dropped.push(key.to_owned());
@@ -406,12 +439,54 @@ mod tests {
             assert!(CompressorSettings::from_state(&s).bypass);
             assert!(LimiterSettings::from_state(&s).bypass);
             assert_eq!(s.get(ParamId::comp(CompField::Ratio)), 2.0);
-            assert_eq!(s.get(ParamId::CHAIN_ORDER), 0.0);
-            // The same keys in a v3 file are kept.
+            assert_eq!(crate::chain_order(&s), crate::ChainModule::CANONICAL);
+            // The same keys in a v3 file are kept, the order migrated.
             let v3 = v2.replace("\"schema_version\":2", "\"schema_version\":3");
             let loaded = EngineState::from_json(&v3).unwrap();
             assert!(loaded.unknown_keys.is_empty());
             assert!(!CompressorSettings::from_state(&loaded.state).bypass);
+            assert_eq!(
+                crate::chain_order(&loaded.state),
+                crate::ChainOrder::CompThenEq.slots()
+            );
+        }
+
+        /// v3 → v4: both values of `chain.order`, its absence, and v4 keys
+        /// in a v3 file.
+        #[test]
+        fn v3_chain_order_becomes_slots() {
+            for (order, want) in [
+                (Some(0.0), crate::ChainOrder::EqThenComp),
+                (Some(1.0), crate::ChainOrder::CompThenEq),
+                (Some(7.0), crate::ChainOrder::CompThenEq),
+                (None, crate::ChainOrder::EqThenComp),
+            ] {
+                let mut json = r#"{"schema_version":3,"params":{"comp.bypass":0"#.to_owned();
+                if let Some(v) = order {
+                    json.push_str(&format!(r#","chain.order":{v}"#));
+                }
+                json.push_str("}}");
+                let loaded = EngineState::from_json(&json).unwrap();
+                assert!(loaded.unknown_keys.is_empty(), "{json}");
+                assert!(crate::slots_are_unique(&loaded.state));
+                assert_eq!(crate::chain_order(&loaded.state), want.slots(), "{json}");
+                // Written back, the file is v4 and has no chain.order.
+                let out = loaded.state.to_json();
+                assert!(!out.contains("chain.order\""), "{out}");
+                assert_eq!(EngineState::from_json(&out).unwrap().state, loaded.state);
+            }
+            let v3 = r#"{"schema_version":3,"params":{"chain.order":1,"chain.slot1":4}}"#;
+            let loaded = EngineState::from_json(v3).unwrap();
+            assert_eq!(loaded.unknown_keys, ["chain.slot1"]);
+            assert_eq!(
+                crate::chain_order(&loaded.state),
+                crate::ChainOrder::CompThenEq.slots()
+            );
+            // A v4 file keeps its slots, even out of canonical order.
+            let v4 = r#"{"schema_version":4,"params":{"chain.slot1":4,"chain.slot5":0,"chain.order":1}}"#;
+            let loaded = EngineState::from_json(v4).unwrap();
+            assert_eq!(loaded.unknown_keys, ["chain.order"]);
+            assert_eq!(loaded.state.get(ParamId::chain_slot(0)), 4.0);
         }
 
         #[test]

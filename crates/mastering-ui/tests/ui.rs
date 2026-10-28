@@ -4,12 +4,12 @@
 use std::cell::RefCell;
 
 use egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
-use mastering_protocol::{ChainOrder, CompField, EngineState, EqField, FilterType, ParamId};
+use mastering_protocol::{ChainModule, CompField, EngineState, EqField, FilterType, ParamId};
 use mastering_ui::scale::{self, GraphMap};
 use mastering_ui::{
     AnalysisReader, AnalysisView, BASE_H, BASE_W, MIN_SCALE, NodeHit, Page, ParamAccess, UiState,
     card_rects, chain_pages, draw, grip_target, hit_test, node_position, order_after_drag,
-    output_gain_rect, power_rect, read_bands, size_for_scale,
+    output_gain_rect, power_rect, read_bands, read_order, size_for_scale,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -612,40 +612,78 @@ fn dragging_a_card_past_the_other_writes_the_chain_order_only() {
         cards[0].center() + vec2(60.0, 0.0),
     );
     assert!(host.calls().is_empty(), "{:?}", host.calls());
-    // Past the compressor's centre: one edit of the order.
+    // Past the compressor's centre: the EQ and the compressor swap
+    // slots (1 and 3), in one gesture that opens both edits first.
     h.drag(
         &host,
         cards[0].center(),
         cards[1].center() + vec2(10.0, 0.0),
     );
-    let id = ParamId::CHAIN_ORDER;
+    let (s1, s3) = (ParamId::chain_slot(0), ParamId::chain_slot(2));
+    let comp = f64::from(ChainModule::Compressor as u8);
+    let eq = f64::from(ChainModule::Eq as u8);
     assert_eq!(
         host.calls(),
-        vec![Call::Begin(id), Call::Set(id, 1.0), Call::End(id)]
+        vec![
+            Call::Begin(s1),
+            Call::Begin(s3),
+            Call::Set(s1, comp),
+            Call::Set(s3, eq),
+            Call::End(s1),
+            Call::End(s3)
+        ]
     );
     assert_eq!(
-        chain_pages(ChainOrder::from_plain(host.get_plain(id))),
+        chain_pages(&read_order(&host)),
         [Page::Compressor, Page::Eq, Page::Limiter]
+    );
+    // Swapped in place: the dynamic EQ keeps slot 2.
+    assert_eq!(
+        read_order(&host),
+        [
+            ChainModule::Compressor,
+            ChainModule::DynamicEq,
+            ChainModule::Eq,
+            ChainModule::Multiband,
+            ChainModule::Exciter,
+            ChainModule::Imager
+        ]
     );
     // And back, dragging the EQ (now second) to the left.
     host.clear();
     h.drag(&host, cards[1].center(), cards[0].center());
     assert_eq!(
         host.calls(),
-        vec![Call::Begin(id), Call::Set(id, 0.0), Call::End(id)]
+        vec![
+            Call::Begin(s1),
+            Call::Begin(s3),
+            Call::Set(s1, eq),
+            Call::Set(s3, comp),
+            Call::End(s1),
+            Call::End(s3)
+        ]
     );
+    assert_eq!(read_order(&host), ChainModule::CANONICAL);
 }
 
 #[test]
 fn order_after_drag_swaps_past_half_a_card() {
-    use ChainOrder::*;
+    use ChainModule::*;
+    let canon = ChainModule::CANONICAL;
+    let swapped = [Compressor, DynamicEq, Eq, Multiband, Exciter, Imager];
     let half = (card_rects(chain_row())[1].left() - card_rects(chain_row())[0].left()) / 2.0;
-    assert_eq!(order_after_drag(EqThenComp, 0, half - 1.0), EqThenComp);
-    assert_eq!(order_after_drag(EqThenComp, 0, half + 1.0), CompThenEq);
-    assert_eq!(order_after_drag(EqThenComp, 1, -half - 1.0), CompThenEq);
-    assert_eq!(order_after_drag(CompThenEq, 1, -half - 1.0), EqThenComp);
-    assert_eq!(order_after_drag(EqThenComp, 0, -500.0), EqThenComp);
-    assert_eq!(order_after_drag(EqThenComp, 2, -500.0), EqThenComp);
+    assert_eq!(order_after_drag(canon, 0, half - 1.0), canon);
+    assert_eq!(order_after_drag(canon, 0, half + 1.0), swapped);
+    assert_eq!(order_after_drag(canon, 1, -half - 1.0), swapped);
+    assert_eq!(order_after_drag(swapped, 1, -half - 1.0), canon);
+    assert_eq!(order_after_drag(canon, 0, -500.0), canon);
+    assert_eq!(order_after_drag(canon, 2, -500.0), canon);
+    // Other modules keep their slots.
+    let other = [Imager, Compressor, Multiband, Eq, Exciter, DynamicEq];
+    assert_eq!(
+        order_after_drag(other, 0, half + 1.0),
+        [Imager, Eq, Multiband, Compressor, Exciter, DynamicEq]
+    );
 }
 
 #[test]

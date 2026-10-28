@@ -5,7 +5,7 @@
 //! [`ParamAccess`]) or editor state; levels come from the analysis view.
 
 use egui::{Align2, Color32, CornerRadius, Painter, Rect, Sense, Stroke, pos2, vec2};
-use mastering_protocol::{ChainOrder, CompField, LimiterField, ParamId};
+use mastering_protocol::{CHAIN_SLOTS, ChainModule, CompField, LimiterField, ParamId, chain_order};
 
 use crate::mock::MockLayout;
 use crate::paint::{
@@ -351,12 +351,20 @@ impl Page {
     }
 }
 
-/// Modules in signal order: the reorderable pair, then the limiter.
+/// Order of the reorderable section (`chain.slot1`..`chain.slot6`).
+pub type Order = [ChainModule; CHAIN_SLOTS];
+
+/// Modules with a card, in signal order: the EQ and the compressor in
+/// the section's order, then the limiter. The other section modules have
+/// no card yet (ADR 0006, É8).
 #[must_use]
-pub fn chain_pages(order: ChainOrder) -> [Page; 3] {
-    match order {
-        ChainOrder::EqThenComp => [Page::Eq, Page::Compressor, Page::Limiter],
-        ChainOrder::CompThenEq => [Page::Compressor, Page::Eq, Page::Limiter],
+pub fn chain_pages(order: &Order) -> [Page; 3] {
+    let eq_first = order.iter().position(|m| *m == ChainModule::Eq)
+        < order.iter().position(|m| *m == ChainModule::Compressor);
+    if eq_first {
+        [Page::Eq, Page::Compressor, Page::Limiter]
+    } else {
+        [Page::Compressor, Page::Eq, Page::Limiter]
     }
 }
 
@@ -379,20 +387,54 @@ pub fn power_rect(card: Rect) -> Rect {
     Rect::from_center_size(pos2(card.left() + 26.0, card.center().y), vec2(24.0, 24.0))
 }
 
-/// Order a drag of the card in slot `from` (0 or 1) by `dx` points
-/// asks for: the pair swaps once the card's centre passes the other's.
+/// Order a drag of the card in position `from` (0 or 1) by `dx` points
+/// asks for: the EQ and the compressor swap slots once the card's centre
+/// passes the other's; the other modules keep theirs.
 #[must_use]
-pub fn order_after_drag(order: ChainOrder, from: usize, dx: f32) -> ChainOrder {
+pub fn order_after_drag(order: Order, from: usize, dx: f32) -> Order {
     let swap = match from {
         0 => dx > (CARD_W + CARD_GAP) / 2.0,
         1 => dx < -(CARD_W + CARD_GAP) / 2.0,
         _ => false,
     };
-    match (swap, order) {
-        (false, o) => o,
-        (true, ChainOrder::EqThenComp) => ChainOrder::CompThenEq,
-        (true, ChainOrder::CompThenEq) => ChainOrder::EqThenComp,
+    let mut out = order;
+    if swap {
+        for m in &mut out {
+            *m = match *m {
+                ChainModule::Eq => ChainModule::Compressor,
+                ChainModule::Compressor => ChainModule::Eq,
+                other => other,
+            };
+        }
     }
+    out
+}
+
+/// Write the slots that differ between `from` and `to` as one host
+/// gesture: every edit opens before the first value changes, so a host
+/// never records a duplicate on its own.
+fn write_order(params: &dyn ParamAccess, from: &Order, to: &Order) {
+    let changed = (0..CHAIN_SLOTS).filter(|&i| from[i] != to[i]);
+    for i in changed.clone() {
+        params.begin_edit(ParamId::chain_slot(i));
+    }
+    for i in changed.clone() {
+        params.set_plain(ParamId::chain_slot(i), f64::from(to[i] as u8));
+    }
+    for i in changed {
+        params.end_edit(ParamId::chain_slot(i));
+    }
+}
+
+/// The section's order as the host holds it, normalized.
+#[must_use]
+pub fn read_order(params: &dyn ParamAccess) -> Order {
+    let mut s = mastering_protocol::EngineState::default();
+    for i in 0..CHAIN_SLOTS {
+        let id = ParamId::chain_slot(i);
+        s.set(id, params.get_plain(id));
+    }
+    chain_order(&s)
 }
 
 fn subtitle(page: Page, params: &dyn ParamAccess) -> String {
@@ -422,8 +464,8 @@ fn chain(
     st: &mut UiState,
 ) {
     let y = r.center().y;
-    let order = ChainOrder::from_plain(params.get_plain(ParamId::CHAIN_ORDER));
-    let pages = chain_pages(order);
+    let order = read_order(params);
+    let pages = chain_pages(&order);
     let rects = card_rects(r);
     text(
         p,
@@ -492,9 +534,9 @@ fn chain(
         {
             let new = order_after_drag(order, slot, dx);
             if new != order {
-                // One host edit (the order is hidden from the host's
-                // automation; Logic still records it in its undo).
-                set_once(params, ParamId::CHAIN_ORDER, f64::from(new as u8));
+                // One host gesture (the slots are hidden from the host's
+                // automation; Logic still records them in its undo).
+                write_order(params, &order, &new);
             }
         }
         if resp.hovered() && slot < 2 {

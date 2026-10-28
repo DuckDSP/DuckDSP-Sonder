@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use mastering_protocol::{
-    ALL_PARAMS, ChainOrder, EngineState, ModuleId, ParamChange, ParamId, ParamValue, api, catalog,
+    ALL_PARAMS, EngineState, ModuleId, ParamChange, ParamId, ParamValue, api, catalog,
 };
 use rmcp::RoleServer;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -432,7 +432,10 @@ impl SonderServer {
         let state = guard
             .as_ref()
             .map_or_else(EngineState::default, |s| *s.state());
-        let order = ChainOrder::from_plain(state.get(ParamId::CHAIN_ORDER));
+        let order: Vec<&str> = mastering_protocol::chain_order(&state)
+            .iter()
+            .map(|m| m.name())
+            .collect();
         let modules: Vec<Value> = ModuleId::ALL
             .iter()
             .map(|m| {
@@ -445,7 +448,7 @@ impl SonderServer {
             .collect();
         ok(&json!({
             "session_open": guard.is_some(),
-            "chain_order": ChainOrder::NAMES[order as usize],
+            "chain_order": order,
             "signal_flow": api::SIGNAL_FLOW,
             "modules": modules,
         }))

@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "name": "Gentle Glue",
   "author": "DuckDSP",
   "description": "Low-ratio slow compression that holds the mix together, safety limiter at -1 dBTP.",

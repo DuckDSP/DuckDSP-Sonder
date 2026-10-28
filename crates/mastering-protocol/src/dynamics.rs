@@ -1,4 +1,4 @@
-//! Phase 2 parameters: chain order, compressor, true-peak limiter
+//! Phase 2 parameters: compressor, true-peak limiter
 //! (ADR 0004 §3.1).
 //!
 //! Both modules are bypassed by default: a phase 1 project must sound
@@ -8,24 +8,6 @@ use crate::{EngineState, ModuleId, ParamId, ParamKind, ParamSpec, Taper, Unit, i
 
 /// Schema version that introduced every parameter of this file.
 const SINCE: u32 = 3;
-
-/// Order of the reorderable pair. The order is the stored enum value:
-/// never reorder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChainOrder {
-    EqThenComp,
-    CompThenEq,
-}
-
-impl ChainOrder {
-    pub const ALL: [Self; 2] = [Self::EqThenComp, Self::CompThenEq];
-    pub const NAMES: &'static [&'static str] = &["EQ > Comp", "Comp > EQ"];
-
-    #[must_use]
-    pub fn from_plain(plain: f64) -> Self {
-        Self::ALL[index(plain, Self::ALL.len())]
-    }
-}
 
 /// Compressor level detector. Stored enum value: never reorder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,22 +115,6 @@ impl LimiterField {
         Self::TpOversampling,
     ];
 }
-
-pub(crate) const CHAIN_ORDER: ParamSpec = ParamSpec {
-    key: "chain.order",
-    host_id: ids::CHAIN_ORDER,
-    name: "Chain Order",
-    module: ModuleId::Global,
-    unit: Unit::None,
-    kind: ParamKind::Enum {
-        variants: ChainOrder::NAMES,
-        default: ChainOrder::EqThenComp as u32,
-    },
-    smoothing_ms: 10.0,
-    automatable: false,
-    since: SINCE,
-    description: "Order of the EQ and the compressor. Changing it dips the level for 10 ms (fade out, swap, fade in).",
-};
 
 const fn float(min: f64, max: f64, default: f64, taper: Taper) -> ParamKind {
     ParamKind::Float {
@@ -446,7 +412,7 @@ impl LimiterSettings {
 }
 
 /// Variant index of a sanitized plain value; NaN → 0.
-fn index(plain: f64, len: usize) -> usize {
+pub(crate) fn index(plain: f64, len: usize) -> usize {
     if plain.is_nan() {
         return 0;
     }
@@ -462,7 +428,10 @@ mod tests {
 
     #[test]
     fn ids_follow_the_block_rule() {
-        assert_eq!(ParamId::CHAIN_ORDER.spec().host_id, 3);
+        assert_eq!(crate::LEGACY_CHAIN_ORDER.host_id, 3);
+        for n in 0..crate::CHAIN_SLOTS {
+            assert_eq!(ParamId::chain_slot(n).spec().host_id, 4 + n as u32);
+        }
         for f in CompField::ALL {
             let spec = ParamId::comp(f).spec();
             assert_eq!(spec.host_id, 2000 + f as u32, "{}", spec.key);
@@ -482,32 +451,37 @@ mod tests {
         let s = EngineState::default();
         assert!(CompressorSettings::from_state(&s).bypass);
         assert!(LimiterSettings::from_state(&s).bypass);
-        assert_eq!(
-            ChainOrder::from_plain(s.get(ParamId::CHAIN_ORDER)),
-            ChainOrder::EqThenComp
-        );
+        assert_eq!(crate::chain_order(&s), crate::ChainModule::CANONICAL);
     }
 
     #[test]
     fn phase2_params_are_tagged_v3_and_older_ones_are_not() {
+        let slot = |p: &ParamSpec| p.key.starts_with("chain.slot");
         for p in ALL_PARAMS {
-            let new = matches!(p.module, ModuleId::Compressor | ModuleId::Limiter)
-                || p.host_id == ids::CHAIN_ORDER;
+            let new = matches!(p.module, ModuleId::Compressor | ModuleId::Limiter);
             assert_eq!(p.since == 3, new, "{}", p.key);
+            assert_eq!(p.since == 4, slot(p), "{}", p.key);
             assert!((1..=PARAM_SCHEMA_VERSION).contains(&p.since), "{}", p.key);
         }
-        // Only the chain order is not automatable.
+        // Only the chain slots are not automatable.
         for p in ALL_PARAMS {
-            assert_eq!(p.automatable, p.host_id != ids::CHAIN_ORDER, "{}", p.key);
+            assert_eq!(p.automatable, !slot(p), "{}", p.key);
         }
     }
 
     #[test]
     fn enum_names_match_variants() {
-        assert_eq!(ChainOrder::NAMES.len(), ChainOrder::ALL.len());
+        assert_eq!(crate::ChainOrder::NAMES.len(), crate::ChainOrder::ALL.len());
+        assert_eq!(
+            crate::ChainModule::NAMES.len(),
+            crate::ChainModule::ALL.len()
+        );
+        for (i, v) in crate::ChainModule::ALL.iter().enumerate() {
+            assert_eq!(*v as usize, i);
+        }
         assert_eq!(Detection::NAMES.len(), Detection::ALL.len());
         assert_eq!(TpOversampling::NAMES.len(), TpOversampling::ALL.len());
-        for (i, v) in ChainOrder::ALL.iter().enumerate() {
+        for (i, v) in crate::ChainOrder::ALL.iter().enumerate() {
             assert_eq!(*v as usize, i);
         }
         for (i, v) in Detection::ALL.iter().enumerate() {

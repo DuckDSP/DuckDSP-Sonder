@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use mastering_analysis::AnalysisShared;
 use mastering_protocol::{
-    CompField, EngineState, EqField, LimiterField, PARAM_SCHEMA_VERSION, ParamId, ids,
+    CHAIN_SLOTS, ChainOrder, CompField, EngineState, EqField, LimiterField, PARAM_SCHEMA_VERSION,
+    ParamId, ids,
 };
 use truce::core::custom_state::{PersistField, StateCursor, StateField};
 use truce::params::FloatParamReadF64;
@@ -126,7 +127,8 @@ pub enum SlopeParam {
     Db48,
 }
 
-/// EQ / compressor order, in protocol order.
+/// Schema 3 EQ / compressor order, in protocol order (retired, read on
+/// migration only).
 #[derive(ParamEnum)]
 pub enum ChainOrderParam {
     #[name = "EQ > Comp"]
@@ -153,16 +155,53 @@ pub enum TpOversamplingParam {
     X8,
 }
 
-/// Chain order (ADR 0004 §3.1), host id 3.
+/// Reorderable module, in protocol order (`ChainModule`).
+#[derive(ParamEnum)]
+pub enum ChainModuleParam {
+    #[name = "EQ"]
+    Eq,
+    #[name = "Dynamic EQ"]
+    DynamicEq,
+    #[name = "Compressor"]
+    Compressor,
+    #[name = "Multiband"]
+    Multiband,
+    #[name = "Imager"]
+    Imager,
+    #[name = "Exciter"]
+    Exciter,
+}
+
+/// Schema 3 chain order (ADR 0004 §3.1), host id 3. Retired in schema 4
+/// (ADR 0006 §3.1) and not a protocol parameter any more, but still
+/// declared, hidden: a Logic project saved in schema 3 hands its value
+/// back, and [`SonderParams::migrate_loaded_state`] turns it into slots.
+/// Nothing writes it in this version.
 #[derive(Params)]
 pub struct ChainParams {
-    /// Not automatable: reordering is an edit, and it dips the level
-    /// while it happens. truce's derive has no "not automatable" flag
-    /// on its own (no flag means automatable), so the parameter is
-    /// hidden from the host's lists: Sonder's own UI sets it, the host
-    /// still saves it with the project.
     #[param(id = 0, name = "Chain Order", default = 0, flags = "hidden")]
     pub order: EnumParam<ChainOrderParam>,
+}
+
+/// Chain slots (ADR 0006 §3.1), host ids 4 to 9. Not automatable:
+/// reordering is an edit, and it dips the level while it happens.
+/// truce's derive has no "not automatable" flag on its own (no flag
+/// means automatable), so they are hidden from the host's lists:
+/// Sonder's own UI sets them, the host still saves them with the project.
+#[derive(Params)]
+pub struct ChainSlotParams {
+    #[param(id = 0, name = "Chain Slot 1", default = 0, flags = "hidden")]
+    pub slot1: EnumParam<ChainModuleParam>,
+    #[param(id = 1, name = "Chain Slot 2", default = 1, flags = "hidden")]
+    pub slot2: EnumParam<ChainModuleParam>,
+    #[param(id = 2, name = "Chain Slot 3", default = 2, flags = "hidden")]
+    pub slot3: EnumParam<ChainModuleParam>,
+    #[param(id = 3, name = "Chain Slot 4", default = 3, flags = "hidden")]
+    pub slot4: EnumParam<ChainModuleParam>,
+    #[param(id = 4, name = "Chain Slot 5", default = 5, flags = "hidden")]
+    pub slot5: EnumParam<ChainModuleParam>,
+    #[param(id = 5, name = "Chain Slot 6", default = 4, flags = "hidden")]
+    pub slot6: EnumParam<ChainModuleParam>,
 }
 
 /// Compressor (ADR 0004 §3.1). Local ids are the protocol's field
@@ -696,6 +735,9 @@ pub struct SonderParams {
     pub comp: CompressorParams,
     #[nested(base = 3000)]
     pub limiter: LimiterParams,
+    /// Phase 4 (ADR 0006): after the limiter, in protocol order.
+    #[nested(base = 4)]
+    pub slots: ChainSlotParams,
 
     /// Saved with the host state so a later protocol version can
     /// migrate projects written by this one (see [`SchemaVersionCell`]).
@@ -727,7 +769,7 @@ pub(crate) use SonderParamsParamId as P;
 const _: () = assert!(ids::OUTPUT_GAIN == 1 && ids::GLOBAL_BYPASS == 2);
 const _: () = assert!(ids::EQ_BYPASS == 100);
 const _: () = {
-    assert!(ids::CHAIN_ORDER == 3);
+    assert!(ids::CHAIN_ORDER == 3 && ids::CHAIN_SLOT_BASE == 4 && CHAIN_SLOTS == 6);
     assert!(ids::COMP_BASE == 2000 && ids::LIMITER_BASE == 3000);
     // Local ids inside the compressor and limiter structs are the
     // protocol's field offsets.
@@ -793,6 +835,22 @@ impl SonderParams {
             let spec = id.spec();
             self.set_plain(spec.host_id, spec.kind.default_plain());
         }
+        if v < 4 {
+            // Schema 3 kept the order in `chain.order`; older versions
+            // had no order (EQ then compressor). The retired parameter
+            // goes back to its default once read, so a later load of an
+            // older project cannot pick up a stale value.
+            let legacy = if v >= 3 {
+                ChainOrder::from_plain(f64::from(self.chain.order.index()))
+            } else {
+                ChainOrder::EqThenComp
+            };
+            for (slot, m) in legacy.slots().iter().enumerate() {
+                let host_id = ParamId::chain_slot(slot).spec().host_id;
+                self.set_plain(host_id, f64::from(*m as u8));
+            }
+            self.set_plain(ids::CHAIN_ORDER, 0.0);
+        }
         for ev in events.iter() {
             if let EventBody::ParamChange { id, value } = ev.body {
                 self.set_plain(id, value);
@@ -836,7 +894,6 @@ impl SonderParams {
             0 => band1, 1 => band2, 2 => band3, 3 => band4,
             4 => band5, 5 => band6, 6 => band7, 7 => band8,
         );
-        s.set(ParamId::CHAIN_ORDER, f64::from(self.chain.order.index()));
         let c = &self.comp;
         for (field, value) in [
             (CompField::Bypass, f64::from(u8::from(c.bypass.value()))),
@@ -870,6 +927,13 @@ impl SonderParams {
             ),
         ] {
             s.set(ParamId::limiter(field), value);
+        }
+        let c = &self.slots;
+        for (slot, p) in [&c.slot1, &c.slot2, &c.slot3, &c.slot4, &c.slot5, &c.slot6]
+            .into_iter()
+            .enumerate()
+        {
+            s.set(ParamId::chain_slot(slot), f64::from(p.index()));
         }
         s
     }

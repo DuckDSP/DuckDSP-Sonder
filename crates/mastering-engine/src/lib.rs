@@ -4,11 +4,14 @@
 //! adapter, the offline renderer and later the agent all go through it.
 //! The engine knows nothing of truce, files or GUI.
 //!
-//! Chain (ADR 0004 §3.5): the EQ and the compressor in the order of
-//! `chain.order`, the true-peak limiter, then the output gain, wrapped by
-//! the global bypass (a crossfade between the chain output and the dry
-//! input, delayed by the chain latency). Changing the order fades the
-//! pair's output out (5 ms), swaps, and fades it back in.
+//! Chain (ADR 0004 §3.5, ADR 0006 §3.4): the reorderable section (the
+//! modules of `chain.slot1`..`chain.slot6`, see
+//! [`mastering_protocol::chain_order`]), the true-peak limiter, then the
+//! output gain, wrapped by the global bypass (a crossfade between the
+//! chain output and the dry input, delayed by the chain latency).
+//! Changing the order fades the section's output out (5 ms), swaps, and
+//! fades it back in. Modules not built yet (phase 4 steps to come) are
+//! skipped: their slots only order the others.
 //!
 //! Output gain (ADR 0004 §3.4, option B): after the limiter, capped at
 //! 0 dB while the limiter is on, so the ceiling holds at the output.
@@ -34,9 +37,13 @@ use mastering_dsp::{
     Compressor, GainStage, ParametricEq, StereoProcessor, TruePeakDetector, TruePeakLimiter,
 };
 use mastering_protocol::{
-    ChainOrder, CompressorSettings, EQ_BAND_COUNT, EngineState, EqBand, GLOBAL_BYPASS,
-    LimiterField, LimiterSettings, ModuleId, ParamId, TpOversampling, ids,
+    CHAIN_SLOTS, ChainModule, CompressorSettings, EQ_BAND_COUNT, EngineState, EqBand,
+    GLOBAL_BYPASS, LimiterField, LimiterSettings, ModuleId, ParamId, TpOversampling, chain_order,
+    ids,
 };
+
+/// Order of the reorderable section.
+type Order = [ChainModule; CHAIN_SLOTS];
 
 /// Length of each half of the order change: fade out, swap, fade in.
 pub const ORDER_FADE_MS: f64 = 5.0;
@@ -51,12 +58,12 @@ pub struct Engine {
     comp: Compressor,
     limiter: TruePeakLimiter,
     output: GainStage,
-    /// Order the pair runs in now.
-    order: ChainOrder,
+    /// Order the section runs in now.
+    order: Order,
     /// Order asked for; reached at the bottom of the fade.
-    desired_order: ChainOrder,
-    /// Gain on the pair's output: 1 normally, ramps to 0 and back around
-    /// an order change.
+    desired_order: Order,
+    /// Gain on the section's output: 1 normally, ramps to 0 and back
+    /// around an order change.
     order_fade: LinearSmoother,
     /// 1.0 = chain output, 0.0 = global bypass (dry input).
     wet: LinearSmoother,
@@ -236,7 +243,7 @@ impl Engine {
     #[must_use]
     pub fn new() -> Self {
         let current = EngineState::default();
-        let order = ChainOrder::from_plain(current.get(ParamId::CHAIN_ORDER));
+        let order = chain_order(&current);
         let mut e = Self {
             eq: ParametricEq::new(),
             comp: Compressor::new(),
@@ -326,8 +333,9 @@ impl Engine {
         let v = self.current.get(id);
         let spec = id.spec();
         match spec.module {
-            ModuleId::Global if spec.host_id == ids::CHAIN_ORDER => {
-                self.set_order(ChainOrder::from_plain(v));
+            ModuleId::Global if id != ParamId::GLOBAL_BYPASS => {
+                // A chain slot.
+                self.set_order(chain_order(&self.current));
             }
             ModuleId::Global => self.wet.set_target(wet_for(v)),
             ModuleId::Compressor => self
@@ -361,7 +369,7 @@ impl Engine {
             self.eq.snap(&bands, c.get(ParamId::EQ_BYPASS) >= 0.5);
             self.comp.snap(&CompressorSettings::from_state(c));
             self.limiter.snap(&LimiterSettings::from_state(c));
-            self.order = ChainOrder::from_plain(c.get(ParamId::CHAIN_ORDER));
+            self.order = chain_order(c);
             self.desired_order = self.order;
             self.order_fade.snap(1.0);
             self.output.snap(output_gain_db(c), false);
@@ -475,10 +483,10 @@ impl Engine {
         self.ctrl_delay.fill(k[0], w);
     }
 
-    /// Ask for an order of the pair. A change fades the pair out, swaps
+    /// Ask for an order of the section. A change fades it out, swaps
     /// it at silence and fades it back in; asking for the running order
     /// during the fade out cancels the swap.
-    fn set_order(&mut self, order: ChainOrder) {
+    fn set_order(&mut self, order: Order) {
         self.desired_order = order;
         let target = if order == self.order { 1.0 } else { 0.0 };
         self.order_fade.set_target(target);
@@ -500,7 +508,7 @@ impl Engine {
             } else {
                 n
             };
-            self.run_pair(&mut left[pos..end], &mut right[pos..end]);
+            self.run_section(&mut left[pos..end], &mut right[pos..end]);
             pos = end;
         }
         self.limiter.process(left, right);
@@ -510,20 +518,21 @@ impl Engine {
             .max(self.limiter.gain_reduction_db());
     }
 
-    fn run_pair(&mut self, left: &mut [f32], right: &mut [f32]) {
-        match self.order {
-            ChainOrder::EqThenComp => {
-                self.eq.process(left, right);
-                self.comp.process(left, right);
-            }
-            ChainOrder::CompThenEq => {
-                self.comp.process(left, right);
-                self.eq.process(left, right);
+    fn run_section(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for m in self.order {
+            match m {
+                ChainModule::Eq => self.eq.process(left, right),
+                ChainModule::Compressor => self.comp.process(left, right),
+                // Not built yet (ADR 0006, É3 to É6).
+                ChainModule::DynamicEq
+                | ChainModule::Multiband
+                | ChainModule::Imager
+                | ChainModule::Exciter => {}
             }
         }
         self.meters.comp_gr_db = self.meters.comp_gr_db.max(self.comp.gain_reduction_db());
         if !self.order_fade.is_ramping() && self.order_fade.current() == 1.0 {
-            return; // No change running: pair output untouched.
+            return; // No change running: section output untouched.
         }
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             #[allow(clippy::cast_possible_truncation)]

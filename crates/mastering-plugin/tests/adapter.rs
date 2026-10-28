@@ -20,7 +20,18 @@ const SR: f64 = 48_000.0;
 #[test]
 fn host_params_match_protocol() {
     let plugin = Plugin::create();
-    let infos = plugin.params().param_infos();
+    let all = plugin.params().param_infos();
+    // The retired schema 3 order stays declared, hidden, for migration
+    // only (ADR 0006 §3.1).
+    let legacy = &mastering_protocol::LEGACY_CHAIN_ORDER;
+    let old = all
+        .iter()
+        .find(|i| i.id == legacy.host_id)
+        .expect("chain.order declared");
+    assert!(old.flags.contains(ParamFlags::HIDDEN));
+    assert!(!old.flags.contains(ParamFlags::AUTOMATABLE));
+    assert_eq!(old.name, legacy.name);
+    let infos: Vec<_> = all.iter().filter(|i| i.id != legacy.host_id).collect();
     let specs = mirrored_specs();
     assert_eq!(specs.len(), PARAM_COUNT);
     assert_eq!(
@@ -222,6 +233,93 @@ fn phase1_state(output_gain: f64) -> Vec<u8> {
     )
 }
 
+/// A state as a schema 3 build wrote it: every v3 parameter at its
+/// default except the compressor (on) and `chain.order`.
+fn phase3_state(chain_order: f64) -> Vec<u8> {
+    use mastering_protocol::CompField;
+    let mut ids: Vec<u32> = ParamId::all()
+        .map(|id| id.spec())
+        .filter(|s| s.since <= 3)
+        .map(|s| s.host_id)
+        .collect();
+    ids.push(mastering_protocol::LEGACY_CHAIN_ORDER.host_id);
+    let comp = ParamId::comp(CompField::Bypass).spec().host_id;
+    let values: Vec<f64> = ids
+        .iter()
+        .map(|&id| {
+            if id == mastering_protocol::LEGACY_CHAIN_ORDER.host_id {
+                chain_order
+            } else if id == comp {
+                0.0
+            } else {
+                mastering_protocol::find_by_host_id(id)
+                    .unwrap()
+                    .kind
+                    .default_plain()
+            }
+        })
+        .collect();
+    let mut persist = Vec::new();
+    persist.extend_from_slice(&1u32.to_le_bytes());
+    let key = b"schema_version";
+    persist.extend_from_slice(&(key.len() as u32).to_le_bytes());
+    persist.extend_from_slice(key);
+    persist.extend_from_slice(&8u32.to_le_bytes());
+    persist.extend_from_slice(&3u32.to_le_bytes());
+    persist.extend_from_slice(&1.0f32.to_bits().to_le_bytes());
+    truce_core::state::serialize_state(
+        truce_core::state::hash_plugin_id(Plugin::info().clap_id),
+        &ids,
+        &values,
+        &[],
+        &persist,
+    )
+}
+
+/// ADR 0006 §3.1: a schema 3 project's `chain.order` becomes the slots,
+/// whatever the instance held before the load; the retired parameter
+/// goes back to 0 once read, so an older project loaded next does not
+/// pick it up.
+#[test]
+fn phase3_chain_order_migrates_to_slots() {
+    use mastering_protocol::{ChainModule, ChainOrder, CompField, chain_order};
+
+    for (legacy, want) in [(1.0, ChainOrder::CompThenEq), (0.0, ChainOrder::EqThenComp)] {
+        let mut plugin = Plugin::create();
+        let params = plugin.params();
+        // The instance had another order before the load.
+        params.set_plain(
+            ParamId::chain_slot(0).spec().host_id,
+            ChainModule::Imager as u8 as f64,
+        );
+        params.set_plain(ParamId::chain_slot(4).spec().host_id, 0.0);
+        truce_core::state::restore_plugin(&mut plugin, &phase3_state(legacy))
+            .expect("phase 3 state loads");
+        let params = plugin.params();
+        assert_eq!(params.schema_version.get(), 3);
+        assert!(params.migrate_loaded_state(&EventList::default()));
+        let state = params.to_state();
+        assert_eq!(chain_order(&state), want.slots(), "chain.order {legacy}");
+        assert!(mastering_protocol::slots_are_unique(&state));
+        assert_eq!(
+            state.get(ParamId::comp(CompField::Bypass)),
+            0.0,
+            "v3 values kept"
+        );
+        assert_eq!(
+            params.get_plain(mastering_protocol::LEGACY_CHAIN_ORDER.host_id),
+            Some(0.0)
+        );
+        // A phase 1 project loaded next gets the default order.
+        truce_core::state::restore_plugin(&mut plugin, &phase1_state(0.0)).unwrap();
+        assert!(plugin.params().migrate_loaded_state(&EventList::default()));
+        assert_eq!(
+            chain_order(&plugin.params().to_state()),
+            ChainModule::CANONICAL
+        );
+    }
+}
+
 /// ADR 0004 §3.1 (B1): truce leaves ids absent from a loaded state at
 /// their current value. A phase 1 project loaded into an instance whose
 /// compressor and limiter are on must turn them off, and every other
@@ -238,7 +336,8 @@ fn phase1_state_turns_new_modules_off() {
         (ParamId::comp(CompField::Ratio), 6.0),
         (ParamId::limiter(LimiterField::Bypass), 0.0),
         (ParamId::limiter(LimiterField::Ceiling), -3.0),
-        (ParamId::CHAIN_ORDER, 1.0),
+        (ParamId::chain_slot(0), 4.0),
+        (ParamId::chain_slot(4), 0.0),
     ] {
         params.set_plain(id.spec().host_id, v);
     }
@@ -567,7 +666,8 @@ fn busy_changes_v3() -> Vec<(usize, ParamId, f64)> {
         (0, ParamId::limiter(LimiterField::Input), 9.0),
         (4096, ParamId::OUTPUT_GAIN, 4.0),
         (8192, ParamId::limiter(LimiterField::TpOversampling), 1.0),
-        (12_288, ParamId::CHAIN_ORDER, 1.0),
+        (12_288, ParamId::chain_slot(0), 2.0),
+        (12_288, ParamId::chain_slot(2), 0.0),
         (16_384, ParamId::limiter(LimiterField::Ceiling), -3.0),
         (20_480, ParamId::comp(CompField::Bypass), 1.0),
         (24_576, ParamId::limiter(LimiterField::Bypass), 1.0),
@@ -1032,7 +1132,8 @@ mod realtime {
                     s.wait_ms(50);
                     s.set_param(id(ParamId::limiter(LimiterField::Bypass)), 0.0);
                     s.wait_ms(50);
-                    s.set_param(id(ParamId::CHAIN_ORDER), 1.0);
+                    s.set_param(id(ParamId::chain_slot(0)), 2.0);
+                    s.set_param(id(ParamId::chain_slot(2)), 0.0);
                 })
                 .run()
         });
