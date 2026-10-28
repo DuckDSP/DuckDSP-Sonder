@@ -8,10 +8,14 @@
 //! Design: `docs/decisions/0002-phase1-decoupage-et-interfaces.md`, §3.1,
 //! and `docs/decisions/0004-phase2-decoupage-et-interfaces.md`, §3.1.
 
+pub mod api;
 pub mod dynamics;
 pub mod eq;
 pub mod state;
 
+pub use api::{
+    AppliedChange, Catalog, ChangeError, ParamChange, ParamValue, apply_changes, catalog, diff,
+};
 pub use dynamics::{
     COMP_PARAMS, ChainOrder, CompField, CompressorSettings, Detection, LIMITER_PARAMS,
     LimiterField, LimiterSettings, TpOversampling,
@@ -224,7 +228,7 @@ pub const OUTPUT_GAIN: ParamSpec = ParamSpec {
     smoothing_ms: 20.0,
     automatable: true,
     since: 1,
-    description: "Broadband gain applied at the output, in dB.",
+    description: "Broadband gain at the very end of the chain, after the limiter, in dB. Capped at 0 dB while the limiter is on, so the ceiling holds.",
 };
 
 pub const GLOBAL_BYPASS: ParamSpec = ParamSpec {
