@@ -7,9 +7,26 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The MCP server binary (ADR 0005 É6). Off by default: the library has
+# no async runtime and no MCP dependency.
+mcp = ["dep:rmcp", "dep:tokio"]
+
+[[bin]]
+name = "sonder-mcp"
+path = "src/bin/sonder-mcp.rs"
+required-features = ["mcp"]
+
 [dependencies]
 mastering-protocol = { workspace = true, features = ["serde"] }
 mastering-analysis = { workspace = true, features = ["serde"] }
+mastering-engine = { workspace = true }
 mastering-renderer = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+rmcp = { workspace = true, optional = true, features = ["server", "macros", "transport-io"] }
+tokio = { workspace = true, optional = true, features = ["rt", "macros", "io-std"] }
+
+[[test]]
+name = "mcp_stdio"
+required-features = ["mcp"]
