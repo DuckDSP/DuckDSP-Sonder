@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Phase 2 validation in Logic (ADR 0004 É8). Logic steps are manual: see
-# docs/phase2-logic-checklist.md.
+# Phase 2 validation in Logic (ADR 0004 É8, extended in É12). Logic steps
+# are manual: see docs/phase2-logic-checklist.md.
 #
 #   scripts/phase2-validation.sh prepare   build the tools, write the test
 #                                          signal and the offline references
@@ -15,7 +15,16 @@ DIR="validation-logs/phase2"
 BOUNCES="$DIR/bounces"
 BIN="target/release"
 STATES="crates/mastering-tests/corpus/states"
+PRESETS="crates/mastering-ui/factory-presets"
 CEILING=-1.0
+# É12 thresholds (coordinator, 28/10): offline bounces bit exact, real-time
+# bounces within -120 dBFS. Automation is sample accurate to within 31
+# samples early (ADR 0002 §3.5), so its bounce is held to -60 dBFS.
+EXACT=-200
+REALTIME=-120
+AUTOMATION=-60
+# Comp bypass automated on at bar 4 (6 s at 120 BPM, 48 kHz).
+AUTO_FRAME=288000
 
 build() {
     cargo build --release -p mastering-renderer --bins >"$DIR/build.log" 2>&1 || {
@@ -34,6 +43,13 @@ prepare() {
         --state "$STATES/phase1-reference.json" || exit 1
     "$BIN/sonder-render" "$DIR/noise.wav" "$DIR/ref-limiter.wav" \
         --state "$STATES/logic-limiter.json" || exit 1
+    # É12: factory presets as Logic loads them, and an automated bypass.
+    "$BIN/sonder-render" "$DIR/noise.wav" "$DIR/ref-loud.wav" \
+        --state "$PRESETS/04-loud-modern.json" || exit 1
+    "$BIN/sonder-render" "$DIR/noise.wav" "$DIR/ref-glue.wav" \
+        --state "$PRESETS/02-gentle-glue.json" || exit 1
+    "$BIN/sonder-render" "$DIR/noise.wav" "$DIR/ref-glue-auto.wav" \
+        --state "$PRESETS/02-gentle-glue.json" --set "$AUTO_FRAME:comp.bypass=1" || exit 1
     echo "Test signal: $DIR/noise.wav"
     echo "Put Logic's bounces in: $BOUNCES/"
 }
@@ -90,6 +106,13 @@ check() {
     compare phase1-reopened "$DIR/ref-phase1.wav" "$BOUNCES/phase1-reopened.wav" -90
     compare limiter "$DIR/ref-limiter.wav" "$BOUNCES/logic-limiter.wav" -90
     true_peak "$BOUNCES/logic-limiter.wav"
+    # É12.
+    compare loud-offline "$DIR/ref-loud.wav" "$BOUNCES/loud-offline.wav" "$EXACT"
+    compare loud-realtime "$DIR/ref-loud.wav" "$BOUNCES/loud-realtime.wav" "$REALTIME"
+    compare glue-reopened "$DIR/ref-glue.wav" "$BOUNCES/glue-reopened.wav" "$EXACT"
+    compare automation "$DIR/ref-glue-auto.wav" "$BOUNCES/glue-auto.wav" "$AUTOMATION"
+    echo "== loudness of the Loud & Modern reference (compare with Logic's Loudness Meter: ±0.1 LU, TP +0.2/-0.4 dB)"
+    "$BIN/sonder-measure" "$DIR/ref-loud.wav" | grep -E "integrated|true peak" | sed 's/^/   /'
     return $status
 }
 
