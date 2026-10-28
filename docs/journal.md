@@ -291,3 +291,9 @@
   - Lectures : réduction de gain actuelle et maximale sur l'historique, true peak de sortie depuis la dernière remise à zéro.
   - Les anciennes lignes de réglages (`panels.rs`) sont supprimées. La carte du limiteur affiche « −1.0 dBTP » pour ne plus chevaucher « fixed ».
   - Coût d'une frame : limiteur 96 µs (80 avant), EQ et compresseur inchangés. Corpus strict inchangé.
+
+- É11b : A/B et annuler / rétablir de l'éditeur.
+  - En-tête comme dans la maquette : A | B, copie vers l'autre emplacement (A→B ou B→A), Undo, Redo (grisés quand vides).
+  - A/B : la première bascule vers B part d'une copie de A ; chaque bascule restaure l'autre emplacement au bit près, en un seul geste hôte. Test : résidu d'une sinusoïde autour d'une bascule Init ↔ chaque preset d'usine, au moins 10 fois sous celui d'une bascule sans lissage (marge mesurée : environ 100×).
+  - Deux historiques (amendement de l'ADR 0004, point 11) : Logic fait foi pour Cmd+Z ; les boutons de l'éditeur utilisent une pile propre (100 pas) qui n'enregistre que les gestes de l'éditeur et ne remet que les paramètres changés par le geste (l'automation n'est pas touchée).
+  - L'en-tête est dessiné dans son propre maillage (clip), ce qui limite le coût des nouveaux boutons. Coût d'une frame sous callgrind : EQ 1,39 M instructions (1,27 M avant), compresseur 1,41 M (1,26 M). Corpus strict inchangé.

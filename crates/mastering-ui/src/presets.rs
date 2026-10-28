@@ -94,8 +94,13 @@ pub fn same_setting(a: &EngineState, b: &EngineState) -> bool {
 /// Apply a whole state as one gesture: every parameter that changes is
 /// begun, set, then ended together, so the host records one edit.
 pub fn apply_state(params: &dyn ParamAccess, state: &EngineState) {
+    apply_where(params, state, |_| true);
+}
+
+/// [`apply_state`] restricted to the parameters `keep` accepts.
+pub fn apply_where(params: &dyn ParamAccess, state: &EngineState, keep: impl Fn(ParamId) -> bool) {
     let changed: Vec<ParamId> = ParamId::all()
-        .filter(|&id| params.get_plain(id) != state.get(id))
+        .filter(|&id| keep(id) && params.get_plain(id) != state.get(id))
         .collect();
     for &id in &changed {
         params.begin_edit(id);

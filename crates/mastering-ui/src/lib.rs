@@ -20,6 +20,7 @@ mod panels;
 pub mod presets;
 pub mod scale;
 mod shell;
+pub mod snapshots;
 pub mod theme;
 
 pub use analysis::{
@@ -144,6 +145,10 @@ pub struct UiState {
     pub presets: PresetLibrary,
     /// Header preset browser, last frame: previous, name, next.
     pub(crate) browser: [egui::Rect; 3],
+    /// A/B slots and the editor's undo / redo.
+    pub snapshots: snapshots::Snapshots,
+    /// Header A/B, copy, undo and redo buttons, last frame.
+    pub(crate) header_buttons: [egui::Rect; 4],
 }
 
 impl UiState {
@@ -235,6 +240,12 @@ impl UiState {
         self.browser
     }
 
+    /// Header A/B, copy, undo and redo buttons of the last frame.
+    #[must_use]
+    pub fn header_button_rects(&self) -> [egui::Rect; 4] {
+        self.header_buttons
+    }
+
     /// Message currently shown on the graph, if any.
     #[must_use]
     pub fn notice(&self) -> Option<&str> {
@@ -271,6 +282,8 @@ impl Default for UiState {
             notice: None,
             presets: PresetLibrary::default(),
             browser: [egui::Rect::NOTHING; 3],
+            snapshots: snapshots::Snapshots::default(),
+            header_buttons: [egui::Rect::NOTHING; 4],
         }
     }
 }
@@ -305,6 +318,8 @@ pub(crate) fn set_once(params: &dyn ParamAccess, id: ParamId, plain: f64) {
 struct Tracked<'a> {
     inner: &'a dyn ParamAccess,
     open: std::cell::RefCell<Vec<ParamId>>,
+    /// A gesture began this frame.
+    touched: std::cell::Cell<bool>,
 }
 
 impl ParamAccess for Tracked<'_> {
@@ -312,6 +327,7 @@ impl ParamAccess for Tracked<'_> {
         self.inner.get_plain(id)
     }
     fn begin_edit(&self, id: ParamId) {
+        self.touched.set(true);
         self.open.borrow_mut().push(id);
         self.inner.begin_edit(id);
     }
@@ -350,6 +366,7 @@ pub fn draw(
     let tracked = Tracked {
         inner: host,
         open: std::cell::RefCell::new(std::mem::take(&mut st.open_edits)),
+        touched: std::cell::Cell::new(false),
     };
     let params: &dyn ParamAccess = &tracked;
     st.controls.clear();
@@ -357,12 +374,19 @@ pub fn draw(
     follow_window_size(ui, params, st);
     shell::draw(ui, params, analysis, st);
     draw_grip(ui, params, st);
+    if tracked.touched.get() {
+        st.snapshots.touch();
+    }
     st.open_edits = tracked.open.into_inner();
     if !st.open_edits.is_empty() && !ui.input(|i| i.pointer.any_down()) {
         // A gesture whose release never reached its widget (the window
         // closed or lost the pointer mid-drag): end it.
         st.net_ends += 1;
         st.end_open_edits(host);
+    }
+    if st.open_edits.is_empty() {
+        // Between gestures: record the last one as an undo step.
+        st.snapshots.settle(&presets::read_state(host));
     }
     if analysis.spectrum.is_some() {
         // The analyser moves: about 60 frames per second while shown.

@@ -1278,3 +1278,91 @@ fn user_presets_save_load_and_survive_a_bad_file() {
     assert_eq!(lib.label(&host.state.borrow()), "Bus/Master");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every call is a begin, then every set, then every end (or nothing).
+fn assert_one_gesture(calls: &[Call]) {
+    let n = calls.len() / 3;
+    assert_eq!(calls.len(), 3 * n, "{calls:?}");
+    assert!(
+        calls[..n].iter().all(|c| matches!(c, Call::Begin(_))),
+        "{calls:?}"
+    );
+    assert!(
+        calls[n..2 * n].iter().all(|c| matches!(c, Call::Set(..))),
+        "{calls:?}"
+    );
+    assert!(
+        calls[2 * n..].iter().all(|c| matches!(c, Call::End(_))),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn undo_and_redo_restore_editor_gestures_only() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let [_, _, undo, redo] = h.st.header_button_rects();
+    let comp = ParamId::comp(CompField::Bypass);
+    let power = power_rect(card_rects(chain_row())[1]).center();
+    h.click(&host, power);
+    assert_eq!(host.get_plain(comp), 0.0);
+    // Automation is not an editor gesture: not recorded, not undone.
+    host.state.borrow_mut().set(ParamId::OUTPUT_GAIN, -2.0);
+    h.idle(&host, 2);
+    assert!(h.st.snapshots.can_undo() && !h.st.snapshots.can_redo());
+
+    host.clear();
+    h.click(&host, undo.center());
+    assert_eq!(host.get_plain(comp), 1.0);
+    assert_eq!(
+        host.get_plain(ParamId::OUTPUT_GAIN),
+        -2.0,
+        "only the gesture is undone"
+    );
+    assert_one_gesture(&host.calls());
+    assert!(!h.st.snapshots.can_undo() && h.st.snapshots.can_redo());
+
+    h.click(&host, redo.center());
+    assert_eq!(host.get_plain(comp), 0.0);
+    // A new gesture clears the redo stack.
+    h.click(&host, undo.center());
+    h.click(&host, power);
+    assert!(!h.st.snapshots.can_redo());
+}
+
+#[test]
+fn ab_switches_restore_each_slot_exactly() {
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let [ab, copy, undo, _] = h.st.header_button_rects();
+    let a = *host.state.borrow();
+
+    // First switch: B starts as a copy of A, nothing to send.
+    host.clear();
+    h.click(&host, ab.center());
+    assert!(h.st.snapshots.b_live());
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+
+    h.click(&host, power_rect(card_rects(chain_row())[2]).center());
+    let b = *host.state.borrow();
+    assert_ne!(a, b);
+
+    host.clear();
+    h.click(&host, ab.center());
+    assert_eq!(*host.state.borrow(), a, "back to A, bit for bit");
+    assert_one_gesture(&host.calls());
+    h.click(&host, ab.center());
+    assert_eq!(*host.state.borrow(), b);
+
+    // B→A, then A is B.
+    h.click(&host, copy.center());
+    h.click(&host, ab.center());
+    assert_eq!(*host.state.borrow(), b);
+    assert!(!h.st.snapshots.b_live());
+    // A switch is an undo step.
+    h.click(&host, undo.center());
+    h.idle(&host, 1);
+    assert!(h.st.snapshots.can_redo());
+}
