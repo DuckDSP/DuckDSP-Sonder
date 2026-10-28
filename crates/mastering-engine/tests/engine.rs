@@ -286,3 +286,57 @@ fn inactive_phase2_modules_leave_the_phase1_output_untouched() {
     assert_eq!(e.latency_samples() as usize, latency_for(SR));
     assert_eq!(e.state().get(ParamId::comp(CompField::Ratio)), 2.0);
 }
+
+/// ADR 0006 É3: with every band off (the default), dynamic EQ settings
+/// leave the output untouched, bit for bit; with bands on, the module
+/// runs in its slot, and the output does not depend on block size.
+#[test]
+fn dynamic_eq_is_neutral_off_and_runs_in_its_slot() {
+    use mastering_protocol::{ChainModule, DynEqField};
+
+    let input = signal(20_000);
+    let base = busy_state();
+    let mut off = base;
+    for b in 0..mastering_protocol::DYN_EQ_BAND_COUNT {
+        off.set(ParamId::dyn_eq(b, DynEqField::Threshold), -60.0);
+        off.set(ParamId::dyn_eq(b, DynEqField::Range), 12.0);
+    }
+    let events = automation();
+    let want = render(&mut engine_with(&base, 512), &input, 512, &events);
+    let mut moving = events.clone();
+    moving.push((5_000, ParamId::dyn_eq(1, DynEqField::Ratio), 8.0));
+    moving.push((6_000, ParamId::DYN_EQ_BYPASS, 1.0));
+    moving.sort_by_key(|e| e.0);
+    assert_eq!(
+        render(&mut engine_with(&off, 512), &input, 512, &moving),
+        want
+    );
+
+    // Band 1 cuts the 3 kHz tone when it is loud.
+    let mut on = base;
+    for (f, v) in [
+        (DynEqField::Enabled, 1.0),
+        (DynEqField::Freq, 3_000.0),
+        (DynEqField::Threshold, -40.0),
+        (DynEqField::Ratio, 10.0),
+        (DynEqField::Range, -9.0),
+    ] {
+        on.set(ParamId::dyn_eq(0, f), v);
+    }
+    let a = render(&mut engine_with(&on, 512), &input, 1, &events);
+    assert_ne!(a, want);
+    assert_eq!(render(&mut engine_with(&on, 512), &input, 333, &events), a);
+    // With the compressor on, moving the dynamic EQ after it (swapped
+    // with the imager, last) changes the output.
+    on.set(ParamId::comp(mastering_protocol::CompField::Bypass), 0.0);
+    on.set(
+        ParamId::comp(mastering_protocol::CompField::Threshold),
+        -30.0,
+    );
+    let a = render(&mut engine_with(&on, 512), &input, 512, &events);
+    let mut moved = on;
+    moved.set(ParamId::chain_slot(1), ChainModule::Imager as u8 as f64);
+    moved.set(ParamId::chain_slot(5), ChainModule::DynamicEq as u8 as f64);
+    let b = render(&mut engine_with(&moved, 512), &input, 512, &events);
+    assert_ne!(b, a);
+}

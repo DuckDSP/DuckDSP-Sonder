@@ -13,7 +13,7 @@ use std::fmt;
 use crate::{ALL_PARAMS, EngineState, ModuleId, ParamId, ParamKind, ParamSpec, Taper, Unit};
 
 /// How the signal flows through the modules, for the agent.
-pub const SIGNAL_FLOW: &str = "input -> the reorderable modules (EQ, compressor), in the order of \
+pub const SIGNAL_FLOW: &str = "input -> the reorderable modules (EQ, dynamic EQ, compressor), in the order of \
      chain.slot1 to chain.slot6 -> true-peak limiter (constant latency) -> output gain (capped at 0 dB while the limiter is \
      on) -> output. global.bypass crossfades the whole chain with a dry path delayed by the \
      same latency.";
@@ -28,12 +28,14 @@ impl ModuleId {
             Self::Output => "output",
             Self::Compressor => "compressor",
             Self::Limiter => "limiter",
+            Self::DynamicEq => "dyneq",
         }
     }
 
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Global,
         Self::Eq,
+        Self::DynamicEq,
         Self::Compressor,
         Self::Limiter,
         Self::Output,
@@ -47,6 +49,7 @@ impl ModuleId {
             Self::Output => "Output",
             Self::Compressor => "Compressor",
             Self::Limiter => "True-peak limiter",
+            Self::DynamicEq => "Dynamic EQ",
         }
     }
 
@@ -59,6 +62,11 @@ impl ModuleId {
                  (6 to 48 dB/oct). Each band acts on stereo, mid or side."
             }
             Self::Output => "Output gain, after the limiter.",
+            Self::DynamicEq => {
+                "4-band dynamic EQ: bell or shelf bands whose gain follows the band's own \
+                 level (threshold, ratio, signed range, above or below the threshold, \
+                 attack, release). Each band acts on stereo, mid or side."
+            }
             Self::Compressor => {
                 "Broadband compressor: threshold, ratio, soft knee, attack, release, \
                  peak or RMS detection, stereo link, sidechain high-pass, parallel mix."
@@ -79,6 +87,7 @@ impl ModuleId {
             Self::Eq => Some("eq.bypass"),
             Self::Compressor => Some("comp.bypass"),
             Self::Limiter => Some("limiter.bypass"),
+            Self::DynamicEq => Some("dyneq.bypass"),
             Self::Output => None,
         }
     }

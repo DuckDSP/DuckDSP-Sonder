@@ -11,6 +11,7 @@
 pub mod biquad;
 pub mod compressor;
 pub mod denormal;
+pub mod dynamic_eq;
 pub mod eq;
 pub mod gain;
 pub mod limiter;
@@ -19,6 +20,7 @@ pub mod true_peak;
 mod true_peak_x8;
 
 pub use compressor::Compressor;
+pub use dynamic_eq::{DynamicEq, dyn_eq_band_response_db};
 pub use eq::{ParametricEq, eq_channel_magnitude_db, eq_magnitude_db};
 pub use gain::GainStage;
 pub use limiter::TruePeakLimiter;

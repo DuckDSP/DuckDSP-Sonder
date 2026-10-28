@@ -34,12 +34,13 @@
 use mastering_analysis::{LoudnessMeter, MeterFrame};
 use mastering_dsp::smoother::LinearSmoother;
 use mastering_dsp::{
-    Compressor, GainStage, ParametricEq, StereoProcessor, TruePeakDetector, TruePeakLimiter,
+    Compressor, DynamicEq, GainStage, ParametricEq, StereoProcessor, TruePeakDetector,
+    TruePeakLimiter,
 };
 use mastering_protocol::{
-    CHAIN_SLOTS, ChainModule, CompressorSettings, EQ_BAND_COUNT, EngineState, EqBand,
-    GLOBAL_BYPASS, LimiterField, LimiterSettings, ModuleId, ParamId, TpOversampling, chain_order,
-    ids,
+    CHAIN_SLOTS, ChainModule, CompressorSettings, DYN_EQ_BAND_COUNT, DynEqBand, EQ_BAND_COUNT,
+    EngineState, EqBand, GLOBAL_BYPASS, LimiterField, LimiterSettings, ModuleId, ParamId,
+    TpOversampling, chain_order, ids,
 };
 
 /// Order of the reorderable section.
@@ -55,6 +56,7 @@ const DEFAULT_MAX_BLOCK: usize = 1024;
 #[derive(Debug, Clone)]
 pub struct Engine {
     eq: ParametricEq,
+    dyn_eq: DynamicEq,
     comp: Compressor,
     limiter: TruePeakLimiter,
     output: GainStage,
@@ -246,6 +248,7 @@ impl Engine {
         let order = chain_order(&current);
         let mut e = Self {
             eq: ParametricEq::new(),
+            dyn_eq: DynamicEq::new(),
             comp: Compressor::new(),
             limiter: TruePeakLimiter::new(),
             output: GainStage::new(),
@@ -281,6 +284,7 @@ impl Engine {
         self.dry_l = vec![0.0; n];
         self.dry_r = vec![0.0; n];
         self.eq.prepare(sample_rate, n);
+        self.dyn_eq.prepare(sample_rate, n);
         self.comp.prepare(sample_rate, n);
         self.limiter.prepare(sample_rate, n);
         self.output.prepare(sample_rate, n);
@@ -299,6 +303,7 @@ impl Engine {
     /// loudness range are kept (see `reset_integrated`).
     pub fn reset(&mut self) {
         self.eq.reset();
+        self.dyn_eq.reset();
         self.comp.reset();
         self.limiter.reset();
         self.output.reset();
@@ -355,6 +360,12 @@ impl Engine {
                 self.eq
                     .set_band(band, &EqBand::from_state(&self.current, band));
             }
+            ModuleId::DynamicEq if id == ParamId::DYN_EQ_BYPASS => self.dyn_eq.set_bypass(v >= 0.5),
+            ModuleId::DynamicEq => {
+                let band = ((spec.host_id - ids::DYN_EQ_BAND_BASE) / ids::EQ_BAND_STRIDE) as usize;
+                self.dyn_eq
+                    .set_band(band, &DynEqBand::from_state(&self.current, band));
+            }
         }
     }
 
@@ -367,6 +378,10 @@ impl Engine {
             let c = &self.current;
             let bands: [EqBand; EQ_BAND_COUNT] = std::array::from_fn(|b| EqBand::from_state(c, b));
             self.eq.snap(&bands, c.get(ParamId::EQ_BYPASS) >= 0.5);
+            let dyn_bands: [DynEqBand; DYN_EQ_BAND_COUNT] =
+                std::array::from_fn(|b| DynEqBand::from_state(c, b));
+            self.dyn_eq
+                .snap(&dyn_bands, c.get(ParamId::DYN_EQ_BYPASS) >= 0.5);
             self.comp.snap(&CompressorSettings::from_state(c));
             self.limiter.snap(&LimiterSettings::from_state(c));
             self.order = chain_order(c);
@@ -396,6 +411,7 @@ impl Engine {
     #[must_use]
     pub fn latency_samples(&self) -> u32 {
         self.eq.latency_samples()
+            + self.dyn_eq.latency_samples()
             + self.comp.latency_samples()
             + self.limiter.latency_samples()
             + self.output.latency_samples()
@@ -522,12 +538,10 @@ impl Engine {
         for m in self.order {
             match m {
                 ChainModule::Eq => self.eq.process(left, right),
+                ChainModule::DynamicEq => self.dyn_eq.process(left, right),
                 ChainModule::Compressor => self.comp.process(left, right),
-                // Not built yet (ADR 0006, É3 to É6).
-                ChainModule::DynamicEq
-                | ChainModule::Multiband
-                | ChainModule::Imager
-                | ChainModule::Exciter => {}
+                // Not built yet (ADR 0006, É4 to É6).
+                ChainModule::Multiband | ChainModule::Imager | ChainModule::Exciter => {}
             }
         }
         self.meters.comp_gr_db = self.meters.comp_gr_db.max(self.comp.gain_reduction_db());

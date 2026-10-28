@@ -51,6 +51,7 @@ pub const STATES: &[(&str, &str)] = &[
         include_str!("../corpus/states/master-chain.json"),
     ),
     ("eq-ms", include_str!("../corpus/states/eq-ms.json")),
+    ("dyneq", include_str!("../corpus/states/dyneq.json")),
 ];
 
 /// A named state: `"default"` or one of [`STATES`], optionally followed
@@ -499,6 +500,28 @@ fn phase4_cases(signals: &[(&str, Signal)]) -> Vec<Case> {
         (72_000, "eq.band1.channel", 0.0),
         (96_001, "eq.band4.channel", 1.0),
         (120_000, "eq.band1.channel", 2.0),
+    ];
+    out.push(automation);
+    // Dynamic EQ (É3).
+    for sig in ["pink", "loud-master", "sweep", "left-only", "anti-phase"] {
+        out.push(Case::new(&format!("{sig}/dyneq"), by_name(sig), "dyneq"));
+    }
+    out.push(Case::new("loud-master/dyneq@44100", by_name("loud-master"), "dyneq").at(44_100.0));
+    let mut automation = Case::new(
+        "loud-master/dyneq-automation",
+        by_name("loud-master"),
+        "dyneq",
+    );
+    automation.automation = vec![
+        (12_000, "dyneq.band1.threshold_db", -40.0),
+        (30_000, "dyneq.band2.mode", 1.0),
+        (48_123, "dyneq.band3.type", 2.0),
+        (60_000, "dyneq.bypass", 1.0),
+        (72_000, "dyneq.bypass", 0.0),
+        (84_000, "dyneq.band4.enabled", 0.0),
+        (96_001, "chain.slot1", 2.0),
+        (96_001, "chain.slot3", 0.0),
+        (120_000, "dyneq.band2.freq_hz", 3000.0),
     ];
     out.push(automation);
     out

@@ -126,7 +126,7 @@ impl Slope {
     }
 }
 
-fn index(plain: f64, count: usize) -> usize {
+pub(crate) fn index(plain: f64, count: usize) -> usize {
     if !plain.is_finite() || plain <= 0.0 {
         return 0;
     }
