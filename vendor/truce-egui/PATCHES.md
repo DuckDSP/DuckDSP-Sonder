@@ -61,5 +61,10 @@ propose déjà à la fenêtre de l'hôte ; s'il le faut après le test dans
 Logic, le seul complément autorisé est de le laisser passer quand egui n'a
 pas le clavier. Test : `mastering-plugin/tests/keyboard.rs`.
 
-À valider dans Logic (Cmd+Z, Cmd+Maj+Z, barre d'espace). À proposer en
+Validé dans Logic le 28/10 par Vincent : barre d'espace et saisie de texte
+OK. **Limite connue** : Cmd+Z et Cmd+Maj+Z ne remontent toujours pas (les
+équivalents clavier passent par `performKeyEquivalent`, dans la vue de
+baseview, non vendorée). Décision du coordinateur : pas de patch baseview
+pour l'instant, suivi non bloquant pour la fin de phase 2 ou plus tard. Les
+boutons Undo / Redo de Logic et de Sonder restent disponibles. À proposer en
 amont avec les patchs 1 et 2.
