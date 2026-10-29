@@ -125,6 +125,7 @@ pub fn load_track(path: &Path, rate: f64) -> Result<RefTrack, String> {
         correlation: report.stereo.correlation,
         freqs,
         spectrum_db,
+        overview: overview(&left, &right, OVERVIEW_BINS),
     };
     let rate = if rate > 0.0 { rate } else { file_rate };
     let resample = |x: &[f32]| mastering_dsp::resample::resample(x, file_rate, rate);
@@ -136,6 +137,33 @@ pub fn load_track(path: &Path, rate: f64) -> Result<RefTrack, String> {
         summary: Arc::new(summary),
     })
 }
+
+/// Slices of the timeline's overview.
+pub const OVERVIEW_BINS: usize = 600;
+
+/// Peak level of `bins` equal slices of the track.
+fn overview(left: &[f32], right: &[f32], bins: usize) -> Vec<f32> {
+    let n = left.len().min(right.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    (0..bins)
+        .map(|b| {
+            let (a, z) = (
+                b * n / bins,
+                ((b + 1) * n / bins).max(b * n / bins + 1).min(n),
+            );
+            left[a..z]
+                .iter()
+                .zip(&right[a..z])
+                .fold(0f32, |m, (l, r)| m.max(l.abs()).max(r.abs()))
+                .min(1.0)
+        })
+        .collect()
+}
+
+/// No seek asked.
+const NO_SEEK: u64 = u64::MAX;
 
 /// Shared between the editor, the bridge threads and the audio thread.
 #[derive(Debug)]
@@ -154,6 +182,13 @@ pub struct RefShared {
     /// Linear gain (f32 bits).
     gain: AtomicU32,
     shared: AtomicBool,
+    /// Play position (frames), written by the audio thread.
+    position: AtomicU64,
+    /// Position the audio thread moves to (frames), `NO_SEEK` otherwise.
+    seek: AtomicU64,
+    /// Loop, frames: start and end (`end` 0: no loop).
+    loop_start: AtomicU64,
+    loop_end: AtomicU64,
 }
 
 impl Default for RefShared {
@@ -170,6 +205,10 @@ impl Default for RefShared {
             listen: AtomicBool::new(false),
             gain: AtomicU32::new(1.0f32.to_bits()),
             shared: AtomicBool::new(false),
+            position: AtomicU64::new(0),
+            seek: AtomicU64::new(NO_SEEK),
+            loop_start: AtomicU64::new(0),
+            loop_end: AtomicU64::new(0),
         }
     }
 }
@@ -214,6 +253,56 @@ impl RefShared {
         self.shared.store(on, Ordering::Relaxed);
     }
 
+    /// Rate of the track loaded (frames per second), 0 without one.
+    fn rate(&self) -> f64 {
+        self.current().map_or(0.0, |t| t.rate)
+    }
+
+    pub fn position_s(&self) -> f64 {
+        let rate = self.rate();
+        if rate > 0.0 {
+            #[allow(clippy::cast_precision_loss)]
+            let f = self.position.load(Ordering::Relaxed) as f64;
+            f / rate
+        } else {
+            0.0
+        }
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn frames(&self, s: f64) -> u64 {
+        (s.max(0.0) * self.rate()).round() as u64
+    }
+
+    pub fn seek_s(&self, s: f64) {
+        self.seek.store(self.frames(s), Ordering::Relaxed);
+    }
+
+    pub fn loop_s(&self) -> Option<(f64, f64)> {
+        let (a, z) = (
+            self.loop_start.load(Ordering::Relaxed),
+            self.loop_end.load(Ordering::Relaxed),
+        );
+        let rate = self.rate();
+        #[allow(clippy::cast_precision_loss)]
+        (z > a && rate > 0.0).then(|| (a as f64 / rate, z as f64 / rate))
+    }
+
+    /// Plays `range` (seconds) in a loop, from its start; `None`: the
+    /// whole track.
+    pub fn set_loop_s(&self, range: Option<(f64, f64)>) {
+        match range {
+            Some((a, z)) if z > a => {
+                let (a, z) = (self.frames(a), self.frames(z));
+                self.loop_end.store(0, Ordering::Relaxed);
+                self.loop_start.store(a, Ordering::Relaxed);
+                self.loop_end.store(z, Ordering::Relaxed);
+                self.seek.store(a, Ordering::Relaxed);
+            }
+            _ => self.loop_end.store(0, Ordering::Relaxed),
+        }
+    }
+
     /// Frees what the audio thread let go, then gives it `track`.
     fn hand_over(&self, track: Option<Arc<RefTrack>>) {
         while self.trash.pop().is_some() {}
@@ -243,6 +332,7 @@ impl RefShared {
         }
         match &result {
             Ok(track) => {
+                self.loop_end.store(0, Ordering::Relaxed);
                 *lock(&self.current) = Some(track.clone());
                 self.hand_over(Some(track.clone()));
                 *lock(&self.status) = RefStatus::Idle;
@@ -317,12 +407,17 @@ impl RefPlayer {
             }
             self.pos = 0;
         }
+        let seek = s.seek.swap(NO_SEEK, Ordering::Relaxed);
+        if seek != NO_SEEK {
+            self.pos = usize::try_from(seek).unwrap_or(usize::MAX);
+        }
         let target = if s.listening() && self.track.is_some() {
             1.0
         } else {
             0.0
         };
         if self.mix == 0.0 && target == 0.0 {
+            s.position.store(self.pos as u64, Ordering::Relaxed);
             return;
         }
         #[allow(clippy::cast_possible_truncation)]
@@ -333,6 +428,16 @@ impl RefPlayer {
             None => (&[], &[]),
         };
         let len = rl.len().min(rr.len());
+        // The loop, when one is set inside the track.
+        let (ls, le) = (
+            usize::try_from(s.loop_start.load(Ordering::Relaxed)).unwrap_or(0),
+            usize::try_from(s.loop_end.load(Ordering::Relaxed)).unwrap_or(0),
+        );
+        let (ls, le) = if le > ls && ls < len {
+            (ls, le.min(len))
+        } else {
+            (0, len)
+        };
         for (a, b) in l.iter_mut().zip(r.iter_mut()) {
             self.mix = if target > self.mix {
                 (self.mix + step).min(target)
@@ -340,8 +445,12 @@ impl RefPlayer {
                 (self.mix - step).max(target)
             };
             let (x, y) = if playing && len > 0 {
-                let i = self.pos % len;
-                self.pos = (i + 1) % len;
+                let i = if self.pos < ls || self.pos >= le {
+                    ls
+                } else {
+                    self.pos
+                };
+                self.pos = if i + 1 >= le { ls } else { i + 1 };
                 (rl[i] * g, rr[i] * g)
             } else {
                 (0.0, 0.0)
@@ -349,6 +458,7 @@ impl RefPlayer {
             *a += self.mix * (x - *a);
             *b += self.mix * (y - *b);
         }
+        s.position.store(self.pos as u64, Ordering::Relaxed);
     }
 }
 

@@ -124,6 +124,18 @@ impl ReferenceLink for RefLink {
     fn set_shared(&self, on: bool) {
         self.0.reference.set_shared(on);
     }
+    fn position_s(&self) -> f64 {
+        self.0.reference.position_s()
+    }
+    fn seek_s(&self, s: f64) {
+        self.0.reference.seek_s(s);
+    }
+    fn loop_s(&self) -> Option<(f64, f64)> {
+        self.0.reference.loop_s()
+    }
+    fn set_loop_s(&self, range: Option<(f64, f64)>) {
+        self.0.reference.set_loop_s(range);
+    }
 }
 
 /// Editor state and the last host context. VST3 and AU keep the editor
