@@ -12,6 +12,7 @@ use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqChannel, EqField, FilterType, 
 mod analysis;
 mod comp_view;
 mod controls;
+mod dyn_eq_view;
 mod eq_view;
 mod lim_view;
 pub mod mock;
@@ -29,11 +30,13 @@ pub use analysis::{
     METER_FLOOR_DB, MeterDisplay, SpectrumView,
 };
 pub use comp_view::{CURVE_HI_DB, CURVE_LO_DB, settings as comp_settings, transfer_points};
+pub use dyn_eq_view::{DYN_COLORS, dyn_hit_test, handle_position, live_gain_db, read_dyn_band};
 pub use eq_view::{NodeHit, hit_test, node_position};
 pub use lim_view::CEILING_NOTE;
 pub use presets::PresetLibrary;
 pub use shell::{
-    Order, card_rects, chain_pages, order_after_drag, output_gain_rect, power_rect, read_order,
+    CARD_COUNT, Order, card_pitch, card_rects, chain_pages, order_after_drag, output_gain_rect,
+    power_rect, read_order,
 };
 
 /// Parameter access, implemented by the plugin adapter over the host.
@@ -79,12 +82,24 @@ pub fn size_for_scale(scale: f32) -> (u32, u32) {
 pub enum Page {
     #[default]
     Eq,
+    DynamicEq,
     Compressor,
+    Multiband,
+    Exciter,
+    Imager,
     Limiter,
 }
 
 impl Page {
-    pub const ALL: [Self; 3] = [Self::Eq, Self::Compressor, Self::Limiter];
+    pub const ALL: [Self; 7] = [
+        Self::Eq,
+        Self::DynamicEq,
+        Self::Compressor,
+        Self::Multiband,
+        Self::Exciter,
+        Self::Imager,
+        Self::Limiter,
+    ];
 }
 
 /// Editor state that is not a parameter. Lives with the editor, not the
@@ -112,6 +127,15 @@ pub struct UiState {
     pub(crate) knobs: controls::Knobs,
     /// Band shown in the band panel (0-based).
     pub selected_band: usize,
+    /// Dynamic EQ band shown in its controls (0-based).
+    pub dyn_band: usize,
+    /// Dynamic EQ band whose handle is being dragged.
+    pub(crate) dyn_drag: Option<usize>,
+    /// Dynamic EQ band chips, last frame.
+    pub(crate) dyn_chips: [egui::Rect; mastering_protocol::DYN_EQ_BAND_COUNT],
+    /// Dynamic EQ band on/off pill, mode and channel selectors, last
+    /// frame.
+    pub(crate) dyn_switches: [egui::Rect; 3],
     /// Node being dragged on the graph.
     pub(crate) node_drag: Option<eq_view::NodeDrag>,
     /// Resize grip: zoom at drag start and the zoom the drag points at.
@@ -198,6 +222,19 @@ impl UiState {
         self.pills[b]
     }
 
+    /// Dynamic EQ band chip `b` of the last frame.
+    #[must_use]
+    pub fn dyn_chip_rect(&self, b: usize) -> egui::Rect {
+        self.dyn_chips[b]
+    }
+
+    /// Dynamic EQ page, last frame: the band's on/off pill (0), the
+    /// Above/Below selector (1) and the St/Mid/Side selector (2).
+    #[must_use]
+    pub fn dyn_switch_rect(&self, k: usize) -> egui::Rect {
+        self.dyn_switches[k]
+    }
+
     /// Graph area drawn in the last frame.
     #[must_use]
     pub fn graph_map(&self) -> Option<scale::GraphMap> {
@@ -231,6 +268,7 @@ impl UiState {
         self.card_drag = None;
         self.knob_drag = None;
         self.node_drag = None;
+        self.dyn_drag = None;
         for id in self.open_edits.drain(..) {
             params.end_edit(id);
         }
@@ -271,6 +309,10 @@ impl Default for UiState {
             net_ends: 0,
             selected_band: 0,
             node_drag: None,
+            dyn_band: 0,
+            dyn_drag: None,
+            dyn_chips: [egui::Rect::NOTHING; mastering_protocol::DYN_EQ_BAND_COUNT],
+            dyn_switches: [egui::Rect::NOTHING; 3],
             grip: None,
             curve_sample_rate: 48_000.0,
             meter_reset: false,

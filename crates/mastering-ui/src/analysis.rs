@@ -141,6 +141,9 @@ pub struct MeterDisplay {
     pub short_term_lufs: f32,
     pub integrated_lufs: f32,
     pub loudness_range_lu: f32,
+    /// Dynamic EQ gain change per band, positive dB, falling at
+    /// [`PEAK_FALL_DB_PER_S`] (the band's range gives the sign).
+    pub dyn_eq_db: [f32; 4],
 }
 
 impl Default for MeterDisplay {
@@ -154,6 +157,7 @@ impl Default for MeterDisplay {
             short_term_lufs: f32::NEG_INFINITY,
             integrated_lufs: f32::NEG_INFINITY,
             loudness_range_lu: 0.0,
+            dyn_eq_db: [0.0; 4],
         }
     }
 }
@@ -189,6 +193,9 @@ impl MeterDisplay {
         self.short_term_lufs = m.short_term_lufs;
         self.integrated_lufs = m.integrated_lufs;
         self.loudness_range_lu = m.loudness_range_lu;
+        for (shown, &g) in self.dyn_eq_db.iter_mut().zip(&m.dyn_eq_db) {
+            *shown = g.max(*shown - fall).max(0.0);
+        }
     }
 
     /// Clear the held values (the integrated loudness is cleared by the
