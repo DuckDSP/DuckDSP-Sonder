@@ -5,11 +5,14 @@
 //! [`ParamAccess`]) or editor state; levels come from the analysis view.
 
 use egui::{Align2, Color32, CornerRadius, Painter, Rect, Sense, Stroke, pos2, vec2};
-use mastering_protocol::{CHAIN_SLOTS, ChainModule, CompField, LimiterField, ParamId, chain_order};
+use mastering_protocol::{
+    CHAIN_SLOTS, ChainModule, CompField, DYN_EQ_BAND_COUNT, DynEqField, ExciterCharacter,
+    ExciterField, ImagerField, LimiterField, MbBandCount, MbField, ParamId, chain_order,
+};
 
 use crate::mock::MockLayout;
 use crate::paint::{
-    METER_FLOOR, chevron, editor_title, gradient_v, meter_bar, panel, pill, power, rounded, spaced,
+    METER_FLOOR, chevron, editor_title, glow, gradient_v, meter_bar, panel, pill, rounded, spaced,
     text, value, y_of,
 };
 use crate::panels::format_level;
@@ -32,7 +35,7 @@ pub(crate) fn draw(
     // Its own clip, so its shapes form their own mesh: the main one
     // stays smaller and is not regrown (and copied) every frame.
     header(ui, &p.with_clip_rect(l.header), l.header, params, st);
-    chain(ui, &p, l.chain, params, analysis.sample_rate, st);
+    chain(ui, &p.with_clip_rect(l.chain), l.chain, params, st);
     panel(&p, l.editor);
     editor(ui, &p, l.editor, params, analysis, st);
     meters(ui, &p, l.meters, params, &analysis.meters, st);
@@ -319,16 +322,36 @@ fn ab_and_undo(
 
 // --- Chain ------------------------------------------------------------------
 
-const CARD_W: f32 = 232.0;
 const CARD_H: f32 = 48.0;
-/// Gap between cards, with the arrow drawn in it.
-const CARD_GAP: f32 = 28.0;
+/// Gap between cards, with the arrow (or the limiter's divider) in it.
+const CARD_GAP: f32 = 18.0;
+/// Room for "IN" on the left and "OUT" on the right of the cards.
+const CHAIN_IN_W: f32 = 28.0;
+const CHAIN_OUT_W: f32 = 34.0;
+/// Cards: the six modules of the reorderable section, then the limiter.
+pub const CARD_COUNT: usize = CHAIN_SLOTS + 1;
 
 impl Page {
     fn name(self) -> &'static str {
         match self {
             Self::Eq => "EQ",
+            Self::DynamicEq => "DYN EQ",
+            Self::Compressor => "COMP",
+            Self::Multiband => "MULTI",
+            Self::Exciter => "EXCITER",
+            Self::Imager => "IMAGER",
+            Self::Limiter => "LIMITER",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Eq => "EQUALIZER",
+            Self::DynamicEq => "DYNAMIC EQ",
             Self::Compressor => "COMPRESSOR",
+            Self::Multiband => "MULTIBAND",
+            Self::Exciter => "EXCITER",
+            Self::Imager => "IMAGER",
             Self::Limiter => "LIMITER",
         }
     }
@@ -336,7 +359,11 @@ impl Page {
     pub(crate) fn accent(self) -> Color32 {
         match self {
             Self::Eq => color::EQ,
+            Self::DynamicEq => color::DYN_EQ,
             Self::Compressor => color::COMP,
+            Self::Multiband => color::MULTIBAND,
+            Self::Exciter => color::EXCITER,
+            Self::Imager => color::IMAGER,
             Self::Limiter => color::LIMITER,
         }
     }
@@ -345,8 +372,23 @@ impl Page {
     fn bypass(self) -> ParamId {
         match self {
             Self::Eq => ParamId::EQ_BYPASS,
+            Self::DynamicEq => ParamId::DYN_EQ_BYPASS,
             Self::Compressor => ParamId::comp(CompField::Bypass),
+            Self::Multiband => ParamId::mb(MbField::Bypass),
+            Self::Exciter => ParamId::exciter(ExciterField::Bypass),
+            Self::Imager => ParamId::imager(ImagerField::Bypass),
             Self::Limiter => ParamId::limiter(LimiterField::Bypass),
+        }
+    }
+
+    fn of_module(m: ChainModule) -> Self {
+        match m {
+            ChainModule::Eq => Self::Eq,
+            ChainModule::DynamicEq => Self::DynamicEq,
+            ChainModule::Compressor => Self::Compressor,
+            ChainModule::Multiband => Self::Multiband,
+            ChainModule::Imager => Self::Imager,
+            ChainModule::Exciter => Self::Exciter,
         }
     }
 }
@@ -354,60 +396,67 @@ impl Page {
 /// Order of the reorderable section (`chain.slot1`..`chain.slot6`).
 pub type Order = [ChainModule; CHAIN_SLOTS];
 
-/// Modules with a card, in signal order: the EQ and the compressor in
-/// the section's order, then the limiter. The other section modules have
-/// no card yet (ADR 0006, É8).
+/// Card pages in signal order: the section in its order, then the
+/// limiter.
 #[must_use]
-pub fn chain_pages(order: &Order) -> [Page; 3] {
-    let eq_first = order.iter().position(|m| *m == ChainModule::Eq)
-        < order.iter().position(|m| *m == ChainModule::Compressor);
-    if eq_first {
-        [Page::Eq, Page::Compressor, Page::Limiter]
-    } else {
-        [Page::Compressor, Page::Eq, Page::Limiter]
-    }
-}
-
-/// Card rectangles in the chain row `r`, in slot order.
-#[must_use]
-pub fn card_rects(r: Rect) -> [Rect; 3] {
-    let y = r.center().y;
-    let x0 = r.left() + space::XL + 30.0;
+pub fn chain_pages(order: &Order) -> [Page; CARD_COUNT] {
     std::array::from_fn(|i| {
-        Rect::from_min_size(
-            pos2(x0 + i as f32 * (CARD_W + CARD_GAP), y - CARD_H / 2.0),
-            vec2(CARD_W, CARD_H),
-        )
+        if i < CHAIN_SLOTS {
+            Page::of_module(order[i])
+        } else {
+            Page::Limiter
+        }
     })
 }
 
-/// Power button of a card.
+/// Card rectangles in the chain row `r`, in signal order.
 #[must_use]
-pub fn power_rect(card: Rect) -> Rect {
-    Rect::from_center_size(pos2(card.left() + 26.0, card.center().y), vec2(24.0, 24.0))
+pub fn card_rects(r: Rect) -> [Rect; CARD_COUNT] {
+    let y = r.center().y;
+    let x0 = r.left() + space::XL + CHAIN_IN_W;
+    let x1 = r.right() - space::XL - CHAIN_OUT_W;
+    #[allow(clippy::cast_precision_loss)]
+    let w = (x1 - x0 - CARD_GAP * (CARD_COUNT - 1) as f32) / CARD_COUNT as f32;
+    std::array::from_fn(|i| {
+        #[allow(clippy::cast_precision_loss)]
+        let x = x0 + i as f32 * (w + CARD_GAP);
+        Rect::from_min_size(pos2(x, y - CARD_H / 2.0), vec2(w, CARD_H))
+    })
 }
 
-/// Order a drag of the card in position `from` (0 or 1) by `dx` points
-/// asks for: the EQ and the compressor swap slots once the card's centre
-/// passes the other's; the other modules keep theirs.
+/// Power button of a card, on the top line before the name.
 #[must_use]
-pub fn order_after_drag(order: Order, from: usize, dx: f32) -> Order {
-    let swap = match from {
-        0 => dx > (CARD_W + CARD_GAP) / 2.0,
-        1 => dx < -(CARD_W + CARD_GAP) / 2.0,
-        _ => false,
-    };
+pub fn power_rect(card: Rect) -> Rect {
+    Rect::from_center_size(
+        pos2(card.left() + 18.0, card.center().y - 8.0),
+        vec2(20.0, 20.0),
+    )
+}
+
+/// Order a drag of the card in slot `from` by `dx` points asks for: the
+/// module moves to the slot its centre is over, the ones in between
+/// shift by one. The limiter (slot 6) does not move.
+#[must_use]
+pub fn order_after_drag(order: Order, from: usize, dx: f32, pitch: f32) -> Order {
+    if from >= CHAIN_SLOTS || pitch <= 0.0 {
+        return order;
+    }
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    let to = ((from as f32 + dx / pitch).round().max(0.0) as usize).min(CHAIN_SLOTS - 1);
     let mut out = order;
-    if swap {
-        for m in &mut out {
-            *m = match *m {
-                ChainModule::Eq => ChainModule::Compressor,
-                ChainModule::Compressor => ChainModule::Eq,
-                other => other,
-            };
-        }
+    if to > from {
+        out[from..=to].rotate_left(1);
+    } else {
+        out[to..=from].rotate_right(1);
     }
     out
+}
+
+/// Distance between two cards' left edges.
+#[must_use]
+pub fn card_pitch(r: Rect) -> f32 {
+    let c = card_rects(r);
+    c[1].left() - c[0].left()
 }
 
 /// Write the slots that differ between `from` and `to` as one host
@@ -437,36 +486,50 @@ pub fn read_order(params: &dyn ParamAccess) -> Order {
     chain_order(&s)
 }
 
+/// Short summary under a card's name (the cards are narrow).
 fn subtitle(page: Page, params: &dyn ParamAccess) -> String {
+    let get = |id| params.get_plain(id);
     match page {
         Page::Eq => {
             let on = read_bands(params).iter().filter(|b| b.enabled).count();
-            format!("{on} of {} bands", mastering_protocol::EQ_BAND_COUNT)
+            format!("{on} bands")
         }
-        Page::Compressor => format!(
-            "{:.1} dB · {:.1}:1",
-            params.get_plain(ParamId::comp(CompField::Threshold)),
-            params.get_plain(ParamId::comp(CompField::Ratio)),
-        ),
-        Page::Limiter => format!(
-            "{:.1} dBTP",
-            params.get_plain(ParamId::limiter(LimiterField::Ceiling)),
-        ),
+        Page::DynamicEq => {
+            let on = (0..DYN_EQ_BAND_COUNT)
+                .filter(|&b| get(ParamId::dyn_eq(b, DynEqField::Enabled)) >= 0.5)
+                .count();
+            format!("{on} bands")
+        }
+        Page::Compressor => format!("{:.1}:1", get(ParamId::comp(CompField::Ratio))),
+        Page::Multiband => {
+            let n = MbBandCount::from_plain(get(ParamId::mb(MbField::BandCount)));
+            format!("{} bands", n.bands())
+        }
+        Page::Exciter => {
+            let c = ExciterCharacter::from_plain(get(ParamId::exciter(ExciterField::Character)));
+            format!(
+                "{} {:.0} dB",
+                ["Tape", "Tube", "Warm", "Hard"][c as usize],
+                get(ParamId::exciter(ExciterField::Drive))
+            )
+        }
+        Page::Imager => {
+            if get(ParamId::imager(ImagerField::MonoBass)) >= 0.5 {
+                format!("Mono {:.0}", get(ParamId::imager(ImagerField::MonoFreq)))
+            } else {
+                "Stereo".to_owned()
+            }
+        }
+        Page::Limiter => format!("{:.1} dBTP", get(ParamId::limiter(LimiterField::Ceiling))),
     }
 }
 
-fn chain(
-    ui: &mut egui::Ui,
-    p: &Painter,
-    r: Rect,
-    params: &dyn ParamAccess,
-    sample_rate: Option<f64>,
-    st: &mut UiState,
-) {
+fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: &mut UiState) {
     let y = r.center().y;
     let order = read_order(params);
     let pages = chain_pages(&order);
     let rects = card_rects(r);
+    let pitch = card_pitch(r);
     text(
         p,
         pos2(r.left() + space::XL, y),
@@ -475,39 +538,39 @@ fn chain(
         size::BODY,
         color::TEXT_DIM,
     );
-    for card in &rects[..2] {
-        text(
-            p,
-            pos2(card.right() + CARD_GAP / 2.0, y - 1.0),
-            Align2::CENTER_CENTER,
-            "›",
-            20.0,
-            color::TEXT_FAINT,
-        );
+    for (i, card) in rects[..CHAIN_SLOTS].iter().enumerate() {
+        let gx = card.right() + CARD_GAP / 2.0;
+        if i == CHAIN_SLOTS - 1 {
+            // The reorderable section ends here; the limiter stays last.
+            p.line_segment(
+                [pos2(gx, y - 20.0), pos2(gx, y + 20.0)],
+                Stroke::new(1.0_f32, color::GRID_STRONG),
+            );
+        } else {
+            text(
+                p,
+                pos2(gx, y - 1.0),
+                Align2::CENTER_CENTER,
+                "›",
+                17.0,
+                color::TEXT_FAINT,
+            );
+        }
     }
     text(
         p,
-        pos2(rects[2].right() + space::L, y),
-        Align2::LEFT_CENTER,
+        pos2(r.right() - space::XL, y),
+        Align2::RIGHT_CENTER,
         "OUT",
         size::BODY,
         color::TEXT_DIM,
     );
-    if let Some(sr) = sample_rate {
-        value(
-            p,
-            pos2(r.right() - space::XL, y),
-            Align2::RIGHT_CENTER,
-            &format!("{:.1} kHz", sr / 1000.0),
-            size::LABEL,
-            color::TEXT_FAINT,
-        );
-    }
 
     // Interaction first, so a card being dragged is drawn on top.
     for (slot, (&page, &card)) in pages.iter().zip(&rects).enumerate() {
         let id = ui.id().with(("sonder-card", slot));
-        let sense = if slot < 2 {
+        let movable = slot < CHAIN_SLOTS;
+        let sense = if movable {
             Sense::click_and_drag()
         } else {
             Sense::click()
@@ -532,27 +595,44 @@ fn chain(
             && let Some((s, dx)) = st.card_drag.take()
             && s == slot
         {
-            let new = order_after_drag(order, slot, dx);
+            let new = order_after_drag(order, slot, dx, pitch);
             if new != order {
                 // One host gesture (the slots are hidden from the host's
                 // automation; Logic still records them in its undo).
                 write_order(params, &order, &new);
             }
         }
-        if resp.hovered() && slot < 2 {
+        if resp.hovered() && movable {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
     }
     let dragged = st.card_drag;
+    let target = dragged.map(|(s, dx)| {
+        let new = order_after_drag(order, s, dx, pitch);
+        new.iter().position(|m| *m == order[s]).unwrap_or(s)
+    });
     for (slot, (&page, &card)) in pages.iter().zip(&rects).enumerate() {
         if dragged.is_some_and(|(s, _)| s == slot) {
             continue;
         }
-        draw_card(p, card, page, slot < 2, params, st.page == page);
+        draw_card(p, card, page, slot < CHAIN_SLOTS, params, st.page == page);
     }
-    if let Some((slot, dx)) = dragged {
-        let card =
-            rects[slot].translate(vec2(dx.clamp(-CARD_W - CARD_GAP, CARD_W + CARD_GAP), 0.0));
+    if let (Some((slot, dx)), Some(to)) = (dragged, target) {
+        // Where it lands: a bar in the gap on the side it comes from.
+        if to != slot {
+            let gx = if to > slot {
+                rects[to].right() + CARD_GAP / 2.0
+            } else {
+                rects[to].left() - CARD_GAP / 2.0
+            };
+            p.line_segment(
+                [pos2(gx, y - CARD_H / 2.0), pos2(gx, y + CARD_H / 2.0)],
+                Stroke::new(2.0_f32, pages[slot].accent()),
+            );
+        }
+        let lo = rects[0].left() - rects[slot].left();
+        let hi = rects[CHAIN_SLOTS - 1].left() - rects[slot].left();
+        let card = rects[slot].translate(vec2(dx.clamp(lo, hi), 0.0));
         draw_card(p, card, pages[slot], true, params, st.page == pages[slot]);
     }
 }
@@ -570,6 +650,7 @@ fn draw_card(
     let on = params.get_plain(page.bypass()) < 0.5;
     let rad = CornerRadius::same(radius::CONTROL + 2);
     if selected {
+        p.rect_filled(card, rad, color::PANEL);
         gradient_v(
             p,
             card.shrink(1.0),
@@ -592,7 +673,7 @@ fn draw_card(
         );
     }
     p.rect_filled(
-        Rect::from_min_size(card.min + vec2(1.0, 1.0), vec2(4.0, card.height() - 2.0)),
+        Rect::from_min_size(card.min + vec2(1.0, 1.0), vec2(3.0, card.height() - 2.0)),
         CornerRadius {
             nw: radius::CONTROL + 1,
             sw: radius::CONTROL + 1,
@@ -601,13 +682,20 @@ fn draw_card(
         },
         if on { accent } else { color::GRID_STRONG },
     );
-    power(p, power_rect(card).center(), on, accent);
+    // Power: a lit dot when on, a ring when bypassed.
+    let dot = power_rect(card).center();
+    if on {
+        glow(p, dot, 4.5, accent);
+        p.circle_filled(dot, 4.5, accent);
+    } else {
+        p.circle_stroke(dot, 4.0, Stroke::new(1.5_f32, color::TEXT_FAINT));
+    }
     text(
         p,
-        pos2(card.left() + 46.0, y - 8.0),
+        pos2(card.left() + 29.0, y - 8.0),
         Align2::LEFT_CENTER,
         page.name(),
-        size::BODY,
+        size::LABEL,
         if selected {
             color::TEXT
         } else {
@@ -616,7 +704,7 @@ fn draw_card(
     );
     value(
         p,
-        pos2(card.left() + 46.0, y + 10.0),
+        pos2(card.left() + 11.0, y + 11.0),
         Align2::LEFT_CENTER,
         &if on {
             subtitle(page, params)
@@ -627,28 +715,19 @@ fn draw_card(
         color::TEXT_FAINT,
     );
     if movable {
-        // Drag handle: EQ and compressor swap places.
+        // Grip: drag the card to move the module in the chain.
         for row in 0..3 {
             for col in 0..2 {
                 p.circle_filled(
                     pos2(
-                        card.right() - 20.0 + col as f32 * 5.0,
-                        y - 5.0 + row as f32 * 5.0,
+                        card.right() - 13.0 + col as f32 * 4.0,
+                        y - 12.0 + row as f32 * 4.0,
                     ),
-                    1.4,
+                    1.2,
                     color::TEXT_FAINT,
                 );
             }
         }
-    } else {
-        text(
-            p,
-            pos2(card.right() - 14.0, y),
-            Align2::RIGHT_CENTER,
-            "fixed",
-            size::LABEL,
-            color::TEXT_FAINT,
-        );
     }
 }
 
@@ -662,16 +741,7 @@ fn editor(
     analysis: &AnalysisView<'_>,
     st: &mut UiState,
 ) {
-    let title_y = editor_title(
-        p,
-        r,
-        match st.page {
-            Page::Eq => "EQUALIZER",
-            Page::Compressor => "COMPRESSOR",
-            Page::Limiter => "LIMITER",
-        },
-        st.page.accent(),
-    );
+    let title_y = editor_title(p, r, st.page.title(), st.page.accent());
     let body = Rect::from_min_max(
         pos2(r.left() + space::L, title_y + 24.0),
         pos2(r.right() - space::L, r.bottom() - space::L),
@@ -686,8 +756,21 @@ fn editor(
         Page::Eq => {
             eq_view::page(ui, p, r, title_y, params, analysis.spectrum.as_ref(), st);
         }
+        Page::DynamicEq => crate::dyn_eq_view::page(ui, p, r, title_y, params, analysis, st),
         Page::Compressor => crate::comp_view::page(ui, p, r, title_y, params, analysis, st),
         Page::Limiter => crate::lim_view::page(ui, p, r, title_y, params, analysis, st),
+        Page::Multiband | Page::Exciter | Page::Imager => {
+            // Panels of the next steps (É9, É10): the module already
+            // runs, with its card's bypass.
+            text(
+                p,
+                body.center(),
+                Align2::CENTER_CENTER,
+                "This module's panel comes in a later build. It runs with its current settings.",
+                size::BODY,
+                color::TEXT_FAINT,
+            );
+        }
     }
 }
 

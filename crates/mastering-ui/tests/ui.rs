@@ -8,8 +8,8 @@ use mastering_protocol::{ChainModule, CompField, EngineState, EqField, FilterTyp
 use mastering_ui::scale::{self, GraphMap};
 use mastering_ui::{
     AnalysisReader, AnalysisView, BASE_H, BASE_W, MIN_SCALE, NodeHit, Page, ParamAccess, UiState,
-    card_rects, chain_pages, draw, grip_target, hit_test, node_position, order_after_drag,
-    output_gain_rect, power_rect, read_bands, read_order, size_for_scale,
+    card_pitch, card_rects, chain_pages, draw, grip_target, hit_test, node_position,
+    order_after_drag, output_gain_rect, power_rect, read_bands, read_order, size_for_scale,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -575,10 +575,20 @@ fn clicking_a_card_shows_its_module_without_editing() {
     h.idle(&host, 2);
     host.clear();
     let cards = card_rects(chain_row());
-    h.click(&host, cards[1].center());
-    assert_eq!(h.st.page, Page::Compressor);
-    h.click(&host, cards[2].center());
-    assert_eq!(h.st.page, Page::Limiter);
+    // Canonical order: EQ, dynamic EQ, compressor, multiband, exciter,
+    // imager, then the limiter.
+    for (i, page) in [
+        (1, Page::DynamicEq),
+        (2, Page::Compressor),
+        (3, Page::Multiband),
+        (4, Page::Exciter),
+        (5, Page::Imager),
+        (6, Page::Limiter),
+        (0, Page::Eq),
+    ] {
+        h.click(&host, cards[i].center());
+        assert_eq!(h.st.page, page);
+    }
     assert!(host.calls().is_empty(), "{:?}", host.calls());
 }
 
@@ -590,16 +600,25 @@ fn power_button_toggles_the_module_bypass_in_one_edit() {
     host.clear();
     let id = ParamId::comp(CompField::Bypass);
     assert_eq!(host.get_plain(id), 1.0, "compressor bypassed by default");
-    h.click(&host, power_rect(card_rects(chain_row())[1]).center());
+    h.click(&host, power_rect(card_rects(chain_row())[2]).center());
     assert_eq!(
         host.calls(),
         vec![Call::Begin(id), Call::Set(id, 0.0), Call::End(id)]
     );
     assert_eq!(h.st.page, Page::Eq, "the power button does not select");
+    // The new modules' cards drive their own bypass.
+    host.clear();
+    h.click(&host, power_rect(card_rects(chain_row())[1]).center());
+    let d = ParamId::DYN_EQ_BYPASS;
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(d), Call::Set(d, 1.0), Call::End(d)]
+    );
 }
 
 #[test]
-fn dragging_a_card_past_the_other_writes_the_chain_order_only() {
+fn dragging_a_card_moves_its_module_and_writes_the_chain_order_only() {
+    use ChainModule::*;
     let host = Host::new();
     let mut h = Harness::new();
     h.idle(&host, 2);
@@ -609,81 +628,98 @@ fn dragging_a_card_past_the_other_writes_the_chain_order_only() {
     h.drag(
         &host,
         cards[0].center(),
-        cards[0].center() + vec2(60.0, 0.0),
+        cards[0].center() + vec2(card_pitch(chain_row()) / 2.0 - 10.0, 0.0),
     );
     assert!(host.calls().is_empty(), "{:?}", host.calls());
-    // Past the compressor's centre: the EQ and the compressor swap
-    // slots (1 and 3), in one gesture that opens both edits first.
+    // Onto the compressor: the EQ moves to slot 3, the dynamic EQ and
+    // the compressor shift left, in one gesture that opens every edit
+    // first.
     h.drag(
         &host,
         cards[0].center(),
-        cards[1].center() + vec2(10.0, 0.0),
+        cards[2].center() + vec2(10.0, 0.0),
     );
-    let (s1, s3) = (ParamId::chain_slot(0), ParamId::chain_slot(2));
-    let comp = f64::from(ChainModule::Compressor as u8);
-    let eq = f64::from(ChainModule::Eq as u8);
+    let s = |i| ParamId::chain_slot(i);
+    let v = |m: ChainModule| f64::from(m as u8);
     assert_eq!(
         host.calls(),
         vec![
-            Call::Begin(s1),
-            Call::Begin(s3),
-            Call::Set(s1, comp),
-            Call::Set(s3, eq),
-            Call::End(s1),
-            Call::End(s3)
+            Call::Begin(s(0)),
+            Call::Begin(s(1)),
+            Call::Begin(s(2)),
+            Call::Set(s(0), v(DynamicEq)),
+            Call::Set(s(1), v(Compressor)),
+            Call::Set(s(2), v(Eq)),
+            Call::End(s(0)),
+            Call::End(s(1)),
+            Call::End(s(2)),
         ]
+    );
+    assert_eq!(
+        read_order(&host),
+        [DynamicEq, Compressor, Eq, Multiband, Exciter, Imager]
     );
     assert_eq!(
         chain_pages(&read_order(&host)),
-        [Page::Compressor, Page::Eq, Page::Limiter]
+        [
+            Page::DynamicEq,
+            Page::Compressor,
+            Page::Eq,
+            Page::Multiband,
+            Page::Exciter,
+            Page::Imager,
+            Page::Limiter
+        ]
     );
-    // Swapped in place: the dynamic EQ keeps slot 2.
+    // And back, dragging the EQ (now third) to the first card.
+    host.clear();
+    h.drag(&host, cards[2].center(), cards[0].center());
+    assert_eq!(host.calls().len(), 9, "{:?}", host.calls());
+    assert_eq!(read_order(&host), ChainModule::CANONICAL);
+    // The limiter does not move, and nothing moves past slot 6.
+    host.clear();
+    h.drag(&host, cards[6].center(), cards[0].center());
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+    h.drag(&host, cards[4].center(), cards[6].center());
     assert_eq!(
         read_order(&host),
-        [
-            ChainModule::Compressor,
-            ChainModule::DynamicEq,
-            ChainModule::Eq,
-            ChainModule::Multiband,
-            ChainModule::Exciter,
-            ChainModule::Imager
-        ]
+        [Eq, DynamicEq, Compressor, Multiband, Imager, Exciter]
     );
-    // And back, dragging the EQ (now second) to the left.
-    host.clear();
-    h.drag(&host, cards[1].center(), cards[0].center());
-    assert_eq!(
-        host.calls(),
-        vec![
-            Call::Begin(s1),
-            Call::Begin(s3),
-            Call::Set(s1, eq),
-            Call::Set(s3, comp),
-            Call::End(s1),
-            Call::End(s3)
-        ]
-    );
-    assert_eq!(read_order(&host), ChainModule::CANONICAL);
 }
 
 #[test]
-fn order_after_drag_swaps_past_half_a_card() {
+fn order_after_drag_moves_to_the_slot_under_the_card() {
     use ChainModule::*;
     let canon = ChainModule::CANONICAL;
-    let swapped = [Compressor, DynamicEq, Eq, Multiband, Exciter, Imager];
-    let half = (card_rects(chain_row())[1].left() - card_rects(chain_row())[0].left()) / 2.0;
-    assert_eq!(order_after_drag(canon, 0, half - 1.0), canon);
-    assert_eq!(order_after_drag(canon, 0, half + 1.0), swapped);
-    assert_eq!(order_after_drag(canon, 1, -half - 1.0), swapped);
-    assert_eq!(order_after_drag(swapped, 1, -half - 1.0), canon);
-    assert_eq!(order_after_drag(canon, 0, -500.0), canon);
-    assert_eq!(order_after_drag(canon, 2, -500.0), canon);
-    // Other modules keep their slots.
-    let other = [Imager, Compressor, Multiband, Eq, Exciter, DynamicEq];
+    let pitch = card_pitch(chain_row());
+    let half = pitch / 2.0;
+    assert_eq!(order_after_drag(canon, 0, half - 1.0, pitch), canon);
     assert_eq!(
-        order_after_drag(other, 0, half + 1.0),
-        [Imager, Eq, Multiband, Compressor, Exciter, DynamicEq]
+        order_after_drag(canon, 0, half + 1.0, pitch),
+        [DynamicEq, Eq, Compressor, Multiband, Exciter, Imager]
     );
+    assert_eq!(
+        order_after_drag(canon, 5, -3.0 * pitch, pitch),
+        [Eq, DynamicEq, Imager, Compressor, Multiband, Exciter]
+    );
+    // Clamped to the section.
+    assert_eq!(order_after_drag(canon, 0, -500.0, pitch), canon);
+    assert_eq!(
+        order_after_drag(canon, 0, 5_000.0, pitch),
+        [DynamicEq, Compressor, Multiband, Exciter, Imager, Eq]
+    );
+    // The limiter's card has no slot.
+    assert_eq!(order_after_drag(canon, 6, -500.0, pitch), canon);
+    // A move is a permutation: every module once.
+    for from in 0..6 {
+        for k in -6..=6 {
+            #[allow(clippy::cast_precision_loss)]
+            let o = order_after_drag(canon, from, k as f32 * pitch, pitch);
+            let mut sorted = o.map(|m| m as u8);
+            sorted.sort_unstable();
+            assert_eq!(sorted, [0, 1, 2, 3, 4, 5]);
+        }
+    }
 }
 
 #[test]
@@ -1342,7 +1378,7 @@ fn undo_and_redo_restore_editor_gestures_only() {
     h.idle(&host, 2);
     let [_, _, undo, redo] = h.st.header_button_rects();
     let comp = ParamId::comp(CompField::Bypass);
-    let power = power_rect(card_rects(chain_row())[1]).center();
+    let power = power_rect(card_rects(chain_row())[2]).center();
     h.click(&host, power);
     assert_eq!(host.get_plain(comp), 0.0);
     // Automation is not an editor gesture: not recorded, not undone.
@@ -1383,7 +1419,7 @@ fn ab_switches_restore_each_slot_exactly() {
     assert!(h.st.snapshots.b_live());
     assert!(host.calls().is_empty(), "{:?}", host.calls());
 
-    h.click(&host, power_rect(card_rects(chain_row())[2]).center());
+    h.click(&host, power_rect(card_rects(chain_row())[6]).center());
     let b = *host.state.borrow();
     assert_ne!(a, b);
 
@@ -1403,4 +1439,119 @@ fn ab_switches_restore_each_slot_exactly() {
     h.click(&host, undo.center());
     h.idle(&host, 1);
     assert!(h.st.snapshots.can_redo());
+}
+
+// --- É8: dynamic EQ page ------------------------------------------------
+
+#[test]
+fn dynamic_eq_band_is_switched_on_where_asked_and_dragged_in_one_gesture() {
+    use mastering_protocol::DynEqField;
+    use mastering_ui::{handle_position, read_dyn_band};
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.st.page = Page::DynamicEq;
+    h.idle(&host, 2);
+    let map = h.map();
+    // Double-click on an empty spot: band 1 comes on at that frequency.
+    host.clear();
+    h.double_click(&host, map.pos(1_000.0, 18.0));
+    let (f, e) = (
+        ParamId::dyn_eq(0, DynEqField::Freq),
+        ParamId::dyn_eq(0, DynEqField::Enabled),
+    );
+    assert_one_gesture(&host.calls());
+    assert!(read_dyn_band(&host, 0).enabled);
+    assert!(
+        (host.get_plain(f) / 1_000.0 - 1.0).abs() < 0.02,
+        "{}",
+        host.get_plain(f)
+    );
+    assert_eq!(h.st.dyn_band, 0);
+    assert!(host.calls().contains(&Call::Set(e, 1.0)));
+
+    // Drag its handle: frequency and range in one gesture.
+    let from = handle_position(&map, &read_dyn_band(&host, 0));
+    host.clear();
+    h.drag(&host, from, map.pos(2_000.0, -9.0));
+    let r = ParamId::dyn_eq(0, DynEqField::Range);
+    let calls = host.calls();
+    assert_eq!(&calls[..2], &[Call::Begin(f), Call::Begin(r)]);
+    assert_eq!(&calls[calls.len() - 2..], &[Call::End(f), Call::End(r)]);
+    let band = read_dyn_band(&host, 0);
+    assert!(
+        (band.freq_hz / 2_000.0 - 1.0).abs() < 0.03,
+        "{}",
+        band.freq_hz
+    );
+    assert!((band.range_db + 9.0).abs() < 0.3, "{}", band.range_db);
+    assert!(h.st.open_edits().is_empty());
+
+    // Double-click on the handle: the band goes off.
+    host.clear();
+    h.double_click(&host, handle_position(&map, &band));
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(e), Call::Set(e, 0.0), Call::End(e)]
+    );
+}
+
+#[test]
+fn dynamic_eq_controls_edit_the_selected_band() {
+    use mastering_protocol::{DynEqField, DynEqMode, EqChannel};
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.st.page = Page::DynamicEq;
+    h.idle(&host, 2);
+    h.click(&host, h.st.dyn_chip_rect(2).center());
+    assert_eq!(h.st.dyn_band, 2);
+    let id = |f| ParamId::dyn_eq(2, f);
+
+    host.clear();
+    h.click(&host, h.st.dyn_switch_rect(0).center());
+    let e = id(DynEqField::Enabled);
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(e), Call::Set(e, 1.0), Call::End(e)]
+    );
+    // Below: right half of the mode selector.
+    let m = h.st.dyn_switch_rect(1);
+    h.click(&host, pos2(m.right() - 10.0, m.center().y));
+    assert_eq!(
+        host.get_plain(id(DynEqField::Mode)),
+        DynEqMode::Below as u8 as f64
+    );
+    // Side: last third of the channel selector.
+    let c = h.st.dyn_switch_rect(2);
+    h.click(&host, pos2(c.right() - 10.0, c.center().y));
+    assert_eq!(
+        host.get_plain(id(DynEqField::Channel)),
+        EqChannel::Side as u8 as f64
+    );
+    // A knob drag is one gesture on the band's own parameter.
+    let t = id(DynEqField::Threshold);
+    let k = h.st.control_rect(t, false).expect("threshold knob");
+    host.clear();
+    h.drag(&host, k.center(), k.center() - vec2(0.0, 40.0));
+    let calls = host.calls();
+    assert_eq!(calls.first(), Some(&Call::Begin(t)));
+    assert_eq!(calls.last(), Some(&Call::End(t)));
+    assert!(calls.iter().all(|c| match c {
+        Call::Begin(i) | Call::End(i) | Call::Set(i, _) => *i == t,
+        Call::Resize(..) => false,
+    }));
+    // Band 1 untouched.
+    assert!(!mastering_ui::read_dyn_band(&host, 0).enabled);
+}
+
+#[test]
+fn live_gain_takes_the_sign_of_the_range_and_stays_within_it() {
+    use mastering_ui::live_gain_db;
+    let mut b = mastering_ui::read_dyn_band(&Host::new(), 0);
+    assert_eq!(live_gain_db(&b, 3.0), 0.0, "off: no gain");
+    b.enabled = true;
+    b.range_db = -6.0;
+    assert_eq!(live_gain_db(&b, 3.0), -3.0);
+    assert_eq!(live_gain_db(&b, 9.0), -6.0);
+    b.range_db = 4.0;
+    assert_eq!(live_gain_db(&b, 3.0), 3.0);
 }

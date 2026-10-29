@@ -1072,7 +1072,8 @@ mod realtime {
                         while !stop_ui.load(Ordering::Relaxed) {
                             t += 1.0 / 60.0;
                             let n = frames_ui.fetch_add(1, Ordering::Relaxed);
-                            st.page = mastering_ui::Page::ALL[(n as usize / 10) % 3];
+                            st.page = mastering_ui::Page::ALL
+                                [(n as usize / 10) % mastering_ui::Page::ALL.len()];
                             mastering_ui::ParamAccess::set_plain(
                                 &host,
                                 ParamId::OUTPUT_GAIN,

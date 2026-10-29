@@ -11,7 +11,10 @@ mod support;
 use std::cell::RefCell;
 
 use egui::{Color32, Pos2, Rect, pos2, vec2};
-use mastering_protocol::{CompField, EngineState, EqField, FilterType, LimiterField, ParamId};
+use mastering_protocol::{
+    CompField, DynEqField, DynEqType, EngineState, EqChannel, EqField, FilterType, LimiterField,
+    ParamId,
+};
 use mastering_ui::mock::{MOCK_H, MOCK_W, MockLayout, MockPage, draw_mock};
 use mastering_ui::mock4::{MOCK4_H, MOCK4_W, Mock4Page, draw_mock4};
 use mastering_ui::theme::{self, color};
@@ -273,10 +276,43 @@ fn capture_editor(page: Page, zoom: f32) -> Canvas {
         values.set_plain(ParamId::comp(f), v);
     }
     values.set_plain(ParamId::limiter(LimiterField::Bypass), 0.0);
+    // Dynamic EQ: a low shelf that tames the lows, a sibilance cut on
+    // the mid.
+    for (b, kind, freq, q, thr, range, ch) in [
+        (
+            0,
+            DynEqType::LowShelf,
+            110.0,
+            0.7,
+            -26.0,
+            -4.0,
+            EqChannel::Stereo,
+        ),
+        (
+            1,
+            DynEqType::Bell,
+            6_500.0,
+            3.0,
+            -34.0,
+            -7.0,
+            EqChannel::Mid,
+        ),
+    ] {
+        let set = |f: DynEqField, v: f64| values.set_plain(ParamId::dyn_eq(b, f), v);
+        set(DynEqField::Enabled, 1.0);
+        set(DynEqField::Type, f64::from(kind as u8));
+        set(DynEqField::Freq, freq);
+        set(DynEqField::Q, q);
+        set(DynEqField::Threshold, thr);
+        set(DynEqField::Range, range);
+        set(DynEqField::Channel, f64::from(ch as u8));
+    }
     let mut st = UiState::default();
     st.page = page;
     st.selected_band = 2;
-    let view = AnalysisView::default();
+    st.dyn_band = 1;
+    let mut view = AnalysisView::default();
+    view.meters.dyn_eq_db = [2.6, 5.1, 0.0, 0.0];
     raster::render_window(
         &themed_ctx(),
         BASE_W as f32 * zoom,
@@ -293,6 +329,8 @@ fn capture_editor(page: Page, zoom: f32) -> Canvas {
 fn editor_captures() {
     let dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/phase2/editor");
+    let phase4 =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/phase4/editor");
     let write = std::env::var_os("SONDER_WRITE_CAPTURES").is_some();
     for page in Page::ALL {
         for zoom in ZOOMS {
@@ -302,12 +340,15 @@ fn editor_captures() {
             // background gradient, not the clear colour.
             assert_ne!(c.get(c.width - 2, c.height - 2), Color32::BLACK);
             if write {
-                std::fs::create_dir_all(&dir).unwrap();
-                let slug = match page {
-                    Page::Eq => "eq",
-                    Page::Compressor => "compressor",
-                    Page::Limiter => "limiter",
+                let (dir, slug) = match page {
+                    Page::Eq => (dir.clone(), "eq"),
+                    Page::Compressor => (dir.clone(), "compressor"),
+                    Page::Limiter => (dir.clone(), "limiter"),
+                    Page::DynamicEq => (phase4.clone(), "dynamic-eq"),
+                    // Panels of É9 and É10.
+                    Page::Multiband | Page::Exciter | Page::Imager => continue,
                 };
+                std::fs::create_dir_all(&dir).unwrap();
                 let name = format!("{slug}-{:.0}.png", zoom * 100.0);
                 raster::write_png(&c, &dir.join(name)).unwrap();
             }

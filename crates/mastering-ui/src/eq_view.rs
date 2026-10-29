@@ -252,7 +252,7 @@ pub const SPECTRUM_BOTTOM_DB: f32 = -90.0;
 
 /// Spectrum before (outline) and after (filled) the chain, behind the
 /// EQ curves.
-fn draw_spectrum(painter: &egui::Painter, map: &GraphMap, s: &SpectrumView<'_>) {
+pub(crate) fn draw_spectrum(painter: &egui::Painter, map: &GraphMap, s: &SpectrumView<'_>) {
     let rect = map.rect;
     let y = |db: f32| {
         let u =
@@ -302,7 +302,7 @@ pub(crate) struct GridCache {
 }
 
 impl GridCache {
-    fn update(&mut self, ctx: &egui::Context, p: &Painter, plot: Rect, map: &GraphMap) {
+    pub(crate) fn update(&mut self, ctx: &egui::Context, p: &Painter, plot: Rect, map: &GraphMap) {
         let ppp = ctx.pixels_per_point();
         let key = (plot, ppp.to_bits());
         if self.key == Some(key) {
@@ -375,7 +375,7 @@ impl GridCache {
         }
     }
 
-    fn paint_labels(&self, p: &Painter) {
+    pub(crate) fn paint_labels(&self, p: &Painter) {
         for (at, g) in &self.labels {
             p.galley(*at, Arc::clone(g), color::TEXT_FAINT);
         }
