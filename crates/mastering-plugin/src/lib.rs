@@ -194,6 +194,7 @@ impl PluginLogic for Sonder {
             context.transport.playing,
             state.sample_rate,
         );
+        params.bridge.set_tempo(context.transport.tempo);
         context.set_meter(P::MeterInLeft, m.in_peak[0]);
         context.set_meter(P::MeterInRight, m.in_peak[1]);
         context.set_meter(P::MeterLeft, m.out_peak[0]);

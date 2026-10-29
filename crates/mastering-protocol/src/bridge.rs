@@ -61,6 +61,10 @@ pub struct InstanceInfo {
     /// carry the music.
     #[serde(default)]
     pub output_peak_dbfs: Option<f64>,
+    /// Host tempo, BPM, when the host gives one (for attack and release
+    /// in time with the music).
+    #[serde(default)]
+    pub tempo_bpm: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -251,6 +255,9 @@ pub struct LiveMeters {
     pub correlation: f64,
     /// Transport playing, as far as the plugin knows.
     pub playing: bool,
+    /// Host tempo, BPM, when the host gives one.
+    #[serde(default)]
+    pub tempo_bpm: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -410,6 +417,7 @@ mod tests {
             agent_control: false,
             playing: true,
             output_peak_dbfs: Some(-3.5),
+            tempo_bpm: Some(124.0),
         };
         let outcomes = vec![
             Outcome::Ok(ResponseBody::Hello { info }),

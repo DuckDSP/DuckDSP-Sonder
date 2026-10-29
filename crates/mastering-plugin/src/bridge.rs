@@ -67,6 +67,8 @@ pub struct BridgeShared {
     pub meters: MeterCells,
     playing: AtomicBool,
     sample_rate: AtomicU64,
+    /// Host tempo, BPM (f64 bits); 0 when the host gives none.
+    tempo: AtomicU64,
     pending: ArrayQueue<(u32, f64)>,
     /// Batches queued / batches fully handed to the audio thread.
     queued_gen: AtomicU64,
@@ -97,6 +99,7 @@ impl Default for BridgeShared {
             meters: MeterCells::default(),
             playing: AtomicBool::new(false),
             sample_rate: AtomicU64::new(0f64.to_bits()),
+            tempo: AtomicU64::new(0f64.to_bits()),
             pending: ArrayQueue::new(QUEUE_CAPACITY),
             queued_gen: AtomicU64::new(0),
             drained_gen: AtomicU64::new(0),
@@ -317,6 +320,21 @@ impl BridgeShared {
         f64::from_bits(self.sample_rate.load(Ordering::Relaxed))
     }
 
+    /// Records the host's tempo for this block. Real-time safe.
+    pub fn set_tempo(&self, bpm: f64) {
+        let bpm = if bpm.is_finite() && bpm > 0.0 {
+            bpm
+        } else {
+            0.0
+        };
+        self.tempo.store(bpm.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Host tempo, when it gives one.
+    pub fn tempo(&self) -> Option<f64> {
+        Some(f64::from_bits(self.tempo.load(Ordering::Relaxed))).filter(|&t| t > 0.0)
+    }
+
     /// Queues one batch; returns its generation, or `None` if the queue
     /// lacks room (nothing is queued then).
     pub fn queue(&self, changes: &[(u32, f64)]) -> Option<u64> {
@@ -515,6 +533,7 @@ mod server {
                 agent_control: s.agent_control(),
                 playing: s.playing(),
                 output_peak_dbfs: s.last_peak_db(),
+                tempo_bpm: s.tempo(),
             }
         }
 
@@ -659,7 +678,7 @@ mod server {
                 state: encode_state(&s.current_state()),
             }),
             RequestBody::GetMeters => K(ResponseBody::Meters {
-                meters: live_meters(&s.meters.take(), s.playing()),
+                meters: live_meters(&s.meters.take(), s.playing(), s.tempo()),
             }),
             RequestBody::GetHistory => K(ResponseBody::History {
                 entries: s.history(),
@@ -853,7 +872,7 @@ mod server {
         }
     }
 
-    fn live_meters(m: &MeterFrame, playing: bool) -> LiveMeters {
+    fn live_meters(m: &MeterFrame, playing: bool, tempo_bpm: Option<f64>) -> LiveMeters {
         let finite = |v: f32| if v.is_finite() { f64::from(v) } else { -120.0 };
         LiveMeters {
             lufs_momentary: finite(m.momentary_lufs),
@@ -863,6 +882,7 @@ mod server {
             limiter_gr_db: f64::from(m.limiter_gr_db),
             correlation: f64::from(m.correlation),
             playing,
+            tempo_bpm,
         }
     }
 

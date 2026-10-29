@@ -50,6 +50,12 @@ pub const PRESENCE_HZ: (f64, f64) = (2_000.0, 4_500.0);
 /// Excess of the sibilance region over the presence region, dB, in band
 /// powers (pink noise reads 0).
 pub const SIBILANCE_MAX_DB: f64 = 2.0;
+/// Rise of a band's loud moments above its usual share of the spectrum
+/// (relative 95th percentile minus median, 0.4 s blocks) that is
+/// reported, dB. Steady noise reads 1-3 dB.
+pub const BAND_PEAK_DB: f64 = 6.0;
+/// Below this many seconds, measurements depend on the passage.
+pub const SHORT_WINDOW_S: f64 = 20.0;
 /// Matched band difference to a reference that is reported, dB.
 pub const REFERENCE_BAND_DB: f64 = 3.0;
 /// Spread between references above which a band is not reported: they
@@ -190,6 +196,29 @@ pub fn observe(r: &AnalysisReport, target_lufs: Option<f64>) -> Vec<Observation>
                 s - p
             ),
         });
+    }
+    for b in &r.band_dynamics {
+        if let Some(peak) = b.relative_peak_db
+            && peak > BAND_PEAK_DB
+        {
+            let tool = if b.to_hz <= 250.0 {
+                "multiband compressor on the low band, or a dynamic EQ band"
+            } else {
+                "dynamic EQ band (or multiband) acting only in those moments"
+            };
+            out.push(Observation {
+                id: "band_moves",
+                severity: Severity::Note,
+                measured: peak,
+                threshold: BAND_PEAK_DB,
+                unit: "dB",
+                source: "band level relative to the rest of the spectrum over 0.4 s blocks: 95th percentile minus median (steady noise reads 1-3 dB); a heuristic, listen before acting",
+                message: format!(
+                    "{} ({:.0}-{:.0} Hz) jumps {peak:.1} dB above its usual share in its loud moments: if it sounds like a problem there, a {tool} treats it without changing the rest of the time",
+                    b.name, b.from_hz, b.to_hz
+                ),
+            });
+        }
     }
     if let (Some(t), Some(i)) = (target_lufs, l.integrated_lufs)
         && (i - t).abs() > TARGET_TOLERANCE_LU
