@@ -1374,3 +1374,21 @@ fn editor_zoom_is_saved_with_the_state() {
     other.params().schema_version.set_ui_scale(-2.0);
     assert_eq!(other.params().schema_version.ui_scale(), 1.0);
 }
+
+/// Phase 5 É7: the user's agent control switch is saved with the
+/// project; a new instance and a project written before É7 have it off.
+#[test]
+fn agent_control_is_saved_with_the_state() {
+    let plugin = Plugin::create();
+    assert!(!plugin.params().bridge.agent_control(), "off by default");
+    plugin.params().bridge.set_agent_control(true);
+    let saved = truce_core::state::snapshot_plugin(&plugin);
+
+    let mut other = Plugin::create();
+    truce_core::state::restore_plugin(&mut other, &saved).expect("state loads");
+    assert!(other.params().bridge.agent_control());
+
+    let mut old = Plugin::create();
+    truce_core::state::restore_plugin(&mut old, &phase1_state(0.0)).expect("phase 1 state loads");
+    assert!(!old.params().bridge.agent_control());
+}

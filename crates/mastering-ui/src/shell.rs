@@ -119,6 +119,47 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
             if bypassed { 0.0 } else { 1.0 },
         );
     }
+
+    // AI panel (ADR 0007 É7), set apart from the global controls.
+    if st.agent.is_some() {
+        ai_button(ui, p, bypass_r.left() - space::L, y, st);
+    }
+}
+
+/// Header AI button ending at `right`: opens the panel in place of the
+/// module. Its dot is lit while an agent is connected; a badge shows a
+/// proposal waiting while the panel is closed.
+fn ai_button(ui: &mut egui::Ui, p: &Painter, right: f32, y: f32, st: &mut UiState) {
+    let Some(link) = st.agent.clone() else {
+        return;
+    };
+    let rule_x = right;
+    p.line_segment(
+        [pos2(rule_x, y - 14.0), pos2(rule_x, y + 14.0)],
+        Stroke::new(1.0_f32, color::GRID_STRONG),
+    );
+    let h = 34.0;
+    let r = Rect::from_min_size(pos2(rule_x - space::L - 64.0, y - h / 2.0), vec2(64.0, h));
+    st.ai_button = r;
+    let resp = ui
+        .interact(r, ui.id().with("sonder-ai"), Sense::click())
+        .on_hover_text("Intelligent mastering: an MCP agent proposes, you listen and decide");
+    if resp.clicked() {
+        st.ai_open = !st.ai_open;
+    }
+    pill(p, r, "   AI", st.ai_open, color::AI);
+    let dot = pos2(r.left() + 17.0, y);
+    if link.0.client().is_some() {
+        glow(p, dot, 3.5, color::AI);
+        p.circle_filled(dot, 3.5, color::AI);
+    } else {
+        p.circle_stroke(dot, 3.5, Stroke::new(1.2_f32, color::TEXT_FAINT));
+    }
+    if !st.ai_open && crate::ai_view::waiting(&link.0.history()).is_some() {
+        let b = r.right_top() + vec2(-3.0, 3.0);
+        p.circle_filled(b, 7.5, color::AI);
+        text(p, b, Align2::CENTER_CENTER, "1", 11.0, color::BG);
+    }
 }
 
 /// Preset browser: previous, name (opens the menu), next. Loading a
@@ -131,7 +172,8 @@ fn preset_browser(
     st: &mut UiState,
 ) {
     let y = r.center().y;
-    let full = Rect::from_center_size(pos2(r.center().x - 110.0, y), vec2(260.0, 34.0));
+    // Left enough to leave room for the AI button (phase 5).
+    let full = Rect::from_center_size(pos2(r.center().x - 156.0, y), vec2(220.0, 34.0));
     let prev = Rect::from_min_size(full.min, vec2(34.0, full.height()));
     let next = Rect::from_min_size(pos2(full.right() - 34.0, full.top()), prev.size());
     let name = Rect::from_min_max(
@@ -582,6 +624,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
             set_once(params, page.bypass(), if bypassed { 0.0 } else { 1.0 });
         } else if resp.clicked() {
             st.page = page;
+            st.ai_open = false;
         }
         if resp.dragged()
             && let (Some(now), Some(from)) = (
@@ -615,7 +658,14 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
         if dragged.is_some_and(|(s, _)| s == slot) {
             continue;
         }
-        draw_card(p, card, page, slot < CHAIN_SLOTS, params, st.page == page);
+        draw_card(
+            p,
+            card,
+            page,
+            slot < CHAIN_SLOTS,
+            params,
+            !st.ai_open && st.page == page,
+        );
     }
     if let (Some((slot, dx)), Some(to)) = (dragged, target) {
         // Where it lands: a bar in the gap on the side it comes from.
@@ -633,7 +683,14 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
         let lo = rects[0].left() - rects[slot].left();
         let hi = rects[CHAIN_SLOTS - 1].left() - rects[slot].left();
         let card = rects[slot].translate(vec2(dx.clamp(lo, hi), 0.0));
-        draw_card(p, card, pages[slot], true, params, st.page == pages[slot]);
+        draw_card(
+            p,
+            card,
+            pages[slot],
+            true,
+            params,
+            !st.ai_open && st.page == pages[slot],
+        );
     }
 }
 
@@ -741,6 +798,10 @@ fn editor(
     analysis: &AnalysisView<'_>,
     st: &mut UiState,
 ) {
+    if st.ai_open {
+        crate::ai_view::page(ui, p, r, params, st);
+        return;
+    }
     let title_y = editor_title(p, r, st.page.title(), st.page.accent());
     let body = Rect::from_min_max(
         pos2(r.left() + space::L, title_y + 24.0),

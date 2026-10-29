@@ -9,6 +9,7 @@
 
 use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqChannel, EqField, FilterType, ParamId, Slope};
 
+mod ai_view;
 mod analysis;
 mod comp_view;
 mod controls;
@@ -29,6 +30,7 @@ mod shell;
 pub mod snapshots;
 pub mod theme;
 
+pub use ai_view::{AgentHandle, AgentLink, AiAction, AiRects, act as ai_act, waiting};
 pub use analysis::{
     AnalysisReader, AnalysisView, HISTORY_LEN, HISTORY_SECONDS, History, HistoryPoint,
     METER_FLOOR_DB, MeterDisplay, SpectrumView,
@@ -193,6 +195,13 @@ pub struct UiState {
     pub snapshots: snapshots::Snapshots,
     /// Header A/B, copy, undo and redo buttons, last frame.
     pub(crate) header_buttons: [egui::Rect; 4],
+    /// The instance's bridge, when the plugin has one (ADR 0007 É7).
+    pub agent: Option<AgentHandle>,
+    /// The AI panel is shown in place of the module.
+    pub ai_open: bool,
+    pub(crate) ai: ai_view::AiState,
+    /// Header AI button, last frame.
+    pub(crate) ai_button: egui::Rect,
 }
 
 impl UiState {
@@ -330,6 +339,18 @@ impl UiState {
         self.header_buttons
     }
 
+    /// Controls of the AI panel in the last frame.
+    #[must_use]
+    pub fn ai_rects(&self) -> &AiRects {
+        &self.ai.rects
+    }
+
+    /// Header AI button of the last frame.
+    #[must_use]
+    pub fn ai_button_rect(&self) -> egui::Rect {
+        self.ai_button
+    }
+
     /// Message currently shown on the graph, if any.
     #[must_use]
     pub fn notice(&self) -> Option<&str> {
@@ -377,6 +398,10 @@ impl Default for UiState {
             browser: [egui::Rect::NOTHING; 3],
             snapshots: snapshots::Snapshots::default(),
             header_buttons: [egui::Rect::NOTHING; 4],
+            agent: None,
+            ai_open: false,
+            ai: ai_view::AiState::default(),
+            ai_button: egui::Rect::NOTHING,
         }
     }
 }

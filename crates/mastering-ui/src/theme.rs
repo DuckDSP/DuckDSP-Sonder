@@ -47,6 +47,9 @@ pub mod color {
     pub const MULTIBAND: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x3D);
     pub const IMAGER: Color32 = SIDE;
     pub const EXCITER: Color32 = Color32::from_rgb(0xC3, 0xE0, 0x5A);
+    /// Phase 5 (ADR 0007, É6 mock): the AI section and the reference.
+    pub const AI: Color32 = Color32::from_rgb(0x5E, 0xE6, 0xB8);
+    pub const REF: Color32 = Color32::from_rgb(0xF2, 0xE6, 0xCF);
 
     /// Meters: under −6 dBFS, up to the ceiling, over it.
     pub const METER_OK: Color32 = Color32::from_rgb(0x2E, 0xD3, 0x8C);

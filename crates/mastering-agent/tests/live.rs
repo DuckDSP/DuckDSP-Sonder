@@ -230,6 +230,23 @@ fn an_agent_drives_the_plugin_in_the_host() {
         changed.to_string().contains("limiter.ceiling_db"),
         "{changed}"
     );
+    // The proposal waits for the user, with its rationale; the user
+    // keeps it in the editor and the agent reads the decision.
+    let h = c.ok("live_get_history", json!({}));
+    let e = &h["entries"][0];
+    assert_eq!(e["status"], json!("listening"), "{h}");
+    assert!(e["rationale"].as_str().unwrap().contains("test"), "{h}");
+    assert_eq!(
+        h["entries"].as_array().unwrap().len(),
+        1,
+        "refusals leave no entry"
+    );
+    host.params.bridge.set_status(
+        e["id"].as_u64().unwrap(),
+        mastering_protocol::bridge::EntryStatus::Kept,
+    );
+    let h = c.ok("live_get_history", json!({}));
+    assert_eq!(h["entries"][0]["status"], json!("kept"), "{h}");
 
     // Analysis of what the host played (the fake host plays noise),
     // asked for more than was recorded since the connect: it waits.

@@ -84,13 +84,22 @@ pub enum RequestBody {
     ApplyChanges {
         changes: Vec<ParamChange>,
         author: Author,
+        /// Why, in a few sentences: shown to the user next to the
+        /// changes (É7). Optional on the wire; the MCP tool requires it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rationale: Option<String>,
     },
     /// Replaces the whole state (restore of a snapshot, push of a session).
     SetState {
         state: Value,
         author: Author,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rationale: Option<String>,
     },
     GetMeters,
+    /// What happened to the changes: the agent's proposals and what the
+    /// user did with them (kept, reverted, some changes left out).
+    GetHistory,
     /// Writes the last `seconds` of audio to a float WAV in the bridge
     /// folder and returns its path.
     Capture {
@@ -135,6 +144,52 @@ pub enum ResponseBody {
         sample_rate: f64,
         frames: u64,
     },
+    History {
+        /// Newest first.
+        entries: Vec<HistoryEntry>,
+    },
+}
+
+/// Where a set of changes stands (É7). An agent's proposal is applied at
+/// once so the user can hear it, and stays `Listening` until the user
+/// keeps or reverts it in the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryStatus {
+    /// Applied, waiting for the user's decision.
+    Listening,
+    /// The user kept it (only the changes still `on`).
+    Kept,
+    /// The user reverted it: every change is back to its old value.
+    Reverted,
+    /// A newer proposal came before a decision; its values stay.
+    Replaced,
+    /// Written by the user's side (`author: user`): nothing to decide.
+    Applied,
+}
+
+/// One change of an entry, and whether the user left it in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntryChange {
+    #[serde(flatten)]
+    pub change: Change,
+    /// `false` when the user unticked it: the parameter is back to `old`.
+    pub on: bool,
+}
+
+/// One request that changed the instance, as the editor shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    /// Counts from 1 in this instance's life.
+    pub id: u64,
+    pub author: Author,
+    /// Connected client's name (from its `hello`).
+    pub client: String,
+    pub rationale: Option<String>,
+    pub status: EntryStatus,
+    pub changes: Vec<EntryChange>,
+    /// Seconds since the changes were applied.
+    pub age_seconds: f64,
 }
 
 /// Owned form of [`AppliedChange`], so a client can read it back.
@@ -265,12 +320,15 @@ mod tests {
                     ParamChange::new("eq.band1.type", "Bell"),
                 ],
                 author: Author::Agent,
+                rationale: Some("why".into()),
             },
             RequestBody::SetState {
                 state: encode_state(&EngineState::default()),
                 author: Author::User,
+                rationale: None,
             },
             RequestBody::GetMeters,
+            RequestBody::GetHistory,
             RequestBody::Capture {
                 tap: Tap::Output,
                 seconds: 10.0,
@@ -294,6 +352,16 @@ mod tests {
             outcome: Outcome::Err(BridgeError::AgentControlDisabled),
         });
         assert_eq!(line, r#"{"id":7,"err":{"error":"agent_control_disabled"}}"#);
+        // A client of before É7 sends no rationale.
+        let req: Request =
+            from_line(r#"{"id":1,"op":"apply_changes","changes":[],"author":"agent"}"#).unwrap();
+        assert!(matches!(
+            req.body,
+            RequestBody::ApplyChanges {
+                rationale: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -332,6 +400,23 @@ mod tests {
                 path: "/tmp/x.wav".into(),
                 sample_rate: 48_000.0,
                 frames: 480_000,
+            }),
+            Outcome::Ok(ResponseBody::History {
+                entries: vec![HistoryEntry {
+                    id: 3,
+                    author: Author::Agent,
+                    client: "sonder-mcp 0.5.0".into(),
+                    rationale: Some("Lower ceiling".into()),
+                    status: EntryStatus::Listening,
+                    changes: applied
+                        .iter()
+                        .map(|c| EntryChange {
+                            change: Change::from(c),
+                            on: false,
+                        })
+                        .collect(),
+                    age_seconds: 1.5,
+                }],
             }),
             Outcome::Err(BridgeError::UnsupportedProtocol { supported: 1 }),
             Outcome::Err(BridgeError::CaptureUnavailable {

@@ -56,10 +56,13 @@ you want that?\"), never to copy a curve, and say when the references disagree (
 multiband), lows wide in stereo (imager mono bass), a dull top that EQ cannot fix (exciter, \
 little mix, it adds harmonics and aliasing).
 7. Mode B (live_* tools): the plugin open in the user's host (Logic). live_connect, then \
-live_analyze what the user played and live_get_parameters. Changes are heard at once and \
-recorded by the host: make them only when the user turned on \"Agent control\" in the plugin \
-and asked for the change or let you iterate; say what you changed. To try settings offline \
-first, live_pull_to_session, work in the session, then live_push_session.
+live_analyze what the user played and live_get_parameters. live_apply_changes is a proposal: \
+applied at once so the user hears it, shown in the plugin with your rationale; the user leaves \
+changes out, compares before/after, then keeps or reverts it there. Make one only when the user \
+turned on \"Agent control\" in the plugin; one proposal at a time (a new one replaces the one \
+waiting). Before the next, call live_get_history to see what the user kept, left out or \
+reverted, and build on that. To try settings offline first, live_pull_to_session, work in the \
+session, then live_push_session.
 Values are plain units (dB, Hz, ms, ratio, %); switches take true/false; choices take their \
 name. get_engine_capabilities lists every parameter with its range and meaning.";
 
@@ -984,7 +987,7 @@ impl SonderServer {
 
     #[cfg(unix)]
     #[tool(
-        description = "Change settings of the plugin in the host, all or nothing, with a rationale and its kind. The user hears it at once and the host records it like a move of the user. Only when the user allowed agent control in the plugin and asked for this change or let you iterate."
+        description = "Propose settings to the plugin in the host, all or nothing, with a rationale and its kind. Applied at once so the user hears them, and shown in the plugin with the rationale: the user keeps them (all or some), compares with before, or reverts. Only when the user allowed agent control in the plugin. live_get_history tells what the user decided."
     )]
     fn live_apply_changes(&self, Parameters(a): Parameters<ApplyArgs>) -> CallToolResult {
         let changes = match changes_of(a.changes) {
@@ -996,8 +999,14 @@ impl SonderServer {
         }
         let kind = format!("{:?}", a.rationale_kind).to_lowercase();
         self.with_live(|c| {
-            let applied = c.apply(changes, mastering_protocol::bridge::Author::Agent)?;
-            Ok(json!({ "applied": applied, "rationale": a.rationale, "rationale_kind": kind }))
+            let why = format!("{} ({kind})", a.rationale.trim());
+            let applied = c.apply(changes, mastering_protocol::bridge::Author::Agent, Some(why))?;
+            Ok(json!({
+                "applied": applied,
+                "rationale": a.rationale,
+                "rationale_kind": kind,
+                "status": "listening: the user is hearing it and will keep or revert it in the plugin",
+            }))
         })
     }
 
@@ -1091,9 +1100,22 @@ impl SonderServer {
             }
         };
         self.with_live(|c| {
-            let applied = c.set_state(&state, mastering_protocol::bridge::Author::Agent)?;
+            let applied = c.set_state(
+                &state,
+                mastering_protocol::bridge::Author::Agent,
+                Some(a.rationale.trim().to_owned()),
+            )?;
             Ok(json!({ "applied": applied, "rationale": a.rationale }))
         })
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "What happened to your proposals in the plugin, newest first: listening (the user has not decided), kept (with the changes the user left out: on=false), reverted, or replaced by a newer proposal; also the user's own changes made through the bridge. Check it before the next proposal.",
+        annotations(read_only_hint = true)
+    )]
+    fn live_get_history(&self) -> CallToolResult {
+        self.with_live(|c| Ok(json!({ "entries": c.history()? })))
     }
 
     #[tool(
