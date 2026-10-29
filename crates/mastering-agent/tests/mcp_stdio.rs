@@ -96,12 +96,13 @@ fn tmp(tag: &str) -> PathBuf {
 }
 
 /// ADR 0005 §4.4 as built, sorted.
-const TOOLS: [&str; 35] = [
+const TOOLS: [&str; 36] = [
     "analyze_audio",
     "analyze_reference",
     "apply_parameter_changes",
     "apply_proposal",
     "compare_renders",
+    "delete_sessions",
     "export_master",
     "export_preset",
     "get_engine_capabilities",
@@ -204,6 +205,37 @@ fn sessions_stay_under_the_sessions_folder() {
             "{bad}: {v}"
         );
     }
+
+    // Listing with sizes, then deleting: confirmed, under the root, not
+    // the open session, never the source.
+    let l = c.ok("list_sessions", json!({}));
+    assert_eq!(l["sessions"].as_array().unwrap().len(), 2, "{l}");
+    assert!(l["sessions"][0]["size_mb"].is_number(), "{l}");
+    let other = o["dir"].as_str().unwrap().to_string();
+    let (err, v) = c.call("delete_sessions", json!({"dirs": [other]}));
+    assert!(err && v.to_string().contains("user_confirmed"), "{v}");
+    for bad in [
+        copy.to_string_lossy().to_string(),
+        session.clone(),
+        root.to_string_lossy().to_string(),
+    ] {
+        let (err, v) = c.call(
+            "delete_sessions",
+            json!({"dirs": [other, bad], "user_confirmed": true}),
+        );
+        assert!(err, "{bad}: {v}");
+        assert!(
+            std::path::Path::new(&other).exists(),
+            "nothing deleted on a refusal"
+        );
+    }
+    let d = c.ok(
+        "delete_sessions",
+        json!({"dirs": [other], "user_confirmed": true}),
+    );
+    assert_eq!(d["deleted"].as_array().unwrap().len(), 1, "{d}");
+    assert!(!std::path::Path::new(&other).exists());
+    assert!(std::path::Path::new(&session).exists() && wav.exists());
 }
 
 #[test]
