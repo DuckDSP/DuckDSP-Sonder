@@ -404,7 +404,7 @@ fn band_chips(
 
 /// Segmented control bound to an enum parameter: a click on a segment
 /// is one edit.
-fn segmented_param(
+pub(crate) fn segmented_param(
     ui: &egui::Ui,
     p: &Painter,
     params: &dyn ParamAccess,

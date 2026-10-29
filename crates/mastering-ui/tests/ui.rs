@@ -1555,3 +1555,99 @@ fn live_gain_takes_the_sign_of_the_range_and_stays_within_it() {
     b.range_db = 4.0;
     assert_eq!(live_gain_db(&b, 3.0), 3.0);
 }
+
+// --- É9: multiband and imager pages -------------------------------------
+
+#[test]
+fn multiband_crossover_drags_in_one_gesture_and_tags_toggle() {
+    use mastering_protocol::{MbBandField, MbField};
+    use mastering_ui::{mb_settings, xover_grip};
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.st.page = Page::Multiband;
+    h.idle(&host, 2);
+    let map = h.map();
+    // Default: 3 bands, so 2 crossovers on screen.
+    let s = mb_settings(&host);
+    assert_eq!(s.band_count.bands(), 3);
+    let x2 = ParamId::mb(MbField::Xover2);
+    let grip = xover_grip(&map, s.crossovers()[1]);
+    host.clear();
+    h.drag(&host, grip.center(), pos2(map.x(2_000.0), grip.center().y));
+    let calls = host.calls();
+    assert_eq!(calls.first(), Some(&Call::Begin(x2)));
+    assert_eq!(calls.last(), Some(&Call::End(x2)));
+    assert!(calls.iter().all(|c| match c {
+        Call::Begin(i) | Call::End(i) | Call::Set(i, _) => *i == x2,
+        Call::Resize(..) => false,
+    }));
+    assert!(
+        (host.get_plain(x2) / 2_000.0 - 1.0).abs() < 0.03,
+        "{}",
+        host.get_plain(x2)
+    );
+
+    // 4 bands: right half of the selector, one edit.
+    let seg = h.st.mb_count_rect();
+    host.clear();
+    h.click(&host, pos2(seg.right() - 10.0, seg.center().y));
+    let bc = ParamId::mb(MbField::BandCount);
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(bc), Call::Set(bc, 1.0), Call::End(bc)]
+    );
+
+    // Solo of band 2, one edit; its bypass too.
+    for (k, f) in [(0, MbBandField::Solo), (1, MbBandField::Bypass)] {
+        host.clear();
+        h.click(&host, h.st.mb_tag_rect(1, k).center());
+        let id = ParamId::mb_band(1, f);
+        assert_eq!(
+            host.calls(),
+            vec![Call::Begin(id), Call::Set(id, 1.0), Call::End(id)]
+        );
+    }
+    assert!(h.st.open_edits().is_empty());
+}
+
+#[test]
+fn imager_mono_bass_and_width_knob_are_host_gestures() {
+    use mastering_protocol::ImagerField;
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.st.page = Page::Imager;
+    h.idle(&host, 2);
+    let mb = ParamId::imager(ImagerField::MonoBass);
+    host.clear();
+    h.click(&host, h.st.imager_mono_rect().center());
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(mb), Call::Set(mb, 1.0), Call::End(mb)]
+    );
+    let w = ParamId::imager(ImagerField::Width4);
+    let k = h.st.control_rect(w, false).expect("width knob");
+    host.clear();
+    h.drag(&host, k.center(), k.center() - vec2(0.0, 50.0));
+    let calls = host.calls();
+    assert_eq!(calls.first(), Some(&Call::Begin(w)));
+    assert_eq!(calls.last(), Some(&Call::End(w)));
+    assert!(host.get_plain(w) > 100.0);
+    // Crossovers of the imager are its own parameters.
+    let x1 = ParamId::imager(ImagerField::Xover1);
+    assert!(h.st.control_rect(x1, false).is_some());
+}
+
+#[test]
+fn band_edges_and_scope_points() {
+    use mastering_ui::{band_edges, scope_points};
+    let e = band_edges([120.0, 1_000.0, 5_000.0], 3);
+    assert_eq!(
+        e,
+        vec![(20.0, 120.0), (120.0, 1_000.0), (1_000.0, 20_000.0)]
+    );
+    assert_eq!(band_edges([120.0, 1_000.0, 5_000.0], 4).len(), 4);
+    // Mono goes up, side across; full scale at the rim.
+    let c = pos2(100.0, 100.0);
+    let p = scope_points(&[1.0, 1.0, 0.0], &[1.0, -1.0, 0.0], c, 50.0);
+    assert_eq!(p, vec![pos2(100.0, 50.0), pos2(150.0, 100.0), c]);
+}

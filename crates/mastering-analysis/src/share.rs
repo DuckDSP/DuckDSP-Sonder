@@ -222,6 +222,8 @@ pub struct MeterFrame {
     /// Gain change of each dynamic EQ band at its largest, positive dB
     /// (its sign is the band's range: negative cuts, positive boosts).
     pub dyn_eq_db: [f32; 4],
+    /// Gain reduction of each multiband band, positive dB (maximum).
+    pub mb_gr_db: [f32; 4],
 }
 
 impl Default for MeterFrame {
@@ -241,6 +243,7 @@ impl Default for MeterFrame {
             band_correlation: [1.0; 4],
             mono_loss_db: 0.0,
             dyn_eq_db: [0.0; 4],
+            mb_gr_db: [0.0; 4],
         }
     }
 }
@@ -272,6 +275,7 @@ pub struct MeterCells {
     /// Correlation, the 4 band correlations, mono loss.
     stereo: [AtomicU32; 6],
     dyn_eq: [AtomicU32; 4],
+    mb_gr: [AtomicU32; 4],
     /// Whether loudness values were ever published (0 bits would read
     /// as 0 LUFS otherwise).
     loudness_valid: AtomicU32,
@@ -296,6 +300,9 @@ impl MeterCells {
         self.limiter_gr
             .fetch_max(peak_bits(f.limiter_gr_db), Ordering::Relaxed);
         for (cell, v) in self.dyn_eq.iter().zip(f.dyn_eq_db) {
+            cell.fetch_max(peak_bits(v), Ordering::Relaxed);
+        }
+        for (cell, v) in self.mb_gr.iter().zip(f.mb_gr_db) {
             cell.fetch_max(peak_bits(v), Ordering::Relaxed);
         }
         self.momentary
@@ -335,6 +342,9 @@ impl MeterCells {
             clipped_samples: self.clipped.swap(0, Ordering::Relaxed),
             dyn_eq_db: std::array::from_fn(|i| {
                 f32::from_bits(self.dyn_eq[i].swap(0, Ordering::Relaxed))
+            }),
+            mb_gr_db: std::array::from_fn(|i| {
+                f32::from_bits(self.mb_gr[i].swap(0, Ordering::Relaxed))
             }),
             ..MeterFrame::default()
         };
