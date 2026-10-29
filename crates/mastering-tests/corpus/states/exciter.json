@@ -1,0 +1,12 @@
+{
+  "schema_version": 4,
+  "params": {
+    "exciter.bypass": 0,
+    "exciter.character": 0,
+    "exciter.drive_db": 9,
+    "exciter.mix_pct": 60,
+    "exciter.tone_hz": 2500,
+    "exciter.output_db": -1,
+    "exciter.oversampling": 2
+  }
+}

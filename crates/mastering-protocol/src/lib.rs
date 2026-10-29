@@ -13,6 +13,7 @@ pub mod chain;
 pub mod dynamics;
 pub mod dyneq;
 pub mod eq;
+pub mod exciter;
 pub mod imager;
 pub mod multiband;
 pub mod state;
@@ -34,6 +35,10 @@ pub use dyneq::{
     DynEqType,
 };
 pub use eq::{EQ_BAND_COUNT, EQ_BAND_PARAMS, EqBand, EqChannel, EqField, FilterType, Slope};
+pub use exciter::{
+    EXCITER_PARAMS, EXCITER_TONE_MAX_HZ, EXCITER_TONE_MIN_HZ, ExciterCharacter, ExciterField,
+    ExciterOversampling, ExciterSettings,
+};
 pub use imager::{
     IMAGER_BANDS, IMAGER_MONO_MAX_HZ, IMAGER_MONO_MIN_HZ, IMAGER_PARAMS, ImagerField,
     ImagerSettings,
@@ -187,6 +192,7 @@ pub enum ModuleId {
     DynamicEq,
     Multiband,
     Imager,
+    Exciter,
 }
 
 /// Complete description of one automatable parameter.
@@ -245,6 +251,8 @@ pub mod ids {
     pub const MB_BAND_BASE: u32 = 5100;
     /// Imager at `6000 + field` (ADR 0006 §3.1).
     pub const IMAGER_BASE: u32 = 6000;
+    /// Exciter at `7000 + field` (ADR 0006 §3.1).
+    pub const EXCITER_BASE: u32 = 7000;
 
     /// Host id of `field` (see [`crate::EqField`]) in 0-based EQ band `band`.
     #[must_use]
@@ -328,7 +336,8 @@ const MB_BANDS_FIRST: usize = MB_FIRST + MB_HEADER_PARAMS;
 
 /// Number of parameters.
 const IMAGER_FIRST: usize = MB_BANDS_FIRST + MB_BANDS * MB_BAND_PARAMS;
-pub const PARAM_COUNT: usize = IMAGER_FIRST + IMAGER_PARAMS;
+const EXCITER_FIRST: usize = IMAGER_FIRST + IMAGER_PARAMS;
+pub const PARAM_COUNT: usize = EXCITER_FIRST + EXCITER_PARAMS;
 
 const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     let mut out = [OUTPUT_GAIN; PARAM_COUNT];
@@ -388,6 +397,11 @@ const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     let mut f = 0;
     while f < IMAGER_PARAMS {
         out[IMAGER_FIRST + f] = imager::PARAMS[f];
+        f += 1;
+    }
+    let mut f = 0;
+    while f < EXCITER_PARAMS {
+        out[EXCITER_FIRST + f] = exciter::PARAMS[f];
         f += 1;
     }
     out
@@ -474,6 +488,13 @@ impl ParamId {
     pub const fn imager(field: ImagerField) -> Self {
         #[allow(clippy::cast_possible_truncation)]
         Self((IMAGER_FIRST + field as usize) as u16)
+    }
+
+    /// Exciter parameter `field`.
+    #[must_use]
+    pub const fn exciter(field: ExciterField) -> Self {
+        #[allow(clippy::cast_possible_truncation)]
+        Self((EXCITER_FIRST + field as usize) as u16)
     }
 
     /// Limiter parameter `field`.

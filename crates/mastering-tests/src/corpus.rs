@@ -54,6 +54,7 @@ pub const STATES: &[(&str, &str)] = &[
     ("dyneq", include_str!("../corpus/states/dyneq.json")),
     ("multiband", include_str!("../corpus/states/multiband.json")),
     ("imager", include_str!("../corpus/states/imager.json")),
+    ("exciter", include_str!("../corpus/states/exciter.json")),
 ];
 
 /// A named state: `"default"` or one of [`STATES`], optionally followed
@@ -582,6 +583,41 @@ fn phase4_cases(signals: &[(&str, Signal)]) -> Vec<Case> {
         (96_001, "chain.slot3", 4.0),
         (96_001, "chain.slot6", 2.0),
         (120_000, "imager.mono_bass", 1.0),
+    ];
+    out.push(automation);
+    // Exciter (É6).
+    for sig in ["pink", "loud-master", "sweep", "left-only", "anti-phase"] {
+        out.push(Case::new(
+            &format!("{sig}/exciter"),
+            by_name(sig),
+            "exciter",
+        ));
+    }
+    out.push(
+        Case::new(
+            "loud-master/exciter@44100",
+            by_name("loud-master"),
+            "exciter",
+        )
+        .at(44_100.0),
+    );
+    let mut automation = Case::new(
+        "loud-master/exciter-automation",
+        by_name("loud-master"),
+        "exciter",
+    );
+    automation.automation = vec![
+        (12_000, "exciter.drive_db", 18.0),
+        (30_000, "exciter.character", 1.0),
+        (48_123, "exciter.oversampling", 1.0),
+        (54_000, "exciter.tone_hz", 800.0),
+        (60_000, "exciter.bypass", 1.0),
+        (72_000, "exciter.bypass", 0.0),
+        (84_000, "exciter.mix_pct", 20.0),
+        (90_000, "exciter.character", 3.0),
+        (96_001, "chain.slot3", 5.0),
+        (96_001, "chain.slot5", 2.0),
+        (120_000, "exciter.oversampling", 0.0),
     ];
     out.push(automation);
     out

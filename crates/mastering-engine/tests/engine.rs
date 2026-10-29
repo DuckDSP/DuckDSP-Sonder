@@ -447,3 +447,57 @@ fn imager_is_neutral_bypassed_and_runs_in_its_slot() {
     let b = render(&mut engine_with(&moved, 512), &input, 512, &events);
     assert_ne!(b, a);
 }
+
+/// ADR 0006 É6: bypassed (the default), exciter settings leave the
+/// output untouched, bit for bit, and the chain latency is unchanged;
+/// switched on, the module runs in its slot, and the output does not
+/// depend on block size.
+#[test]
+fn exciter_is_neutral_bypassed_and_runs_in_its_slot() {
+    use mastering_protocol::{ChainModule, ExciterField};
+
+    let input = signal(20_000);
+    let base = busy_state();
+    let mut off = base;
+    off.set(ParamId::exciter(ExciterField::Drive), 20.0);
+    off.set(ParamId::exciter(ExciterField::Character), 3.0);
+    off.set(ParamId::exciter(ExciterField::Mix), 100.0);
+    let events = automation();
+    let want = render(&mut engine_with(&base, 512), &input, 512, &events);
+    let mut moving = events.clone();
+    moving.push((5_000, ParamId::exciter(ExciterField::Tone), 500.0));
+    moving.push((6_000, ParamId::exciter(ExciterField::Oversampling), 0.0));
+    moving.sort_by_key(|e| e.0);
+    assert_eq!(
+        render(&mut engine_with(&off, 512), &input, 512, &moving),
+        want
+    );
+
+    let mut on = off;
+    on.set(ParamId::exciter(ExciterField::Bypass), 0.0);
+    assert_eq!(
+        engine_with(&on, 512).latency_samples(),
+        engine_with(&base, 512).latency_samples()
+    );
+    let a = render(&mut engine_with(&on, 512), &input, 1, &events);
+    assert_ne!(a, want);
+    assert_eq!(render(&mut engine_with(&on, 512), &input, 333, &events), a);
+    // With the compressor on, swapping it with the exciter changes the
+    // output.
+    on.set(ParamId::comp(mastering_protocol::CompField::Bypass), 0.0);
+    on.set(
+        ParamId::comp(mastering_protocol::CompField::Threshold),
+        -30.0,
+    );
+    let a = render(&mut engine_with(&on, 512), &input, 512, &events);
+    let slots: Vec<f64> = (0..mastering_protocol::CHAIN_SLOTS)
+        .map(|s| on.get(ParamId::chain_slot(s)))
+        .collect();
+    let pos = |m: ChainModule| slots.iter().position(|&v| v == f64::from(m as u8)).unwrap();
+    let (ex, comp) = (pos(ChainModule::Exciter), pos(ChainModule::Compressor));
+    let mut moved = on;
+    moved.set(ParamId::chain_slot(ex), slots[comp]);
+    moved.set(ParamId::chain_slot(comp), slots[ex]);
+    let b = render(&mut engine_with(&moved, 512), &input, 512, &events);
+    assert_ne!(b, a);
+}
