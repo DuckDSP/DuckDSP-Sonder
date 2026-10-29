@@ -430,7 +430,7 @@ fn mock_bands() -> [EqBand; EQ_BAND_COUNT] {
 }
 
 /// Long-term spectrum of a made-up mix, in dBFS, with some texture.
-fn mock_spectrum_db(f: f64) -> f64 {
+pub(crate) fn mock_spectrum_db(f: f64) -> f64 {
     let oct = (f / 1000.0).log2();
     let low = -7.0 * (-(f / 70.0).ln().powi(2) / 0.9).exp();
     let roll = if f < 30.0 {

@@ -3,7 +3,8 @@
 //! captures themselves.
 //!
 //! `SONDER_WRITE_CAPTURES=1 cargo test -p mastering-ui --test design`
-//! rewrites the captures in `docs/design/phase2/`.
+//! rewrites the captures in `docs/design/phase2/` and, for the phase 4
+//! modules (É7), `docs/design/phase4/`.
 
 mod support;
 
@@ -12,6 +13,7 @@ use std::cell::RefCell;
 use egui::{Color32, Pos2, Rect, pos2, vec2};
 use mastering_protocol::{CompField, EngineState, EqField, FilterType, LimiterField, ParamId};
 use mastering_ui::mock::{MOCK_H, MOCK_W, MockLayout, MockPage, draw_mock};
+use mastering_ui::mock4::{MOCK4_H, MOCK4_W, Mock4Page, draw_mock4};
 use mastering_ui::theme::{self, color};
 use mastering_ui::{AnalysisView, BASE_H, BASE_W, Page, ParamAccess, UiState};
 use support::raster::{self, Canvas};
@@ -307,6 +309,26 @@ fn editor_captures() {
                     Page::Limiter => "limiter",
                 };
                 let name = format!("{slug}-{:.0}.png", zoom * 100.0);
+                raster::write_png(&c, &dir.join(name)).unwrap();
+            }
+        }
+    }
+}
+
+/// Phase 4 mock (É7): the advanced module pages at 100 % and 200 %.
+#[test]
+fn phase4_captures() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/phase4");
+    let write = std::env::var_os("SONDER_WRITE_CAPTURES").is_some();
+    for page in Mock4Page::ALL {
+        for zoom in [1.0, 2.0] {
+            let c = raster::render(&themed_ctx(), MOCK4_W, MOCK4_H, zoom, 2, color::BG, |ui| {
+                draw_mock4(ui, page, zoom);
+            });
+            assert_eq!(c.width, (MOCK4_W * zoom).round() as usize);
+            if write {
+                std::fs::create_dir_all(&dir).unwrap();
+                let name = format!("{}-{:.0}.png", page.slug(), zoom * 100.0);
                 raster::write_png(&c, &dir.join(name)).unwrap();
             }
         }
