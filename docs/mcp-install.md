@@ -68,3 +68,6 @@ change before → after. Untick the changes you do not want, compare
 **Before / After**, then **Keep** or **Revert**; the agent reads your
 decision with `live_get_history`. Optional argument: `--bridge-dir DIR` (or
 `$SONDER_BRIDGE_DIR`).
+
+Usage guide (in French: what the agent analyses, when to play, proposals):
+[guide-agent.md](guide-agent.md).
