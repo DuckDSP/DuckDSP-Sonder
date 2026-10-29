@@ -1637,6 +1637,16 @@ pub struct SonderParams {
     /// saved. Built with the parameters, off the audio thread.
     #[skip]
     pub analysis: Arc<AnalysisShared>,
+
+    /// Logic bridge (ADR 0007): what the agent reads and the changes it
+    /// queued. Not a parameter, not saved.
+    #[skip]
+    pub bridge: Arc<crate::bridge::BridgeShared>,
+
+    /// This instance's bridge listener, started at the first `reset`
+    /// (macOS only); dropped with the parameters.
+    #[skip]
+    pub bridge_server: std::sync::Mutex<Option<crate::bridge::ServerSlot>>,
 }
 
 pub(crate) use SonderParamsParamId as P;
@@ -1676,6 +1686,21 @@ fn plain(p: &FloatParam) -> f64 {
 }
 
 impl SonderParams {
+    /// Starts this instance's bridge listener once (ADR 0007). macOS
+    /// only: elsewhere (tests, CI) the bridge is driven directly. Called
+    /// from `reset`, off the audio thread.
+    pub fn start_bridge(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            let mut slot = self.bridge_server.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                if let Some(dir) = crate::bridge::bridge_root() {
+                    *slot = crate::bridge::Server::start(&dir, &self.bridge).ok();
+                }
+            }
+        }
+    }
+
     /// Finish loading a state written by an older protocol version.
     ///
     /// truce restores only the ids present in a saved state; the others

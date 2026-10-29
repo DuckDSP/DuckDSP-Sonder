@@ -936,6 +936,51 @@ fn rings_are_written_only_while_an_editor_draws() {
     assert_eq!(l[..], open.output[0][24_000 - 512..24_000]);
 }
 
+/// A full state queued by the bridge (ADR 0007, É3): every parameter set
+/// to a value away from its default, as `(host id, plain)`.
+fn bridge_full_state() -> Vec<(u32, f64)> {
+    ParamId::all()
+        .enumerate()
+        .map(|(i, id)| {
+            let spec = id.spec();
+            let (lo, hi) = spec.kind.bounds();
+            let t = ((i * 53) % 100) as f64 / 99.0;
+            (spec.host_id, spec.kind.sanitize(lo + (hi - lo) * t))
+        })
+        .collect()
+}
+
+/// Changes queued by the bridge reach the parameters within a few
+/// blocks (64 per block), and the bridge then reads them back.
+#[test]
+fn bridge_changes_reach_the_parameters() {
+    let changes = bridge_full_state();
+    let queued = changes.clone();
+    let result = driver!(Plugin)
+        .sample_rate(SR)
+        .channels(2)
+        .block_size(512)
+        .duration(Duration::from_secs_f64(8192.0 / SR))
+        .input(InputSource::Constant(0.25))
+        .setup(move |p, _| {
+            p.params().bridge.queue(&queued).unwrap();
+        })
+        .run();
+    let params = result.plugin.params();
+    let state = params.to_state();
+    let seen = params.bridge.current_state();
+    for (host_id, v) in changes {
+        let id = ParamId::from_host_id(host_id).unwrap();
+        assert!(
+            (state.get(id) - v).abs() < 1e-6,
+            "{}: {} != {v}",
+            id.spec().key,
+            state.get(id)
+        );
+        assert_eq!(seen.get(id), state.get(id), "{}", id.spec().key);
+    }
+}
+
 #[cfg(feature = "rt-paranoid")]
 mod realtime {
     use super::*;
@@ -959,6 +1004,26 @@ mod realtime {
                         s.set_param(spec.host_id, lo + (hi - lo) * t);
                         s.wait_ms(5);
                     }
+                })
+                .run()
+        });
+    }
+
+    /// The bridge's drain (ADR 0007, É3): a full state queued, handed
+    /// to the parameters and emitted to the host over several blocks,
+    /// without allocating or locking.
+    #[test]
+    fn bridge_drain_allocates_nothing() {
+        let queued = bridge_full_state();
+        truce_test::assert_realtime_clean(|| {
+            driver!(Plugin)
+                .sample_rate(SR)
+                .channels(2)
+                .block_size(256)
+                .duration(Duration::from_secs_f64(4096.0 / SR))
+                .input(InputSource::Constant(0.25))
+                .setup(move |p, _| {
+                    p.params().bridge.queue(&queued).unwrap();
                 })
                 .run()
         });
