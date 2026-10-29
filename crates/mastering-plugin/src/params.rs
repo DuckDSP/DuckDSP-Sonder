@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use mastering_analysis::AnalysisShared;
 use mastering_protocol::{
-    CHAIN_SLOTS, ChainOrder, CompField, DynEqField, EngineState, EqField, ImagerField,
-    LimiterField, MbBandField, MbField, PARAM_SCHEMA_VERSION, ParamId, ids,
+    CHAIN_SLOTS, ChainOrder, CompField, DynEqField, EngineState, EqField, ExciterField,
+    ImagerField, LimiterField, MbBandField, MbField, PARAM_SCHEMA_VERSION, ParamId, ids,
 };
 use truce::core::custom_state::{PersistField, StateCursor, StateField};
 use truce::params::FloatParamReadF64;
@@ -1088,6 +1088,84 @@ pub struct DynEqBand4 {
 }
 
 /// Sonder's full parameter set.
+/// Exciter character, in protocol order (`ExciterCharacter`).
+#[derive(ParamEnum)]
+pub enum ExciterCharacterParam {
+    #[name = "Tape"]
+    Tape,
+    #[name = "Tube"]
+    Tube,
+    #[name = "Warm Clip"]
+    WarmClip,
+    #[name = "Hard Clip"]
+    HardClip,
+}
+
+/// Exciter oversampling, in protocol order (`ExciterOversampling`).
+#[derive(ParamEnum)]
+pub enum ExciterOversamplingParam {
+    #[name = "1x"]
+    X1,
+    #[name = "2x"]
+    X2,
+    #[name = "4x"]
+    X4,
+}
+
+/// Exciter (ADR 0006 §3.3), host ids 7000–7006. Local ids are the
+/// protocol's field offsets (`ExciterField`).
+#[derive(Params)]
+pub struct ExciterParams {
+    #[param(id = 0, name = "Exciter Bypass", default = true, flags = "automatable")]
+    pub bypass: BoolParam,
+
+    #[param(id = 1, name = "Exciter Character", default = 0)]
+    pub character: EnumParam<ExciterCharacterParam>,
+
+    #[param(
+        id = 2,
+        name = "Exciter Drive",
+        range = "linear(0, 24)",
+        default = 6.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub drive: FloatParam,
+
+    #[param(
+        id = 3,
+        name = "Exciter Mix",
+        range = "linear(0, 100)",
+        default = 50.0,
+        unit = "%",
+        smooth = "none"
+    )]
+    pub mix: FloatParam,
+
+    #[param(
+        id = 4,
+        name = "Exciter Tone",
+        range = "log(20, 8000)",
+        default = 3000.0,
+        unit = "Hz",
+        smooth = "none"
+    )]
+    pub tone: FloatParam,
+
+    #[param(
+        id = 5,
+        name = "Exciter Output",
+        range = "linear(-12, 12)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub output: FloatParam,
+
+    #[param(id = 6, name = "Exciter Oversampling", default = 2)]
+    pub oversampling: EnumParam<ExciterOversamplingParam>,
+}
+
 /// Stereo imager (ADR 0006 §3.2), host ids 6000–6009. Local ids are the
 /// protocol's field offsets (`ImagerField`).
 #[derive(Params)]
@@ -1534,6 +1612,8 @@ pub struct SonderParams {
     pub mb_band4: MbBand4,
     #[nested(base = 6000)]
     pub imager: ImagerParams,
+    #[nested(base = 7000)]
+    pub exciter: ExciterParams,
 
     /// Saved with the host state so a later protocol version can
     /// migrate projects written by this one (see [`SchemaVersionCell`]).
@@ -1803,6 +1883,21 @@ impl SonderParams {
             (ImagerField::MonoFreq, plain(&im.mono_freq)),
         ] {
             s.set(ParamId::imager(field), value);
+        }
+        let ex = &self.exciter;
+        for (field, value) in [
+            (ExciterField::Bypass, f64::from(u8::from(ex.bypass.value()))),
+            (ExciterField::Character, f64::from(ex.character.index())),
+            (ExciterField::Drive, plain(&ex.drive)),
+            (ExciterField::Mix, plain(&ex.mix)),
+            (ExciterField::Tone, plain(&ex.tone)),
+            (ExciterField::Output, plain(&ex.output)),
+            (
+                ExciterField::Oversampling,
+                f64::from(ex.oversampling.index()),
+            ),
+        ] {
+            s.set(ParamId::exciter(field), value);
         }
         s
     }

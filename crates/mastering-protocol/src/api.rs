@@ -13,7 +13,7 @@ use std::fmt;
 use crate::{ALL_PARAMS, EngineState, ModuleId, ParamId, ParamKind, ParamSpec, Taper, Unit};
 
 /// How the signal flows through the modules, for the agent.
-pub const SIGNAL_FLOW: &str = "input -> the reorderable modules (EQ, dynamic EQ, compressor, multiband, imager), in the order of \
+pub const SIGNAL_FLOW: &str = "input -> the reorderable modules (EQ, dynamic EQ, compressor, multiband, exciter, imager), in the order of \
      chain.slot1 to chain.slot6 -> true-peak limiter (constant latency) -> output gain (capped at 0 dB while the limiter is \
      on) -> output. global.bypass crossfades the whole chain with a dry path delayed by the \
      same latency.";
@@ -31,15 +31,17 @@ impl ModuleId {
             Self::DynamicEq => "dyneq",
             Self::Multiband => "multiband",
             Self::Imager => "imager",
+            Self::Exciter => "exciter",
         }
     }
 
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Global,
         Self::Eq,
         Self::DynamicEq,
         Self::Compressor,
         Self::Multiband,
+        Self::Exciter,
         Self::Imager,
         Self::Limiter,
         Self::Output,
@@ -56,6 +58,7 @@ impl ModuleId {
             Self::DynamicEq => "Dynamic EQ",
             Self::Multiband => "Multiband compressor",
             Self::Imager => "Stereo imager",
+            Self::Exciter => "Exciter",
         }
     }
 
@@ -72,6 +75,11 @@ impl ModuleId {
                 "3- or 4-band compressor: Linkwitz-Riley 24 dB/oct crossovers whose bands \
                  sum flat (an all-pass), one compressor per band (threshold, ratio, \
                  attack, release, makeup, bypass, solo), peak or RMS detection, stereo linked."
+            }
+            Self::Exciter => {
+                "Harmonic exciter: saturation (tape, tube, warm clip, hard clip) with drive, \
+                 a high-pass on the saturated path (tone), mix, output gain, and 1x/2x/4x \
+                 minimum-phase oversampling with no latency."
             }
             Self::Imager => {
                 "4-band stereo imager: Linkwitz-Riley 24 dB/oct crossovers whose bands sum \
@@ -106,6 +114,7 @@ impl ModuleId {
             Self::DynamicEq => Some("dyneq.bypass"),
             Self::Multiband => Some("mb.bypass"),
             Self::Imager => Some("imager.bypass"),
+            Self::Exciter => Some("exciter.bypass"),
             Self::Output => None,
         }
     }

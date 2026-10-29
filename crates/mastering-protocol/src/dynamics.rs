@@ -462,7 +462,10 @@ mod tests {
                 || p.key.ends_with(".channel")
                 || matches!(
                     p.module,
-                    ModuleId::DynamicEq | ModuleId::Multiband | ModuleId::Imager
+                    ModuleId::DynamicEq
+                        | ModuleId::Multiband
+                        | ModuleId::Imager
+                        | ModuleId::Exciter
                 )
         };
         for p in ALL_PARAMS {

@@ -10,8 +10,7 @@
 //! output gain, wrapped by the global bypass (a crossfade between the
 //! chain output and the dry input, delayed by the chain latency).
 //! Changing the order fades the section's output out (5 ms), swaps, and
-//! fades it back in. Modules not built yet (phase 4 steps to come) are
-//! skipped: their slots only order the others.
+//! fades it back in.
 //!
 //! Output gain (ADR 0004 §3.4, option B): after the limiter, capped at
 //! 0 dB while the limiter is on, so the ceiling holds at the output.
@@ -35,13 +34,13 @@ use mastering_analysis::{LoudnessMeter, MeterFrame};
 use mastering_dsp::crossover::BandSplitter4;
 use mastering_dsp::smoother::LinearSmoother;
 use mastering_dsp::{
-    Compressor, CorrelationMeter, DynamicEq, GainStage, MultibandDynamics, ParametricEq,
+    Compressor, CorrelationMeter, DynamicEq, Exciter, GainStage, MultibandDynamics, ParametricEq,
     StereoImager, StereoProcessor, TruePeakDetector, TruePeakLimiter,
 };
 use mastering_protocol::{
     CHAIN_SLOTS, ChainModule, CompressorSettings, DYN_EQ_BAND_COUNT, DynEqBand, EQ_BAND_COUNT,
-    EngineState, EqBand, GLOBAL_BYPASS, ImagerSettings, LimiterField, LimiterSettings, ModuleId,
-    MultibandSettings, ParamId, TpOversampling, chain_order, ids,
+    EngineState, EqBand, ExciterSettings, GLOBAL_BYPASS, ImagerSettings, LimiterField,
+    LimiterSettings, ModuleId, MultibandSettings, ParamId, TpOversampling, chain_order, ids,
 };
 
 /// Order of the reorderable section.
@@ -60,6 +59,7 @@ pub struct Engine {
     dyn_eq: DynamicEq,
     mb: MultibandDynamics,
     imager: StereoImager,
+    exciter: Exciter,
     comp: Compressor,
     limiter: TruePeakLimiter,
     output: GainStage,
@@ -289,6 +289,7 @@ impl Engine {
             dyn_eq: DynamicEq::new(),
             mb: MultibandDynamics::new(),
             imager: StereoImager::new(),
+            exciter: Exciter::new(),
             comp: Compressor::new(),
             limiter: TruePeakLimiter::new(),
             output: GainStage::new(),
@@ -329,6 +330,7 @@ impl Engine {
         self.dyn_eq.prepare(sample_rate, n);
         self.mb.prepare(sample_rate, n);
         self.imager.prepare(sample_rate, n);
+        self.exciter.prepare(sample_rate, n);
         self.comp.prepare(sample_rate, n);
         self.limiter.prepare(sample_rate, n);
         self.output.prepare(sample_rate, n);
@@ -350,6 +352,7 @@ impl Engine {
         self.dyn_eq.reset();
         self.mb.reset();
         self.imager.reset();
+        self.exciter.reset();
         self.comp.reset();
         self.limiter.reset();
         self.output.reset();
@@ -420,6 +423,9 @@ impl Engine {
                 self.imager.set_params(&s);
                 self.meters.set_crossovers(s.crossovers());
             }
+            ModuleId::Exciter => self
+                .exciter
+                .set_params(&ExciterSettings::from_state(&self.current)),
         }
     }
 
@@ -439,6 +445,7 @@ impl Engine {
             self.mb.snap(&MultibandSettings::from_state(c));
             let im = ImagerSettings::from_state(c);
             self.imager.snap(&im);
+            self.exciter.snap(&ExciterSettings::from_state(c));
             self.meters.set_crossovers(im.crossovers());
             self.comp.snap(&CompressorSettings::from_state(c));
             self.limiter.snap(&LimiterSettings::from_state(c));
@@ -472,6 +479,7 @@ impl Engine {
             + self.dyn_eq.latency_samples()
             + self.mb.latency_samples()
             + self.imager.latency_samples()
+            + self.exciter.latency_samples()
             + self.comp.latency_samples()
             + self.limiter.latency_samples()
             + self.output.latency_samples()
@@ -602,8 +610,7 @@ impl Engine {
                 ChainModule::Compressor => self.comp.process(left, right),
                 ChainModule::Multiband => self.mb.process(left, right),
                 ChainModule::Imager => self.imager.process(left, right),
-                // Not built yet (ADR 0006, É6).
-                ChainModule::Exciter => {}
+                ChainModule::Exciter => self.exciter.process(left, right),
             }
         }
         self.meters.comp_gr_db = self.meters.comp_gr_db.max(self.comp.gain_reduction_db());
