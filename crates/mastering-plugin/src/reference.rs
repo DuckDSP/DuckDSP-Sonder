@@ -29,34 +29,75 @@ pub struct RefTrack {
     pub summary: Arc<RefSummary>,
 }
 
-/// Decodes `path` (WAV: 16/24/32-bit integer or 32-bit float; mono is
-/// doubled, channels past two ignored), measures it at its own rate and
-/// converts it to `rate` (its own when 0).
+/// Decodes an audio file (WAV, AIFF, FLAC, MP3, AAC/ALAC in M4A) to
+/// interleaved f32 samples: (samples, channels, rate).
+fn decode(path: &Path) -> Result<(Vec<f32>, usize, u32), String> {
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::errors::Error;
+    use symphonia::core::formats::TrackType;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::io::MediaSourceStream;
+
+    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| err(&e))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, Default::default(), Default::default())
+        .map_err(|e| err(&e))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| err(&"no audio track"))?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| err(&"no audio track"))?
+        .clone();
+    let track_id = track.id;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
+        .map_err(|e| err(&e))?;
+    let mut rate = params.sample_rate.unwrap_or(0);
+    let mut channels = params.channels.as_ref().map_or(0, |c| c.count());
+    let mut samples = Vec::new();
+    let mut chunk: Vec<f32> = Vec::new();
+    while let Some(packet) = format.next_packet().map_err(|e| err(&e))? {
+        if packet.track_id != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(buf) => {
+                let spec = buf.spec();
+                rate = spec.rate();
+                channels = spec.channels().count();
+                chunk.resize(buf.samples_interleaved(), 0.0);
+                buf.copy_to_slice_interleaved(&mut chunk);
+                samples.extend_from_slice(&chunk);
+            }
+            Err(Error::DecodeError(_)) => {}
+            Err(e) => return Err(err(&e)),
+        }
+    }
+    if rate == 0 || channels == 0 {
+        return Err(err(&"unknown rate or channels"));
+    }
+    Ok((samples, channels, rate))
+}
+
+/// Decodes `path` (WAV, AIFF, FLAC, MP3, M4A; mono is doubled, channels
+/// past two ignored), measures it at its own rate and converts it to
+/// `rate` (its own when 0).
 ///
 /// # Errors
 /// Unreadable or unsupported file, or too short to measure.
 pub fn load_track(path: &Path, rate: f64) -> Result<RefTrack, String> {
-    let mut reader =
-        hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let spec = reader.spec();
-    let channels = usize::from(spec.channels.max(1));
-    let samples: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader
-            .samples::<f32>()
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?,
-        hound::SampleFormat::Int => {
-            #[allow(clippy::cast_precision_loss)]
-            let scale = 1.0 / (1u64 << (spec.bits_per_sample.clamp(1, 32) - 1)) as f32;
-            reader
-                .samples::<i32>()
-                .map(|s| s.map(|v| v as f32 * scale))
-                .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())?
-        }
-    };
+    let (samples, channels, file_rate) = decode(path)?;
     let frames = samples.len() / channels;
-    let file_rate = f64::from(spec.sample_rate);
+    let file_rate = f64::from(file_rate);
     let left: Vec<f32> = (0..frames).map(|i| samples[i * channels]).collect();
     let right: Vec<f32> = if channels > 1 {
         (0..frames).map(|i| samples[i * channels + 1]).collect()
@@ -314,8 +355,8 @@ pub fn choose_wav(then: impl FnOnce(PathBuf) + Send + 'static) {
         let _ = std::thread::Builder::new()
             .name("sonder-reference-dialog".into())
             .spawn(move || {
-                let script = "POSIX path of (choose file with prompt \"Reference track (WAV)\" \
-                              of type {\"com.microsoft.waveform-audio\", \"public.wav\"})";
+                let script = "POSIX path of (choose file with prompt \"Reference track\" \
+                              of type {\"public.audio\"})";
                 if let Ok(out) = std::process::Command::new("/usr/bin/osascript")
                     .args(["-e", script])
                     .output()

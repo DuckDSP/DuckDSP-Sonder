@@ -39,6 +39,7 @@ clap-sys = { workspace = true, optional = true }
 truce-vst3 = { workspace = true, optional = true }
 
 truce-au = { workspace = true, optional = true }
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "aiff", "wav", "pcm", "isomp4", "aac", "alac"] }
 
 [dev-dependencies]
 truce-test = { workspace = true }
