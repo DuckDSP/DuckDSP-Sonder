@@ -76,6 +76,8 @@ pub struct SpectrumAnalyzer {
     tilt: Vec<f32>,
     tilt_db_per_oct: f64,
     display: Vec<f32>,
+    /// Last update's values before the release (dB, tilt included).
+    raw: Vec<f32>,
     release_db_per_s: f32,
     fresh: bool,
 }
@@ -132,6 +134,7 @@ impl SpectrumAnalyzer {
             tilt: Vec::new(),
             tilt_db_per_oct: 4.5,
             display: Vec::new(),
+            raw: Vec::new(),
             release_db_per_s: 30.0,
             fresh: true,
         };
@@ -178,6 +181,7 @@ impl SpectrumAnalyzer {
             self.points.push(point);
         }
         self.display = vec![FLOOR_DB; count];
+        self.raw = vec![FLOOR_DB; count];
         self.set_tilt(self.tilt_db_per_oct);
         self.fresh = true;
     }
@@ -224,6 +228,13 @@ impl SpectrumAnalyzer {
     #[must_use]
     pub fn bins_db(&self) -> &[f32] {
         &self.display
+    }
+
+    /// Values of the last update without the release ballistics: what
+    /// to average over time (see [`average_spectrum`]).
+    #[must_use]
+    pub fn raw_db(&self) -> &[f32] {
+        &self.raw
     }
 
     /// Display tilt at point `i`, dB.
@@ -298,11 +309,48 @@ impl SpectrumAnalyzer {
             } else {
                 FLOOR_DB
             };
+            self.raw[i] = db;
             let d = &mut self.display[i];
             *d = if self.fresh { db } else { db.max(*d - fall) };
         }
         self.fresh = false;
     }
+}
+
+/// Long-term spectrum of a whole track, on the analyzer's display
+/// points and scale (tilt included): the power mean of the windows,
+/// half overlapped. For the editor's reference curve (É8), to set beside
+/// the live curve averaged the same way. `None` when shorter than one
+/// window. Allocates; off the audio thread.
+#[must_use]
+pub fn average_spectrum(
+    left: &[f32],
+    right: &[f32],
+    sample_rate: f64,
+) -> Option<(Vec<f32>, Vec<f32>)> {
+    let n = fft_size_for(sample_rate);
+    let len = left.len().min(right.len());
+    if len < n {
+        return None;
+    }
+    let mut an = SpectrumAnalyzer::new(n, sample_rate);
+    let mut sum = vec![0.0f64; an.freqs().len()];
+    let mut count = 0u32;
+    let mut start = 0;
+    while start + n <= len {
+        an.update(&left[start..start + n], &right[start..start + n], 0.0);
+        for (s, &db) in sum.iter_mut().zip(an.raw_db()) {
+            *s += 10f64.powf(f64::from(db) / 10.0);
+        }
+        count += 1;
+        start += n / 2;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let db = sum
+        .iter()
+        .map(|&p| ((10.0 * (p / f64::from(count)).log10()) as f32).max(FLOOR_DB))
+        .collect();
+    Some((an.freqs().to_vec(), db))
 }
 
 #[cfg(test)]
@@ -484,5 +532,26 @@ mod tests {
             "{}",
             a.tilt_db(i)
         );
+    }
+
+    #[test]
+    fn average_spectrum_reads_a_steady_sine_like_one_window() {
+        let sr = 48_000.0;
+        let x = sine(48_000, sr, 1_000.0, 0.5);
+        let (freqs, db) = average_spectrum(&x, &x, sr).unwrap();
+        let mut an = SpectrumAnalyzer::new(fft_size_for(sr), sr);
+        an.update(&x[..an.fft_size()], &x[..an.fft_size()], 0.0);
+        assert_eq!(freqs, an.freqs());
+        let k = freqs
+            .iter()
+            .position(|&f| f >= 1_000.0)
+            .expect("1 kHz point");
+        assert!(
+            (db[k] - an.raw_db()[k]).abs() < 0.2,
+            "{} {}",
+            db[k],
+            an.raw_db()[k]
+        );
+        assert!(average_spectrum(&x[..100], &x[..100], sr).is_none());
     }
 }

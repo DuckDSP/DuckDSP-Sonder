@@ -83,6 +83,9 @@ pub struct BridgeShared {
     /// when it connected.
     connections: AtomicU32,
     client: Mutex<Option<(String, Instant)>>,
+    /// The reference track (É8): loaded by the editor or the agent,
+    /// played by the audio thread.
+    pub reference: Arc<crate::reference::RefShared>,
 }
 
 impl Default for BridgeShared {
@@ -104,6 +107,7 @@ impl Default for BridgeShared {
             next_entry: AtomicU64::new(1),
             connections: AtomicU32::new(0),
             client: Mutex::new(None),
+            reference: Arc::default(),
         }
     }
 }
@@ -658,6 +662,25 @@ mod server {
             RequestBody::GetHistory => K(ResponseBody::History {
                 entries: s.history(),
             }),
+            RequestBody::GetReference => K(ResponseBody::Reference {
+                reference: reference_info(s),
+            }),
+            RequestBody::SetReference { path: None } => {
+                s.reference.unload();
+                K(ResponseBody::Reference { reference: None })
+            }
+            RequestBody::SetReference { path: Some(path) } => {
+                match s.reference.load_now(Path::new(&path), s.sample_rate()) {
+                    Ok(_) => {
+                        // The agent chose it: it may read it back.
+                        s.reference.set_shared(true);
+                        K(ResponseBody::Reference {
+                            reference: reference_info(s),
+                        })
+                    }
+                    Err(message) => E(BridgeError::BadRequest { message }),
+                }
+            }
             RequestBody::Capture { tap, seconds } => capture(ctx, s, tap, seconds),
             RequestBody::ApplyChanges {
                 changes,
@@ -695,6 +718,20 @@ mod server {
                 }
             }
         }
+    }
+
+    /// The reference, when shared with the agent.
+    fn reference_info(s: &BridgeShared) -> Option<mastering_protocol::bridge::ReferenceInfo> {
+        let r = &s.reference;
+        let t = r.current().filter(|_| r.shared())?;
+        Some(mastering_protocol::bridge::ReferenceInfo {
+            path: t.path.to_string_lossy().into_owned(),
+            name: t.summary.name.clone(),
+            duration_s: t.summary.duration_s,
+            sample_rate: t.summary.file_rate,
+            integrated_lufs: t.summary.integrated_lufs,
+            listening: r.listening(),
+        })
     }
 
     fn write(
@@ -989,6 +1026,56 @@ mod server {
             assert_eq!(e.rationale.as_deref(), Some("More level, less overs"));
             assert_eq!(e.changes.len(), 2);
             assert!(e.changes.iter().all(|c| c.on));
+            // Reference (É8): none, a bad path refused, then one loaded,
+            // shared and read back, then unloaded.
+            let Outcome::Ok(ResponseBody::Reference { reference: None }) =
+                ask(&mut c, 9, RequestBody::GetReference)
+            else {
+                panic!("no reference expected");
+            };
+            let bad = RequestBody::SetReference {
+                path: Some("/nonexistent.wav".into()),
+            };
+            assert!(matches!(
+                ask(&mut c, 10, bad),
+                Outcome::Err(BridgeError::BadRequest { .. })
+            ));
+            let wav =
+                std::env::temp_dir().join(format!("sonder-bridge-ref-{}.wav", std::process::id()));
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 44_100,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut w = hound::WavWriter::create(&wav, spec).unwrap();
+            for i in 0..132_300i32 {
+                w.write_sample(((i % 100) * 200 - 10_000) as i16).unwrap();
+            }
+            w.finalize().unwrap();
+            let set = RequestBody::SetReference {
+                path: Some(wav.display().to_string()),
+            };
+            let Outcome::Ok(ResponseBody::Reference {
+                reference: Some(info),
+            }) = ask(&mut c, 11, set)
+            else {
+                panic!("reference expected");
+            };
+            assert!((info.duration_s - 3.0).abs() < 1e-3);
+            assert_eq!(info.sample_rate, 44_100.0);
+            assert!(!info.listening);
+            let Outcome::Ok(ResponseBody::Reference { reference: Some(_) }) =
+                ask(&mut c, 12, RequestBody::GetReference)
+            else {
+                panic!("reference expected");
+            };
+            let Outcome::Ok(ResponseBody::Reference { reference: None }) =
+                ask(&mut c, 13, RequestBody::SetReference { path: None })
+            else {
+                panic!("unloaded expected");
+            };
+            assert!(shared.reference.current().is_none());
             // The editor sees who is connected.
             let (name, _) = shared.client().expect("client connected");
             assert_eq!(name, e.client);

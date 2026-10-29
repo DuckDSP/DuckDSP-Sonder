@@ -248,6 +248,43 @@ fn an_agent_drives_the_plugin_in_the_host() {
     let h = c.ok("live_get_history", json!({}));
     assert_eq!(h["entries"][0]["status"], json!("kept"), "{h}");
 
+    // Reference: none shared, then one loaded by the agent and read back.
+    let r = c.ok("live_get_reference", json!({}));
+    assert!(r["reference"].is_null(), "{r}");
+    let wav = std::env::temp_dir().join(format!("sonder-live-ref-{}.wav", std::process::id()));
+    let mut w = hound::WavWriter::create(
+        &wav,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..96_000i32 {
+        w.write_sample(((i % 120) * 150 - 9_000) as i16).unwrap();
+    }
+    w.finalize().unwrap();
+    let r = c.ok(
+        "live_set_reference",
+        json!({"path": wav.display().to_string()}),
+    );
+    assert!(
+        (r["reference"]["duration_s"].as_f64().unwrap() - 2.0).abs() < 1e-3,
+        "{r}"
+    );
+    let r = c.ok("live_get_reference", json!({}));
+    assert!(
+        r["reference"]["name"]
+            .as_str()
+            .unwrap()
+            .contains("sonder-live-ref"),
+        "{r}"
+    );
+    let r = c.ok("live_set_reference", json!({}));
+    assert!(r["reference"].is_null(), "{r}");
+
     // Analysis of what the host played (the fake host plays noise),
     // asked for more than was recorded since the connect: it waits.
     let t = std::time::Instant::now();

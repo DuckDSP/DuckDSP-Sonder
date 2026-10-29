@@ -25,6 +25,7 @@ use truce::prelude::*;
 pub mod bridge;
 mod editor;
 pub mod params;
+pub mod reference;
 
 pub(crate) use params::P;
 pub use params::{FilterTypeParam, SlopeParam, SonderParams};
@@ -51,6 +52,8 @@ pub struct SonderDsp {
     /// Whether an editor is drawing (rings fed only then).
     feed: FeedGate,
     sample_rate: f64,
+    /// Reference track played in place of the mix (É8).
+    player: reference::RefPlayer,
 }
 
 impl Default for SonderDsp {
@@ -64,6 +67,7 @@ impl Default for SonderDsp {
             reset_seen: 0,
             feed: FeedGate::default(),
             sample_rate: 48_000.0,
+            player: reference::RefPlayer::default(),
         }
     }
 }
@@ -165,6 +169,15 @@ impl PluginLogic for Sonder {
             if let Some(c) = capture {
                 c.output.push(l, r);
             }
+            // The user may listen to the reference instead; meters,
+            // spectrum and captures stay on the mix.
+            state.player.process(
+                &params.bridge.reference,
+                l,
+                r,
+                context.transport.playing,
+                state.sample_rate,
+            );
             buffer.output(0)[offset..offset + n].copy_from_slice(l);
             if outs > 1 {
                 buffer.output(1)[offset..offset + n].copy_from_slice(r);

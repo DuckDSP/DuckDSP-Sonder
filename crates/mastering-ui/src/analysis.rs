@@ -126,7 +126,13 @@ pub struct SpectrumView<'a> {
     pub freqs: &'a [f32],
     pub pre_db: &'a [f32],
     pub post_db: &'a [f32],
+    /// Output averaged over the last seconds (power mean, no release):
+    /// set beside a reference's long-term spectrum (É8).
+    pub post_avg_db: &'a [f32],
 }
+
+/// Time constant of the averaged output spectrum, seconds.
+pub const SPECTRUM_AVG_SECONDS: f32 = 4.0;
 
 /// Meter values as displayed: bars with ballistics, held maxima since
 /// the last reset, current loudness.
@@ -241,6 +247,10 @@ struct Spectra {
     buf: [Vec<f32>; 2],
     /// Whether each side holds a spectrum yet.
     valid: [bool; 2],
+    /// Averaged output: power per point, and in dB.
+    avg_power: Vec<f64>,
+    avg_db: Vec<f32>,
+    avg_started: bool,
 }
 
 impl Spectra {
@@ -251,6 +261,31 @@ impl Spectra {
             post: SpectrumAnalyzer::new(n, sample_rate),
             buf: [vec![0.0; n], vec![0.0; n]],
             valid: [false; 2],
+            avg_power: Vec::new(),
+            avg_db: Vec::new(),
+            avg_started: false,
+        }
+    }
+
+    /// Folds the post analyzer's last values into the average.
+    fn average(&mut self, dt: f32) {
+        let raw = self.post.raw_db();
+        if self.avg_power.len() != raw.len() {
+            self.avg_power = vec![0.0; raw.len()];
+            self.avg_db = vec![mastering_analysis::spectrum::FLOOR_DB; raw.len()];
+            self.avg_started = false;
+        }
+        let a = if self.avg_started {
+            f64::from(dt / (SPECTRUM_AVG_SECONDS + dt))
+        } else {
+            1.0
+        };
+        self.avg_started = true;
+        for ((p, d), &db) in self.avg_power.iter_mut().zip(&mut self.avg_db).zip(raw) {
+            *p += a * (10f64.powf(f64::from(db) / 10.0) - *p);
+            #[allow(clippy::cast_possible_truncation)]
+            let v = (10.0 * p.log10()) as f32;
+            *d = v.max(mastering_analysis::spectrum::FLOOR_DB);
         }
     }
 }
@@ -290,6 +325,7 @@ impl AnalysisReader {
                 self.spectra = Some(Spectra::new(sr));
             }
             let s = self.spectra.as_mut().expect("just built");
+            let mut post_read = false;
             let [l, r] = &mut s.buf;
             for (i, (ring, an)) in [
                 (&self.shared.pre, &mut s.pre),
@@ -302,7 +338,11 @@ impl AnalysisReader {
                 if let ReadResult::Ok { .. } = ring.read_latest(l, r) {
                     an.update(l, r, dt);
                     s.valid[i] = true;
+                    post_read = i == 1;
                 }
+            }
+            if post_read {
+                s.average(dt);
             }
         }
         let spectrum = self
@@ -313,6 +353,7 @@ impl AnalysisReader {
                 freqs: s.pre.freqs(),
                 pre_db: s.pre.bins_db(),
                 post_db: s.post.bins_db(),
+                post_avg_db: &s.avg_db,
             });
         // The post ring was read last: the buffers hold the output.
         let scope = self

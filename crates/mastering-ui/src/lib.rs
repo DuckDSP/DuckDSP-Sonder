@@ -25,6 +25,7 @@ mod multiband_view;
 mod paint;
 mod panels;
 pub mod presets;
+mod ref_view;
 pub mod scale;
 mod shell;
 pub mod snapshots;
@@ -43,6 +44,10 @@ pub use imager_view::{imager_settings, scope_points};
 pub use lim_view::CEILING_NOTE;
 pub use multiband_view::{MB_COLORS, band_edges, mb_settings, xover_grip};
 pub use presets::PresetLibrary;
+pub use ref_view::{
+    REF_BANDS, RefRects, RefStatus, RefSummary, ReferenceHandle, ReferenceLink, band_deltas,
+    match_gain_db,
+};
 pub use shell::{
     CARD_COUNT, Order, card_pitch, card_rects, chain_pages, order_after_drag, output_gain_rect,
     power_rect, read_order,
@@ -202,6 +207,13 @@ pub struct UiState {
     pub(crate) ai: ai_view::AiState,
     /// Header AI button, last frame.
     pub(crate) ai_button: egui::Rect,
+    /// The plugin's reference player, when it has one (É8).
+    pub reference: Option<ReferenceHandle>,
+    /// The reference panel is shown in place of the module.
+    pub ref_open: bool,
+    pub(crate) refp: ref_view::RefState,
+    /// Header REF button, last frame.
+    pub(crate) ref_button: egui::Rect,
 }
 
 impl UiState {
@@ -345,6 +357,18 @@ impl UiState {
         &self.ai.rects
     }
 
+    /// Controls of the reference panel in the last frame.
+    #[must_use]
+    pub fn ref_rects(&self) -> &RefRects {
+        &self.refp.rects
+    }
+
+    /// Header REF button of the last frame.
+    #[must_use]
+    pub fn ref_button_rect(&self) -> egui::Rect {
+        self.ref_button
+    }
+
     /// Header AI button of the last frame.
     #[must_use]
     pub fn ai_button_rect(&self) -> egui::Rect {
@@ -402,6 +426,10 @@ impl Default for UiState {
             ai_open: false,
             ai: ai_view::AiState::default(),
             ai_button: egui::Rect::NOTHING,
+            reference: None,
+            ref_open: false,
+            refp: ref_view::RefState::default(),
+            ref_button: egui::Rect::NOTHING,
         }
     }
 }
@@ -491,6 +519,7 @@ pub fn draw(
     st.controls.clear();
     st.knobs.begin_frame();
     follow_window_size(ui, params, st);
+    ref_view::follow_loudness(analysis, st);
     shell::draw(ui, params, analysis, st);
     draw_grip(ui, params, st);
     if tracked.touched.get() {

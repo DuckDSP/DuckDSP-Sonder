@@ -380,7 +380,7 @@ fn side_column(
         )
         .width();
         let room = x1 - chip.right() - space::S - sw - space::S;
-        let label = fit(p, &format!("#{}  {}", e.id, summary(e)), room);
+        let label = fit_label(p, &format!("#{}  {}", e.id, summary(e)), room);
         text(
             &clip,
             pos2(chip.right() + space::S, ry),
@@ -404,7 +404,7 @@ fn summary(e: &HistoryEntry) -> String {
 }
 
 /// `s`, cut with an ellipsis to fit `width` points at label size.
-fn fit(p: &Painter, s: &str, width: f32) -> String {
+pub(crate) fn fit_label(p: &Painter, s: &str, width: f32) -> String {
     let w = |t: &str| {
         p.layout_no_wrap(
             t.to_owned(),
@@ -687,7 +687,7 @@ fn proposal(
             p,
             pos2(table.left() + 128.0, ry),
             Align2::LEFT_CENTER,
-            &fit(p, name, name_room),
+            &fit_label(p, name, name_room),
             size::LABEL,
             dim(color::TEXT),
         );

@@ -18,7 +18,7 @@ use mastering_protocol::ParamId;
 use mastering_protocol::bridge::{EntryStatus, HistoryEntry};
 use mastering_ui::{
     AgentHandle, AgentLink, AnalysisReader, BASE_H, BASE_W, MAX_SCALE, MIN_SCALE, ParamAccess,
-    UiState,
+    RefStatus, RefSummary, ReferenceHandle, ReferenceLink, UiState,
 };
 use truce::prelude::*;
 use truce_core::editor::{PluginContext, PluginContextReadF64};
@@ -86,6 +86,43 @@ impl AgentLink for crate::bridge::BridgeShared {
     }
 }
 
+/// The reference panel over the instance's reference player (É8).
+struct RefLink(Arc<crate::bridge::BridgeShared>);
+
+impl ReferenceLink for RefLink {
+    fn reference(&self) -> Option<Arc<RefSummary>> {
+        self.0.reference.current().map(|t| t.summary.clone())
+    }
+    fn status(&self) -> RefStatus {
+        self.0.reference.status()
+    }
+    fn choose_file(&self) {
+        let bridge = self.0.clone();
+        crate::reference::choose_wav(move |path| {
+            let rate = bridge.sample_rate();
+            bridge.reference.load_in_background(path, rate);
+        });
+    }
+    fn unload(&self) {
+        self.0.reference.unload();
+    }
+    fn listening(&self) -> bool {
+        self.0.reference.listening()
+    }
+    fn set_listening(&self, on: bool) {
+        self.0.reference.set_listening(on);
+    }
+    fn set_gain_db(&self, db: f32) {
+        self.0.reference.set_gain_db(db);
+    }
+    fn shared(&self) -> bool {
+        self.0.reference.shared()
+    }
+    fn set_shared(&self, on: bool) {
+        self.0.reference.set_shared(on);
+    }
+}
+
 /// Editor state and the last host context. VST3 and AU keep the editor
 /// across a window close, so a drag cut by a close is ended by the next
 /// frame's safety net (`mastering_ui::draw`: edits open, no button
@@ -107,6 +144,8 @@ impl Drop for Session {
 pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
     let mut st = UiState::default();
     st.agent = Some(AgentHandle(params.bridge.0.clone()));
+    st.reference = Some(ReferenceHandle(Arc::new(RefLink(params.bridge.0.clone()))));
+    let reference = params.bridge.reference.clone();
     let mut session = Session { st, ctx: None };
     let mut reader: Option<AnalysisReader> = None;
     let shared = params.analysis.clone();
@@ -125,6 +164,9 @@ pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
         let reader = reader.get_or_insert_with(|| AnalysisReader::new(shared.clone()));
         let now = ui.input(|i| i.time);
         let view = reader.frame(now);
+        if let Some(sr) = view.sample_rate {
+            reference.follow_rate(sr);
+        }
         let st = &mut session.st;
         mastering_ui::draw(ui, &HostParams(ctx), &view, st);
         if st.take_meter_reset() {

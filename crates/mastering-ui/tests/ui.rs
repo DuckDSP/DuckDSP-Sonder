@@ -1885,3 +1885,123 @@ mod ai {
         assert!(!h.st.ai_button_rect().is_positive());
     }
 }
+
+/// The reference panel (É8): header button, load, listen, level match,
+/// share, unload; none of it touches a parameter.
+mod reference {
+    use std::sync::{Arc, Mutex};
+
+    use mastering_ui::{RefStatus, RefSummary, ReferenceHandle, ReferenceLink};
+
+    use super::{Harness, Host};
+
+    #[derive(Default)]
+    pub struct Link {
+        pub loaded: Mutex<Option<Arc<RefSummary>>>,
+        pub chosen: Mutex<u32>,
+        pub listen: Mutex<bool>,
+        pub gain: Mutex<f32>,
+        pub shared: Mutex<bool>,
+    }
+
+    pub fn summary() -> RefSummary {
+        let freqs: Vec<f32> = (0..64)
+            .map(|i| 20.0 * 1000f32.powf(i as f32 / 63.0))
+            .collect();
+        RefSummary {
+            name: "Reference master".into(),
+            duration_s: 214.0,
+            file_rate: 44_100.0,
+            integrated_lufs: Some(-9.0),
+            loudness_range_lu: Some(5.2),
+            true_peak_dbtp: Some(-0.8),
+            plr_db: Some(8.2),
+            correlation: Some(0.82),
+            spectrum_db: freqs
+                .iter()
+                .map(|f| -30.0 - 4.5 * (f / 100.0).log2().max(0.0))
+                .collect(),
+            freqs,
+        }
+    }
+
+    impl ReferenceLink for Link {
+        fn reference(&self) -> Option<Arc<RefSummary>> {
+            self.loaded.lock().unwrap().clone()
+        }
+        fn status(&self) -> RefStatus {
+            RefStatus::Idle
+        }
+        fn choose_file(&self) {
+            *self.chosen.lock().unwrap() += 1;
+            *self.loaded.lock().unwrap() = Some(Arc::new(summary()));
+        }
+        fn unload(&self) {
+            *self.loaded.lock().unwrap() = None;
+            *self.listen.lock().unwrap() = false;
+        }
+        fn listening(&self) -> bool {
+            *self.listen.lock().unwrap()
+        }
+        fn set_listening(&self, on: bool) {
+            *self.listen.lock().unwrap() = on;
+        }
+        fn set_gain_db(&self, db: f32) {
+            *self.gain.lock().unwrap() = db;
+        }
+        fn shared(&self) -> bool {
+            *self.shared.lock().unwrap()
+        }
+        fn set_shared(&self, on: bool) {
+            *self.shared.lock().unwrap() = on;
+        }
+    }
+
+    #[test]
+    fn a_reference_is_loaded_heard_shared_and_unloaded() {
+        let host = Host::new();
+        let link = Arc::new(Link::default());
+        let mut h = Harness::new();
+        h.st.reference = Some(ReferenceHandle(link.clone()));
+        h.idle(&host, 2);
+
+        let b = h.st.ref_button_rect();
+        assert!(b.is_positive(), "REF button drawn");
+        h.click(&host, b.center());
+        assert!(h.st.ref_open);
+        let load = h.st.ref_rects().load.expect("empty: load button");
+        h.click(&host, load.center());
+        assert_eq!(*link.chosen.lock().unwrap(), 1);
+        h.idle(&host, 1);
+
+        // Mix / Ref selector.
+        let listen = h.st.ref_rects().listen.expect("loaded: selector");
+        h.click(&host, listen.right_center() - egui::vec2(10.0, 0.0));
+        assert!(link.listening());
+        h.click(&host, listen.left_center() + egui::vec2(10.0, 0.0));
+        assert!(!link.listening());
+
+        // Level match off: the reference plays as is.
+        let matched = h.st.ref_rects().matched.unwrap();
+        h.click(&host, matched.center());
+        h.idle(&host, 1);
+        assert_eq!(*link.gain.lock().unwrap(), 0.0);
+
+        let share = h.st.ref_rects().share.unwrap();
+        h.click(&host, share.center());
+        assert!(link.shared());
+
+        let unload = h.st.ref_rects().unload.unwrap();
+        h.click(&host, unload.center());
+        assert!(link.reference().is_none());
+        assert!(host.calls().is_empty(), "no parameter touched");
+    }
+
+    #[test]
+    fn no_ref_button_without_a_reference_player() {
+        let host = Host::new();
+        let mut h = Harness::new();
+        h.idle(&host, 2);
+        assert!(!h.st.ref_button_rect().is_positive());
+    }
+}

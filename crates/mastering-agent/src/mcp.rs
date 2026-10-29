@@ -275,6 +275,14 @@ pub struct LiveConnectArgs {
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct LiveSetReferenceArgs {
+    /// Absolute path of a WAV file on this computer; omit to unload the
+    /// reference.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct LiveAnalyzeArgs {
     /// "output" (after Sonder, default) or "input" (what reaches Sonder).
     #[serde(default)]
@@ -1116,6 +1124,26 @@ impl SonderServer {
     )]
     fn live_get_history(&self) -> CallToolResult {
         self.with_live(|c| Ok(json!({ "entries": c.history()? })))
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "The reference track loaded in the plugin, when the user shared it with you (Share button in the REF panel) or you loaded it: name, path, duration, rate, integrated loudness, and whether the user is listening to it. null otherwise. Use analyze_reference with its path to compare.",
+        annotations(read_only_hint = true)
+    )]
+    fn live_get_reference(&self) -> CallToolResult {
+        self.with_live(|c| Ok(json!({ "reference": c.reference()? })))
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "Load a WAV file as the plugin's reference track (the user then hears it with the REF button, level-matched), or unload it when path is omitted. Ask the user before replacing a reference they chose."
+    )]
+    fn live_set_reference(
+        &self,
+        Parameters(a): Parameters<LiveSetReferenceArgs>,
+    ) -> CallToolResult {
+        self.with_live(|c| Ok(json!({ "reference": c.set_reference(a.path)? })))
     }
 
     #[tool(
