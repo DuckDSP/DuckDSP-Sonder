@@ -19,6 +19,7 @@ mod imager_view;
 mod lim_view;
 pub mod mock;
 pub mod mock4;
+pub mod mock5;
 mod multiband_view;
 mod paint;
 mod panels;

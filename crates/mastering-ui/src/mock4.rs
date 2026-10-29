@@ -58,7 +58,7 @@ pub fn draw_mock4(ui: &mut egui::Ui, page: Mock4Page, zoom: f32) {
     gradient_v(&p, full, color::BG, Color32::from_rgb(0x07, 0x0B, 0x11));
     let l = MockLayout::new(full);
     header(&p, l.header, zoom);
-    chain(&p, l.chain, page);
+    chain(&p, l.chain, Some(page));
     panel(&p, l.editor);
     match page {
         Mock4Page::DynamicEq => dyn_eq_editor(&p, l.editor),
@@ -173,7 +173,7 @@ const CARDS: [Card; 7] = [
     },
 ];
 
-fn chain(p: &Painter, r: Rect, page: Mock4Page) {
+pub(crate) fn chain(p: &Painter, r: Rect, page: Option<Mock4Page>) {
     let y = r.center().y;
     let left = r.left() + space::XL;
     text(
@@ -193,7 +193,7 @@ fn chain(p: &Painter, r: Rect, page: Mock4Page) {
         let x = x0 + i as f32 * (card_w + gap);
         // The limiter is set apart: the reorderable section ends here.
         let card = Rect::from_min_size(pos2(x, y - 24.0), vec2(card_w, 48.0));
-        let selected = c.page == Some(page);
+        let selected = page.is_some() && c.page == page;
         let rad = CornerRadius::same(radius::CONTROL + 2);
         if selected {
             gradient_v(
@@ -301,7 +301,7 @@ fn chain(p: &Painter, r: Rect, page: Mock4Page) {
 
 /// Frequency grid and axis labels in `plot`; vertical labels from
 /// `gains` (dB) mapped by `y`.
-fn freq_grid(p: &Painter, plot: Rect, map: &GraphMap, gains: &[(f64, f32)], unit: &str) {
+pub(crate) fn freq_grid(p: &Painter, plot: Rect, map: &GraphMap, gains: &[(f64, f32)], unit: &str) {
     let inner = map.rect;
     let clip = p.with_clip_rect(inner);
     for &f in &scale::FREQ_GRID {
@@ -356,7 +356,7 @@ fn freq_grid(p: &Painter, plot: Rect, map: &GraphMap, gains: &[(f64, f32)], unit
 }
 
 /// Analyzer trace (made-up mix) behind a plot, −120..−20 dBFS.
-fn spectrum(p: &Painter, map: &GraphMap, tilt: impl Fn(f64) -> f64, c: Color32) {
+pub(crate) fn spectrum(p: &Painter, map: &GraphMap, tilt: impl Fn(f64) -> f64, c: Color32) {
     let inner = map.rect;
     let clip = p.with_clip_rect(inner);
     let n = 300;
@@ -382,7 +382,7 @@ fn spectrum(p: &Painter, map: &GraphMap, tilt: impl Fn(f64) -> f64, c: Color32) 
 }
 
 /// Rounded tag, filled in `accent` when lit.
-fn tag(p: &Painter, r: Rect, label: &str, lit: bool, accent: Color32) {
+pub(crate) fn tag(p: &Painter, r: Rect, label: &str, lit: bool, accent: Color32) {
     if lit {
         rounded(p, r, radius::CONTROL, accent.gamma_multiply(0.85), accent);
         text(
@@ -1336,7 +1336,7 @@ fn exciter_editor(p: &Painter, r: Rect) {
 
 // --- Meters ---------------------------------------------------------------------------
 
-fn meters(p: &Painter, r: Rect) {
+pub(crate) fn meters(p: &Painter, r: Rect) {
     panel(p, r);
     let x0 = r.left() + space::L;
     let x1 = r.right() - space::L;
