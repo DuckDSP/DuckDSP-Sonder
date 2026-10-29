@@ -120,7 +120,9 @@ impl LiveClient {
                 1 => all.into_iter().next().expect("one instance"),
                 n => {
                     return Err(LiveError::NoInstance(format!(
-                        "{n} Sonder instances are open: name one (live_list_instances)"
+                        "{n} Sonder instances are open: name one (live_list_instances shows \
+                         which play and their output peak; the master is usually the loudest \
+                         playing one, ask the user if unsure)"
                     )));
                 }
             },

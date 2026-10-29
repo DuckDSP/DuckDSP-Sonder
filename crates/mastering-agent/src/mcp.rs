@@ -919,7 +919,7 @@ impl SonderServer {
 
     #[cfg(unix)]
     #[tool(
-        description = "Sonder instances open in a host (Logic): id, sample rate, whether the user allowed agent control. Mode B: these tools act on the plugin while the user listens, not on a file.",
+        description = "Sonder instances open in a host (Logic): id, sample rate, whether the user allowed agent control, whether it plays and its output peak over the last second (refreshed about once a second). With one Sonder per track, the master is usually the loudest one playing: ask the user to play, then pick it, or ask which. Mode B: these tools act on the plugin while the user listens, not on a file.",
         annotations(read_only_hint = true)
     )]
     fn live_list_instances(&self) -> CallToolResult {

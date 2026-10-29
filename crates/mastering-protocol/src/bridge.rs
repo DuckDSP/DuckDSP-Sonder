@@ -52,6 +52,15 @@ pub struct InstanceInfo {
     /// Whether the user allowed agent control in the editor (off by
     /// default, ADR 0007 §4 point 1). Read-only requests work either way.
     pub agent_control: bool,
+    /// Transport playing, as of the last refresh (about once a second).
+    #[serde(default)]
+    pub playing: bool,
+    /// Highest output sample peak over the last second, in dBFS; `None`
+    /// when the instance is silent or not processing. With several
+    /// instances (one per track, plus the master), it tells which ones
+    /// carry the music.
+    #[serde(default)]
+    pub output_peak_dbfs: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -301,6 +310,8 @@ mod tests {
             param_schema: crate::PARAM_SCHEMA_VERSION,
             sample_rate: 48_000.0,
             agent_control: false,
+            playing: true,
+            output_peak_dbfs: Some(-3.5),
         };
         let outcomes = vec![
             Outcome::Ok(ResponseBody::Hello { info }),
