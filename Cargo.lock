@@ -1003,6 +1003,7 @@ name = "mastering-plugin"
 version = "0.0.1"
 dependencies = [
  "clap-sys",
+ "crossbeam-queue",
  "egui",
  "mastering-analysis",
  "mastering-dsp",

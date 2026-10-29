@@ -22,8 +22,7 @@ use mastering_engine::Engine;
 use mastering_protocol::{EngineState, PARAM_SCHEMA_VERSION, ParamId};
 use truce::prelude::*;
 
-#[cfg(all(unix, feature = "bridge-spike"))]
-mod bridge_spike;
+pub mod bridge;
 mod editor;
 pub mod params;
 
@@ -97,8 +96,7 @@ impl PluginLogic for Sonder {
         state.needs_snap = true;
         state.sample_rate = config.sample_rate;
         params.analysis.sample_rate.store(config.sample_rate);
-        #[cfg(all(unix, feature = "bridge-spike"))]
-        bridge_spike::start();
+        params.start_bridge();
     }
 
     fn process(
@@ -113,6 +111,8 @@ impl PluginLogic for Sonder {
         // them, and the engine ramps per sample from here.
         // A project from an older version may have just been loaded.
         params.migrate_loaded_state(events);
+        // Agent changes from the bridge, as host changes (ADR 0007).
+        params.bridge.drain_into(params, context.output_events);
         let target = params.to_state();
         if state.needs_snap {
             state.engine.apply_state(&target, true);
@@ -167,6 +167,12 @@ impl PluginLogic for Sonder {
         // Peaks of this block; the editor reads maxima since its last frame.
         let m = state.engine.take_meters();
         analysis.meters.publish(&m);
+        params.bridge.publish(
+            &state.pushed,
+            &m,
+            context.transport.playing,
+            state.sample_rate,
+        );
         context.set_meter(P::MeterInLeft, m.in_peak[0]);
         context.set_meter(P::MeterInRight, m.in_peak[1]);
         context.set_meter(P::MeterLeft, m.out_peak[0]);
