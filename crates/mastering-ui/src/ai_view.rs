@@ -289,7 +289,10 @@ fn side_column(
         p.circle_stroke(dot, 4.0, Stroke::new(1.2_f32, color::TEXT_FAINT));
     }
     let (name, detail) = match &client {
-        Some((n, secs)) => (n.clone(), format!("connected · {}", ago(*secs))),
+        Some((n, secs)) => (
+            n.clone(),
+            format!("connected {} · recording what plays", ago(*secs)),
+        ),
         None => ("No agent".to_owned(), "waiting on the bridge".to_owned()),
     };
     text(

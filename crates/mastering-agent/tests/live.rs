@@ -282,8 +282,18 @@ fn an_agent_drives_the_plugin_in_the_host() {
             .contains("sonder-live-ref"),
         "{r}"
     );
+    // Compared with the passage played, the loaded reference by default.
+    let cmp = c.ok("live_compare_reference", json!({"seconds": 0.5}));
+    assert!(cmp["levels"].is_object(), "{cmp}");
+    assert!(
+        cmp["window"]["played_share"].as_f64().unwrap() > 0.9,
+        "{cmp}"
+    );
+    assert!(cmp.get("warning").is_none(), "{cmp}");
     let r = c.ok("live_set_reference", json!({}));
     assert!(r["reference"].is_null(), "{r}");
+    let none = c.err("live_compare_reference", json!({"seconds": 0.5}));
+    assert!(none.contains("no reference"), "{none}");
 
     // Analysis of what the host played (the fake host plays noise),
     // asked for more than was recorded since the connect: it waits.
@@ -293,6 +303,7 @@ fn an_agent_drives_the_plugin_in_the_host() {
     assert_eq!(a["sample_rate"], json!(SR));
     assert!(a["analysis"]["levels"].is_object(), "{a}");
     assert!(a["observations"].is_array());
+    assert!(a["window"]["played_seconds"].as_f64().unwrap() > 0.9, "{a}");
     let short = c.err("live_analyze", json!({"seconds": 600.0}));
     assert!(short.contains("at most"), "{short}");
     c.ok("live_get_meters", json!({}));
