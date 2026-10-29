@@ -1005,6 +1005,7 @@ dependencies = [
  "clap-sys",
  "crossbeam-queue",
  "egui",
+ "hound",
  "mastering-analysis",
  "mastering-dsp",
  "mastering-engine",
