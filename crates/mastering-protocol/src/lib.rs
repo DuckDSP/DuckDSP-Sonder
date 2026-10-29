@@ -9,6 +9,8 @@
 //! and `docs/decisions/0004-phase2-decoupage-et-interfaces.md`, §3.1.
 
 pub mod api;
+#[cfg(feature = "serde")]
+pub mod bridge;
 pub mod chain;
 pub mod dynamics;
 pub mod dyneq;

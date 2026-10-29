@@ -1,0 +1,382 @@
+//! Logic bridge protocol (phase 5, ADR 0007): messages exchanged between
+//! an agent client (`sonder-mcp`) and a plugin instance over a local Unix
+//! socket. One JSON object per line, in both directions; every request
+//! carries an `id` that its response repeats.
+//!
+//! The plugin side applies changes as host gestures and never touches the
+//! audio thread from the bridge; this module is plain data (feature
+//! `serde`).
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::api::{AppliedChange, ChangeError, ParamChange};
+use crate::state::{EngineState, LoadedState, StateError};
+
+/// Bumped on any incompatible change to the messages below.
+pub const BRIDGE_PROTOCOL_VERSION: u32 = 1;
+
+/// Folder (under the user's home) where instances announce themselves and
+/// open their sockets.
+pub const BRIDGE_DIR: &str = "Library/Application Support/DuckDSP/Sonder/bridge";
+
+/// Who asked for a change; recorded in the plugin's history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Author {
+    Agent,
+    User,
+}
+
+/// Which side of the chain a capture records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tap {
+    Input,
+    Output,
+}
+
+/// Announcement file `<instance>.json` written next to `<instance>.sock`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstanceInfo {
+    /// Stable for the life of the instance; names the socket. Not a pid:
+    /// several instances share Logic's AU hosting process (É1).
+    pub instance: String,
+    /// Track or insert name when the host gives one.
+    pub label: Option<String>,
+    pub pid: u32,
+    pub plugin_version: String,
+    pub protocol: u32,
+    pub param_schema: u32,
+    pub sample_rate: f64,
+    /// Whether the user allowed agent control in the editor (off by
+    /// default, ADR 0007 §4 point 1). Read-only requests work either way.
+    pub agent_control: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    pub id: u64,
+    #[serde(flatten)]
+    pub body: RequestBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum RequestBody {
+    /// First message on a connection; the plugin answers with its info or
+    /// `UnsupportedProtocol`.
+    Hello {
+        protocol: u32,
+        client: String,
+    },
+    GetState,
+    /// Atomic, as [`crate::apply_changes`]: all or nothing.
+    ApplyChanges {
+        changes: Vec<ParamChange>,
+        author: Author,
+    },
+    /// Replaces the whole state (restore of a snapshot, push of a session).
+    SetState {
+        state: Value,
+        author: Author,
+    },
+    GetMeters,
+    /// Writes the last `seconds` of audio to a float WAV in the bridge
+    /// folder and returns its path.
+    Capture {
+        tap: Tap,
+        seconds: f64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Response {
+    pub id: u64,
+    #[serde(flatten)]
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Ok(ResponseBody),
+    Err(BridgeError),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResponseBody {
+    Hello {
+        info: InstanceInfo,
+    },
+    /// `state` is the JSON of [`EngineState::to_json`]; read it back with
+    /// [`decode_state`].
+    State {
+        state: Value,
+    },
+    Applied {
+        applied: Vec<Change>,
+    },
+    Meters {
+        meters: LiveMeters,
+    },
+    Captured {
+        path: String,
+        sample_rate: f64,
+        frames: u64,
+    },
+}
+
+/// Owned form of [`AppliedChange`], so a client can read it back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub key: String,
+    pub old: f64,
+    pub new: f64,
+    pub old_text: String,
+    pub new_text: String,
+}
+
+impl From<&AppliedChange> for Change {
+    fn from(c: &AppliedChange) -> Self {
+        Self {
+            key: c.key.to_string(),
+            old: c.old,
+            new: c.new,
+            old_text: c.old_text.clone(),
+            new_text: c.new_text.clone(),
+        }
+    }
+}
+
+/// Current readings of the instance (what the editor shows).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LiveMeters {
+    pub lufs_momentary: f64,
+    pub lufs_short_term: f64,
+    pub lufs_integrated: f64,
+    pub true_peak_dbtp: f64,
+    pub limiter_gr_db: f64,
+    pub correlation: f64,
+    /// Transport playing, as far as the plugin knows.
+    pub playing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "error", rename_all = "snake_case")]
+pub enum BridgeError {
+    UnsupportedProtocol {
+        supported: u32,
+    },
+    /// A request other than `hello` before `hello`.
+    NoHello,
+    /// Write request while agent control is off in the editor.
+    AgentControlDisabled,
+    /// Refused changes, each as [`ChangeError`] JSON.
+    Rejected {
+        errors: Vec<Value>,
+    },
+    BadState {
+        message: String,
+    },
+    BadRequest {
+        message: String,
+    },
+    /// Not enough audio recorded yet, or more than the ring holds.
+    CaptureUnavailable {
+        available_seconds: f64,
+    },
+    Internal {
+        message: String,
+    },
+}
+
+impl BridgeError {
+    #[must_use]
+    pub fn rejected(errors: &[ChangeError]) -> Self {
+        Self::Rejected {
+            errors: errors
+                .iter()
+                .map(|e| serde_json::to_value(e).expect("ChangeError serializes"))
+                .collect(),
+        }
+    }
+}
+
+/// JSON value of a state, for [`RequestBody::SetState`] and
+/// [`ResponseBody::State`].
+#[must_use]
+pub fn encode_state(state: &EngineState) -> Value {
+    serde_json::from_str(&state.to_json()).expect("state JSON is valid")
+}
+
+/// Reads a state sent over the bridge (with the usual migrations).
+pub fn decode_state(value: &Value) -> Result<LoadedState, StateError> {
+    EngineState::from_json(&value.to_string())
+}
+
+/// One line on the wire (no trailing newline).
+#[must_use]
+pub fn to_line<T: Serialize>(msg: &T) -> String {
+    serde_json::to_string(msg).expect("bridge message serializes")
+}
+
+/// Parses one line received on the wire.
+pub fn from_line<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, String> {
+    serde_json::from_str(line.trim_end()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::apply_changes;
+
+    fn round_trip<T>(msg: &T) -> T
+    where
+        T: Serialize + for<'a> Deserialize<'a>,
+    {
+        let line = to_line(msg);
+        assert!(!line.contains('\n'), "one message per line: {line}");
+        from_line(&line).unwrap()
+    }
+
+    #[test]
+    fn requests_round_trip() {
+        let bodies = vec![
+            RequestBody::Hello {
+                protocol: BRIDGE_PROTOCOL_VERSION,
+                client: "sonder-mcp".into(),
+            },
+            RequestBody::GetState,
+            RequestBody::ApplyChanges {
+                changes: vec![
+                    ParamChange::new("limiter.ceiling_db", -1.0),
+                    ParamChange::new("limiter.enabled", true),
+                    ParamChange::new("eq.band1.type", "Bell"),
+                ],
+                author: Author::Agent,
+            },
+            RequestBody::SetState {
+                state: encode_state(&EngineState::default()),
+                author: Author::User,
+            },
+            RequestBody::GetMeters,
+            RequestBody::Capture {
+                tap: Tap::Output,
+                seconds: 10.0,
+            },
+        ];
+        for (i, body) in bodies.into_iter().enumerate() {
+            let req = Request { id: i as u64, body };
+            assert_eq!(round_trip(&req), req);
+        }
+    }
+
+    #[test]
+    fn wire_format_is_flat_and_tagged() {
+        let line = to_line(&Request {
+            id: 7,
+            body: RequestBody::GetState,
+        });
+        assert_eq!(line, r#"{"id":7,"op":"get_state"}"#);
+        let line = to_line(&Response {
+            id: 7,
+            outcome: Outcome::Err(BridgeError::AgentControlDisabled),
+        });
+        assert_eq!(line, r#"{"id":7,"err":{"error":"agent_control_disabled"}}"#);
+    }
+
+    #[test]
+    fn responses_round_trip() {
+        let mut state = EngineState::default();
+        let applied =
+            apply_changes(&mut state, &[ParamChange::new("limiter.ceiling_db", -2.0)]).unwrap();
+        let info = InstanceInfo {
+            instance: "a1b2c3".into(),
+            label: Some("Stereo Out".into()),
+            pid: 4242,
+            plugin_version: "0.5.0".into(),
+            protocol: BRIDGE_PROTOCOL_VERSION,
+            param_schema: crate::PARAM_SCHEMA_VERSION,
+            sample_rate: 48_000.0,
+            agent_control: false,
+        };
+        let outcomes = vec![
+            Outcome::Ok(ResponseBody::Hello { info }),
+            Outcome::Ok(ResponseBody::State {
+                state: encode_state(&state),
+            }),
+            Outcome::Ok(ResponseBody::Applied {
+                applied: applied.iter().map(Change::from).collect(),
+            }),
+            Outcome::Ok(ResponseBody::Meters {
+                meters: LiveMeters {
+                    lufs_short_term: -9.5,
+                    playing: true,
+                    ..LiveMeters::default()
+                },
+            }),
+            Outcome::Ok(ResponseBody::Captured {
+                path: "/tmp/x.wav".into(),
+                sample_rate: 48_000.0,
+                frames: 480_000,
+            }),
+            Outcome::Err(BridgeError::UnsupportedProtocol { supported: 1 }),
+            Outcome::Err(BridgeError::CaptureUnavailable {
+                available_seconds: 3.5,
+            }),
+        ];
+        for (i, outcome) in outcomes.into_iter().enumerate() {
+            let resp = Response {
+                id: i as u64,
+                outcome,
+            };
+            assert_eq!(round_trip(&resp), resp);
+        }
+    }
+
+    #[test]
+    fn state_survives_the_bridge_bit_exact() {
+        let mut state = EngineState::default();
+        apply_changes(
+            &mut state,
+            &[
+                ParamChange::new("limiter.ceiling_db", -0.3),
+                ParamChange::new("output.gain_db", 1.25),
+            ],
+        )
+        .unwrap();
+        let resp = round_trip(&Response {
+            id: 1,
+            outcome: Outcome::Ok(ResponseBody::State {
+                state: encode_state(&state),
+            }),
+        });
+        let Outcome::Ok(ResponseBody::State { state: v }) = resp.outcome else {
+            panic!("state expected");
+        };
+        let back = decode_state(&v).unwrap().state;
+        assert_eq!(back.values(), state.values());
+    }
+
+    #[test]
+    fn rejected_changes_keep_their_reason() {
+        let mut state = EngineState::default();
+        let errors =
+            apply_changes(&mut state, &[ParamChange::new("no.such.key", 1.0)]).unwrap_err();
+        let err = round_trip(&BridgeError::rejected(&errors));
+        let BridgeError::Rejected { errors } = err else {
+            panic!("rejected expected");
+        };
+        assert_eq!(errors[0]["error"], "unknown_key");
+        assert_eq!(errors[0]["key"], "no.such.key");
+    }
+
+    #[test]
+    fn garbage_is_an_error_not_a_panic() {
+        assert!(from_line::<Request>("not json").is_err());
+        assert!(from_line::<Request>(r#"{"id":1,"op":"launch_missiles"}"#).is_err());
+        assert!(from_line::<Request>(r#"{"op":"get_state"}"#).is_err());
+    }
+}
