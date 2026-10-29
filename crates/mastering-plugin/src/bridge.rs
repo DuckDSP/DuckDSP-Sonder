@@ -212,8 +212,9 @@ impl BridgeShared {
     }
 
     /// Records changes the bridge applied; returns the entry's id, or
-    /// `None` when nothing changed. An agent's entry waits for the user
-    /// (`Listening`) and replaces the one still waiting, if any.
+    /// `None` when nothing changed (changes to the value already set are
+    /// left out). An agent's entry waits for the user (`Listening`) and
+    /// replaces the one still waiting, if any.
     pub fn record(
         &self,
         author: Author,
@@ -221,6 +222,7 @@ impl BridgeShared {
         rationale: Option<String>,
         applied: &[Change],
     ) -> Option<u64> {
+        let applied: Vec<&Change> = applied.iter().filter(|c| c.old != c.new).collect();
         if applied.is_empty() {
             return None;
         }
@@ -250,7 +252,7 @@ impl BridgeShared {
                 status,
                 changes: applied
                     .iter()
-                    .map(|c| EntryChange {
+                    .map(|&c| EntryChange {
                         change: c.clone(),
                         on: true,
                     })
@@ -1144,6 +1146,11 @@ mod server {
                 s.record(Author::Agent, "a", None, &[]),
                 None,
                 "nothing changed"
+            );
+            assert_eq!(
+                s.record(Author::Agent, "a", None, &[ch("output.gain_db", 1.0, 1.0)]),
+                None,
+                "a change to the value already set is not a proposal"
             );
             let first = s
                 .record(
