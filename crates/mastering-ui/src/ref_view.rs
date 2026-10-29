@@ -36,6 +36,8 @@ pub struct RefSummary {
     /// (`mastering_analysis::spectrum::average_spectrum`).
     pub freqs: Vec<f32>,
     pub spectrum_db: Vec<f32>,
+    /// Peak level (0 to 1) of equal slices of the track, for the timeline.
+    pub overview: Vec<f32>,
 }
 
 /// Where loading stands.
@@ -62,6 +64,13 @@ pub trait ReferenceLink: Send + Sync {
     /// Whether the agent connected over the bridge may read it.
     fn shared(&self) -> bool;
     fn set_shared(&self, on: bool);
+    /// Where the reference plays, seconds.
+    fn position_s(&self) -> f64;
+    /// Moves the play position, seconds.
+    fn seek_s(&self, s: f64);
+    /// The passage played in a loop, seconds (`None`: the whole track).
+    fn loop_s(&self) -> Option<(f64, f64)>;
+    fn set_loop_s(&self, range: Option<(f64, f64)>);
 }
 
 /// Shared handle to a [`ReferenceLink`], kept in [`UiState`].
@@ -83,6 +92,7 @@ pub struct RefRects {
     pub listen: Option<Rect>,
     pub matched: Option<Rect>,
     pub share: Option<Rect>,
+    pub timeline: Option<Rect>,
 }
 
 /// Editor state of the panel.
@@ -90,6 +100,8 @@ pub struct RefRects {
 pub(crate) struct RefState {
     /// Play the reference at the mix's loudness (default) or as is.
     pub matched: bool,
+    /// Where a drag on the timeline started, seconds.
+    pub drag_from: Option<f64>,
     pub rects: RefRects,
 }
 
@@ -97,6 +109,7 @@ impl Default for RefState {
     fn default() -> Self {
         Self {
             matched: true,
+            drag_from: None,
             rects: RefRects::default(),
         }
     }
@@ -296,14 +309,14 @@ pub(crate) fn page(
         }
         None => {
             let load = Rect::from_min_size(pos2(right - 160.0, ty - 16.0), vec2(160.0, 32.0));
-            button(p, load, "Load a WAV…", true, color::REF);
+            button(p, load, "Load a track…", true, color::REF);
             load
         }
     };
     st.refp.rects.load = Some(load);
     if ui
         .interact(load, id.with("load"), Sense::click())
-        .on_hover_text("Choose a reference track (WAV)")
+        .on_hover_text("Choose a reference track (WAV, AIFF, FLAC, MP3, M4A)")
         .clicked()
         && !matches!(status, RefStatus::Loading(_))
     {
@@ -315,11 +328,37 @@ pub(crate) fn page(
         return;
     };
     let gain = match_gain_db(mix_lufs(view), rf.integrated_lufs, st.refp.matched);
+    // A newer load running or failed, while this one stays.
+    let note = match &status {
+        RefStatus::Loading(name) => Some((format!("Loading {name}…"), color::TEXT_DIM)),
+        RefStatus::Failed(e) => Some((format!("Could not load: {e}"), color::LIMITER)),
+        RefStatus::Idle => None,
+    };
+    if let Some((note, c)) = note {
+        let w = r.width() - 2.0 * space::L;
+        let note = crate::ai_view::fit_label(p, &note, w);
+        text(
+            p,
+            pos2(r.right() - space::L, ty + 22.0),
+            Align2::RIGHT_CENTER,
+            &note,
+            size::LABEL,
+            c,
+        );
+    }
+
+    // Timeline: click to move, drag to loop a passage, double-click to
+    // play the whole track again.
+    let tl = Rect::from_min_max(
+        pos2(r.left() + space::L + 38.0, ty + 36.0),
+        pos2(r.right() - space::L * 2.0 - SIDE_W, ty + 76.0),
+    );
+    timeline(ui, p, tl, &rf, link, st);
 
     // Spectra: the mix averaged (filled), the reference (line), at
     // equal loudness.
     let graph = Rect::from_min_max(
-        pos2(r.left() + space::L + 38.0, ty + 34.0),
+        pos2(r.left() + space::L + 38.0, ty + 88.0),
         pos2(
             r.right() - space::L * 2.0 - SIDE_W,
             r.bottom() - space::L - 128.0,
@@ -463,6 +502,114 @@ fn legend(p: &Painter, inner: Rect) {
         size::CAPTION - 1.0,
         color::TEXT_DIM,
     );
+}
+
+fn timeline(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    tl: Rect,
+    rf: &RefSummary,
+    link: &dyn ReferenceLink,
+    st: &mut UiState,
+) {
+    well(p, tl);
+    st.refp.rects.timeline = Some(tl);
+    let dur = rf.duration_s.max(1e-3);
+    #[allow(clippy::cast_possible_truncation)]
+    let x_of = |s: f64| tl.left() + (s / dur).clamp(0.0, 1.0) as f32 * tl.width();
+    let s_of = |x: f32| f64::from(((x - tl.left()) / tl.width()).clamp(0.0, 1.0)) * dur;
+    let looped = link.loop_s();
+    if let Some((a, z)) = looped {
+        let lr = Rect::from_x_y_ranges(x_of(a)..=x_of(z), tl.y_range());
+        p.rect_filled(lr, 0.0, color::REF.gamma_multiply(0.14));
+    }
+    // Peak envelope, mirrored around the middle.
+    let n = rf.overview.len();
+    if n > 0 {
+        let mid = tl.center().y;
+        let half = tl.height() / 2.0 - 3.0;
+        #[allow(clippy::cast_precision_loss)]
+        let step = tl.width() / n as f32;
+        for (i, &v) in rf.overview.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let x = tl.left() + (i as f32 + 0.5) * step;
+            let h = (v * half).max(0.5);
+            let inside = looped.is_none_or(|(a, z)| {
+                let s = s_of(x);
+                s >= a && s <= z
+            });
+            let c = if inside {
+                color::REF.gamma_multiply(0.55)
+            } else {
+                color::REF.gamma_multiply(0.2)
+            };
+            p.line_segment(
+                [pos2(x, mid - h), pos2(x, mid + h)],
+                Stroke::new(step.max(1.0), c),
+            );
+        }
+    }
+    let px = x_of(link.position_s());
+    p.line_segment(
+        [pos2(px, tl.top() + 1.0), pos2(px, tl.bottom() - 1.0)],
+        Stroke::new(1.5_f32, color::TEXT),
+    );
+    let label = |s: f64| format!("{}:{:02}", (s / 60.0).floor(), (s % 60.0).floor());
+    let caption = match looped {
+        Some((a, z)) => format!("Loop {} – {}", label(a), label(z)),
+        None => "Click to move · drag to loop".to_owned(),
+    };
+    text(
+        p,
+        pos2(tl.left() - 38.0, tl.center().y),
+        Align2::LEFT_CENTER,
+        &label(link.position_s()),
+        size::CAPTION - 1.0,
+        color::TEXT_DIM,
+    );
+    text(
+        p,
+        pos2(tl.right() - 6.0, tl.top() + 9.0),
+        Align2::RIGHT_CENTER,
+        &caption,
+        size::CAPTION - 2.0,
+        color::TEXT_FAINT,
+    );
+    let resp = ui.interact(
+        tl,
+        ui.id().with("sonder-ref-timeline"),
+        Sense::click_and_drag(),
+    );
+    if resp.double_clicked() {
+        link.set_loop_s(None);
+    } else if resp.drag_started() {
+        st.refp.drag_from = resp.interact_pointer_pos().map(|p| s_of(p.x));
+    } else if resp.dragged()
+        && let (Some(a), Some(pos)) = (st.refp.drag_from, ui.ctx().pointer_latest_pos())
+    {
+        // The passage being chosen; set when the drag ends.
+        let b = s_of(pos.x);
+        let lr = Rect::from_x_y_ranges(x_of(a.min(b))..=x_of(a.max(b)), tl.y_range());
+        p.rect_stroke(
+            lr,
+            0.0,
+            Stroke::new(1.0_f32, color::REF),
+            egui::StrokeKind::Inside,
+        );
+    } else if resp.drag_stopped() {
+        if let (Some(a), Some(pos)) = (st.refp.drag_from.take(), ui.ctx().pointer_latest_pos()) {
+            let b = s_of(pos.x);
+            let (a, z) = if b < a { (b, a) } else { (a, b) };
+            // A loop is at least half a second long.
+            if z - a >= 0.5 {
+                link.set_loop_s(Some((a, z)));
+            }
+        }
+    } else if resp.clicked()
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        link.seek_s(s_of(pos.x));
+    }
 }
 
 fn empty(p: &Painter, r: Rect, ty: f32, status: &RefStatus) {

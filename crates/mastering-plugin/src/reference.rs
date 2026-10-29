@@ -29,34 +29,75 @@ pub struct RefTrack {
     pub summary: Arc<RefSummary>,
 }
 
-/// Decodes `path` (WAV: 16/24/32-bit integer or 32-bit float; mono is
-/// doubled, channels past two ignored), measures it at its own rate and
-/// converts it to `rate` (its own when 0).
+/// Decodes an audio file (WAV, AIFF, FLAC, MP3, AAC/ALAC in M4A) to
+/// interleaved f32 samples: (samples, channels, rate).
+fn decode(path: &Path) -> Result<(Vec<f32>, usize, u32), String> {
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::errors::Error;
+    use symphonia::core::formats::TrackType;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::io::MediaSourceStream;
+
+    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| err(&e))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, Default::default(), Default::default())
+        .map_err(|e| err(&e))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| err(&"no audio track"))?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| err(&"no audio track"))?
+        .clone();
+    let track_id = track.id;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
+        .map_err(|e| err(&e))?;
+    let mut rate = params.sample_rate.unwrap_or(0);
+    let mut channels = params.channels.as_ref().map_or(0, |c| c.count());
+    let mut samples = Vec::new();
+    let mut chunk: Vec<f32> = Vec::new();
+    while let Some(packet) = format.next_packet().map_err(|e| err(&e))? {
+        if packet.track_id != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(buf) => {
+                let spec = buf.spec();
+                rate = spec.rate();
+                channels = spec.channels().count();
+                chunk.resize(buf.samples_interleaved(), 0.0);
+                buf.copy_to_slice_interleaved(&mut chunk);
+                samples.extend_from_slice(&chunk);
+            }
+            Err(Error::DecodeError(_)) => {}
+            Err(e) => return Err(err(&e)),
+        }
+    }
+    if rate == 0 || channels == 0 {
+        return Err(err(&"unknown rate or channels"));
+    }
+    Ok((samples, channels, rate))
+}
+
+/// Decodes `path` (WAV, AIFF, FLAC, MP3, M4A; mono is doubled, channels
+/// past two ignored), measures it at its own rate and converts it to
+/// `rate` (its own when 0).
 ///
 /// # Errors
 /// Unreadable or unsupported file, or too short to measure.
 pub fn load_track(path: &Path, rate: f64) -> Result<RefTrack, String> {
-    let mut reader =
-        hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let spec = reader.spec();
-    let channels = usize::from(spec.channels.max(1));
-    let samples: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader
-            .samples::<f32>()
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?,
-        hound::SampleFormat::Int => {
-            #[allow(clippy::cast_precision_loss)]
-            let scale = 1.0 / (1u64 << (spec.bits_per_sample.clamp(1, 32) - 1)) as f32;
-            reader
-                .samples::<i32>()
-                .map(|s| s.map(|v| v as f32 * scale))
-                .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())?
-        }
-    };
+    let (samples, channels, file_rate) = decode(path)?;
     let frames = samples.len() / channels;
-    let file_rate = f64::from(spec.sample_rate);
+    let file_rate = f64::from(file_rate);
     let left: Vec<f32> = (0..frames).map(|i| samples[i * channels]).collect();
     let right: Vec<f32> = if channels > 1 {
         (0..frames).map(|i| samples[i * channels + 1]).collect()
@@ -84,6 +125,7 @@ pub fn load_track(path: &Path, rate: f64) -> Result<RefTrack, String> {
         correlation: report.stereo.correlation,
         freqs,
         spectrum_db,
+        overview: overview(&left, &right, OVERVIEW_BINS),
     };
     let rate = if rate > 0.0 { rate } else { file_rate };
     let resample = |x: &[f32]| mastering_dsp::resample::resample(x, file_rate, rate);
@@ -95,6 +137,33 @@ pub fn load_track(path: &Path, rate: f64) -> Result<RefTrack, String> {
         summary: Arc::new(summary),
     })
 }
+
+/// Slices of the timeline's overview.
+pub const OVERVIEW_BINS: usize = 600;
+
+/// Peak level of `bins` equal slices of the track.
+fn overview(left: &[f32], right: &[f32], bins: usize) -> Vec<f32> {
+    let n = left.len().min(right.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    (0..bins)
+        .map(|b| {
+            let (a, z) = (
+                b * n / bins,
+                ((b + 1) * n / bins).max(b * n / bins + 1).min(n),
+            );
+            left[a..z]
+                .iter()
+                .zip(&right[a..z])
+                .fold(0f32, |m, (l, r)| m.max(l.abs()).max(r.abs()))
+                .min(1.0)
+        })
+        .collect()
+}
+
+/// No seek asked.
+const NO_SEEK: u64 = u64::MAX;
 
 /// Shared between the editor, the bridge threads and the audio thread.
 #[derive(Debug)]
@@ -113,6 +182,13 @@ pub struct RefShared {
     /// Linear gain (f32 bits).
     gain: AtomicU32,
     shared: AtomicBool,
+    /// Play position (frames), written by the audio thread.
+    position: AtomicU64,
+    /// Position the audio thread moves to (frames), `NO_SEEK` otherwise.
+    seek: AtomicU64,
+    /// Loop, frames: start and end (`end` 0: no loop).
+    loop_start: AtomicU64,
+    loop_end: AtomicU64,
 }
 
 impl Default for RefShared {
@@ -129,6 +205,10 @@ impl Default for RefShared {
             listen: AtomicBool::new(false),
             gain: AtomicU32::new(1.0f32.to_bits()),
             shared: AtomicBool::new(false),
+            position: AtomicU64::new(0),
+            seek: AtomicU64::new(NO_SEEK),
+            loop_start: AtomicU64::new(0),
+            loop_end: AtomicU64::new(0),
         }
     }
 }
@@ -173,6 +253,56 @@ impl RefShared {
         self.shared.store(on, Ordering::Relaxed);
     }
 
+    /// Rate of the track loaded (frames per second), 0 without one.
+    fn rate(&self) -> f64 {
+        self.current().map_or(0.0, |t| t.rate)
+    }
+
+    pub fn position_s(&self) -> f64 {
+        let rate = self.rate();
+        if rate > 0.0 {
+            #[allow(clippy::cast_precision_loss)]
+            let f = self.position.load(Ordering::Relaxed) as f64;
+            f / rate
+        } else {
+            0.0
+        }
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn frames(&self, s: f64) -> u64 {
+        (s.max(0.0) * self.rate()).round() as u64
+    }
+
+    pub fn seek_s(&self, s: f64) {
+        self.seek.store(self.frames(s), Ordering::Relaxed);
+    }
+
+    pub fn loop_s(&self) -> Option<(f64, f64)> {
+        let (a, z) = (
+            self.loop_start.load(Ordering::Relaxed),
+            self.loop_end.load(Ordering::Relaxed),
+        );
+        let rate = self.rate();
+        #[allow(clippy::cast_precision_loss)]
+        (z > a && rate > 0.0).then(|| (a as f64 / rate, z as f64 / rate))
+    }
+
+    /// Plays `range` (seconds) in a loop, from its start; `None`: the
+    /// whole track.
+    pub fn set_loop_s(&self, range: Option<(f64, f64)>) {
+        match range {
+            Some((a, z)) if z > a => {
+                let (a, z) = (self.frames(a), self.frames(z));
+                self.loop_end.store(0, Ordering::Relaxed);
+                self.loop_start.store(a, Ordering::Relaxed);
+                self.loop_end.store(z, Ordering::Relaxed);
+                self.seek.store(a, Ordering::Relaxed);
+            }
+            _ => self.loop_end.store(0, Ordering::Relaxed),
+        }
+    }
+
     /// Frees what the audio thread let go, then gives it `track`.
     fn hand_over(&self, track: Option<Arc<RefTrack>>) {
         while self.trash.pop().is_some() {}
@@ -202,6 +332,7 @@ impl RefShared {
         }
         match &result {
             Ok(track) => {
+                self.loop_end.store(0, Ordering::Relaxed);
                 *lock(&self.current) = Some(track.clone());
                 self.hand_over(Some(track.clone()));
                 *lock(&self.status) = RefStatus::Idle;
@@ -219,6 +350,12 @@ impl RefShared {
             .spawn(move || {
                 let _ = me.load_now(&path, rate);
             });
+    }
+
+    /// Shows `message` as the panel's error (a file that could not be
+    /// chosen).
+    pub fn fail(&self, message: String) {
+        *lock(&self.status) = RefStatus::Failed(message);
     }
 
     pub fn unload(&self) {
@@ -270,12 +407,17 @@ impl RefPlayer {
             }
             self.pos = 0;
         }
+        let seek = s.seek.swap(NO_SEEK, Ordering::Relaxed);
+        if seek != NO_SEEK {
+            self.pos = usize::try_from(seek).unwrap_or(usize::MAX);
+        }
         let target = if s.listening() && self.track.is_some() {
             1.0
         } else {
             0.0
         };
         if self.mix == 0.0 && target == 0.0 {
+            s.position.store(self.pos as u64, Ordering::Relaxed);
             return;
         }
         #[allow(clippy::cast_possible_truncation)]
@@ -286,6 +428,16 @@ impl RefPlayer {
             None => (&[], &[]),
         };
         let len = rl.len().min(rr.len());
+        // The loop, when one is set inside the track.
+        let (ls, le) = (
+            usize::try_from(s.loop_start.load(Ordering::Relaxed)).unwrap_or(0),
+            usize::try_from(s.loop_end.load(Ordering::Relaxed)).unwrap_or(0),
+        );
+        let (ls, le) = if le > ls && ls < len {
+            (ls, le.min(len))
+        } else {
+            (0, len)
+        };
         for (a, b) in l.iter_mut().zip(r.iter_mut()) {
             self.mix = if target > self.mix {
                 (self.mix + step).min(target)
@@ -293,8 +445,12 @@ impl RefPlayer {
                 (self.mix - step).max(target)
             };
             let (x, y) = if playing && len > 0 {
-                let i = self.pos % len;
-                self.pos = (i + 1) % len;
+                let i = if self.pos < ls || self.pos >= le {
+                    ls
+                } else {
+                    self.pos
+                };
+                self.pos = if i + 1 >= le { ls } else { i + 1 };
                 (rl[i] * g, rr[i] * g)
             } else {
                 (0.0, 0.0)
@@ -302,35 +458,75 @@ impl RefPlayer {
             *a += self.mix * (x - *a);
             *b += self.mix * (y - *b);
         }
+        s.position.store(self.pos as u64, Ordering::Relaxed);
     }
 }
 
-/// Asks the user for a WAV file with the system dialog, off the calling
-/// thread; `then` gets the path when one is chosen. macOS: `osascript`
-/// (no window of our own, no main-thread constraint). Elsewhere: nothing.
-pub fn choose_wav(then: impl FnOnce(PathBuf) + Send + 'static) {
+/// One panel at a time.
+static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Asks the user for an audio file with the system's open panel; `then`
+/// gets the path when one is chosen. The panel opens on the main queue
+/// once the editor's frame is over (never inside the click, never as a
+/// nested modal loop: in the AU hosting service such a panel gets no
+/// clicks), and answers through a completion handler.
+pub fn choose_audio_file(then: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
     #[cfg(target_os = "macos")]
     {
-        let _ = std::thread::Builder::new()
-            .name("sonder-reference-dialog".into())
-            .spawn(move || {
-                let script = "POSIX path of (choose file with prompt \"Reference track (WAV)\" \
-                              of type {\"com.microsoft.waveform-audio\", \"public.wav\"})";
-                if let Ok(out) = std::process::Command::new("/usr/bin/osascript")
-                    .args(["-e", script])
-                    .output()
-                    && out.status.success()
-                {
-                    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                    if !path.is_empty() {
-                        then(PathBuf::from(path));
+        use std::cell::Cell;
+
+        use block2::RcBlock;
+        use dispatch2::DispatchQueue;
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel};
+        use objc2_foundation::NSString;
+
+        if PANEL_OPEN.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        DispatchQueue::main().exec_async(move || {
+            let Some(mtm) = MainThreadMarker::new() else {
+                PANEL_OPEN.store(false, Ordering::Release);
+                return;
+            };
+            let panel = NSOpenPanel::openPanel(mtm);
+            panel.setCanChooseFiles(true);
+            panel.setCanChooseDirectories(false);
+            panel.setAllowsMultipleSelection(false);
+            panel.setMessage(Some(&NSString::from_str(
+                "Reference track (WAV, AIFF, FLAC, MP3, M4A)",
+            )));
+            let then = Cell::new(Some(then));
+            let chosen = Cell::new(Some(panel.clone()));
+            let handler = RcBlock::new(move |response: NSModalResponse| {
+                let (Some(then), Some(panel)) = (then.take(), chosen.take()) else {
+                    return;
+                };
+                PANEL_OPEN.store(false, Ordering::Release);
+                if response != NSModalResponseOK {
+                    return;
+                }
+                match panel.URL() {
+                    Some(url) => {
+                        // Sandboxed hosts hand a security-scoped URL; the
+                        // file is read once, on the loading thread, and the
+                        // access lasts the instance's life.
+                        let _ = unsafe { url.startAccessingSecurityScopedResource() };
+                        match url.path() {
+                            Some(p) => then(Ok(PathBuf::from(p.to_string()))),
+                            None => then(Err("the chosen item is not a file".into())),
+                        }
                     }
+                    None => then(Err("no file chosen".into())),
                 }
             });
+            panel.beginWithCompletionHandler(&handler);
+        });
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = then;
+        PANEL_OPEN.store(false, Ordering::Release);
     }
 }
 

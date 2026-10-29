@@ -566,6 +566,14 @@ fn reference_panel_captures() {
             true
         }
         fn set_shared(&self, _: bool) {}
+        fn position_s(&self) -> f64 {
+            71.0
+        }
+        fn seek_s(&self, _: f64) {}
+        fn loop_s(&self) -> Option<(f64, f64)> {
+            Some((60.0, 92.0))
+        }
+        fn set_loop_s(&self, _: Option<(f64, f64)>) {}
     }
 
     let freqs: Vec<f32> = (0..96)
@@ -583,6 +591,9 @@ fn reference_panel_captures() {
         spectrum_db: freqs
             .iter()
             .map(|f| -28.0 - 4.5 * (f / 100.0).log2().max(0.0) + 2.0 * (f / 3000.0).ln().cos())
+            .collect(),
+        overview: (0..600)
+            .map(|i| 0.35 + 0.45 * ((i as f32) / 29.0).sin().abs() * (1.0 - (i as f32 / 900.0)))
             .collect(),
         freqs,
     };

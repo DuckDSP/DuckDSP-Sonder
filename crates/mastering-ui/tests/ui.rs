@@ -1902,6 +1902,8 @@ mod reference {
         pub listen: Mutex<bool>,
         pub gain: Mutex<f32>,
         pub shared: Mutex<bool>,
+        pub seek: Mutex<f64>,
+        pub looped: Mutex<Option<(f64, f64)>>,
     }
 
     pub fn summary() -> RefSummary {
@@ -1921,6 +1923,7 @@ mod reference {
                 .iter()
                 .map(|f| -30.0 - 4.5 * (f / 100.0).log2().max(0.0))
                 .collect(),
+            overview: vec![0.5; 600],
             freqs,
         }
     }
@@ -1955,6 +1958,18 @@ mod reference {
         fn set_shared(&self, on: bool) {
             *self.shared.lock().unwrap() = on;
         }
+        fn position_s(&self) -> f64 {
+            *self.seek.lock().unwrap()
+        }
+        fn seek_s(&self, s: f64) {
+            *self.seek.lock().unwrap() = s;
+        }
+        fn loop_s(&self) -> Option<(f64, f64)> {
+            *self.looped.lock().unwrap()
+        }
+        fn set_loop_s(&self, range: Option<(f64, f64)>) {
+            *self.looped.lock().unwrap() = range;
+        }
     }
 
     #[test]
@@ -1986,6 +2001,24 @@ mod reference {
         h.click(&host, matched.center());
         h.idle(&host, 1);
         assert_eq!(*link.gain.lock().unwrap(), 0.0);
+
+        // Timeline: a click moves, a drag loops, a double-click unloops.
+        let tl = h.st.ref_rects().timeline.unwrap();
+        h.click(&host, tl.center());
+        assert!(
+            (link.position_s() - 107.0).abs() < 2.0,
+            "{}",
+            link.position_s()
+        );
+        h.drag(
+            &host,
+            tl.left_center() + egui::vec2(tl.width() * 0.25, 0.0),
+            tl.left_center() + egui::vec2(tl.width() * 0.5, 0.0),
+        );
+        let (a, z) = link.loop_s().expect("loop set");
+        assert!((a - 53.5).abs() < 8.0 && (z - 107.0).abs() < 3.0, "{a} {z}");
+        h.double_click(&host, tl.center());
+        assert!(link.loop_s().is_none());
 
         let share = h.st.ref_rects().share.unwrap();
         h.click(&host, share.center());

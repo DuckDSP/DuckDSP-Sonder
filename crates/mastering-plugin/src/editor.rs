@@ -98,9 +98,12 @@ impl ReferenceLink for RefLink {
     }
     fn choose_file(&self) {
         let bridge = self.0.clone();
-        crate::reference::choose_wav(move |path| {
-            let rate = bridge.sample_rate();
-            bridge.reference.load_in_background(path, rate);
+        crate::reference::choose_audio_file(move |chosen| match chosen {
+            Ok(path) => {
+                let rate = bridge.sample_rate();
+                bridge.reference.load_in_background(path, rate);
+            }
+            Err(e) => bridge.reference.fail(e),
         });
     }
     fn unload(&self) {
@@ -120,6 +123,18 @@ impl ReferenceLink for RefLink {
     }
     fn set_shared(&self, on: bool) {
         self.0.reference.set_shared(on);
+    }
+    fn position_s(&self) -> f64 {
+        self.0.reference.position_s()
+    }
+    fn seek_s(&self, s: f64) {
+        self.0.reference.seek_s(s);
+    }
+    fn loop_s(&self) -> Option<(f64, f64)> {
+        self.0.reference.loop_s()
+    }
+    fn set_loop_s(&self, range: Option<(f64, f64)>) {
+        self.0.reference.set_loop_s(range);
     }
 }
 
