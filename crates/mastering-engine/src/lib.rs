@@ -627,7 +627,12 @@ impl Engine {
         for (m, g) in self.meters.dyn_eq_db.iter_mut().zip(self.dyn_eq.gain_db()) {
             *m = m.max(g.abs());
         }
-        for (m, g) in self.meters.mb_gr_db.iter_mut().zip(self.mb.gain_reduction_db()) {
+        for (m, g) in self
+            .meters
+            .mb_gr_db
+            .iter_mut()
+            .zip(self.mb.gain_reduction_db())
+        {
             *m = m.max(g);
         }
         if !self.order_fade.is_ramping() && self.order_fade.current() == 1.0 {
