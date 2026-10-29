@@ -245,3 +245,63 @@ fn silence_gives_no_levels_and_no_panics() {
     let a = analyze(&[], &[], 48_000.0);
     assert!(a.sections.is_empty());
 }
+
+#[test]
+fn steady_noise_barely_moves_and_a_gated_band_does() {
+    let sr = 48_000.0;
+    let n = (sr * 20.0) as usize;
+    let steady = pink(7, n);
+    let r = analyze(&steady, &steady, sr);
+    assert_eq!(r.band_dynamics.len(), BANDS.len());
+    for b in &r.band_dynamics {
+        let rel = b.relative_range_db.unwrap();
+        // A few dB of estimation noise (fewest bins in the sub band).
+        assert!(rel < 4.5, "{}: {rel}", b.name);
+    }
+
+    // A 4 kHz tone 12 dB above the noise's high-mid band, on for 1 s
+    // every 4 s: only the high mids move on their own.
+    let mut gated = steady.clone();
+    let tone = sine(4_000.0, sr, n, 0.3);
+    for (i, x) in gated.iter_mut().enumerate() {
+        if (i as f64 / sr) % 4.0 < 1.0 {
+            *x += tone[i];
+        }
+    }
+    let r = analyze(&gated, &gated, sr);
+    let band = |name| r.band_dynamics.iter().find(|b| b.name == name).unwrap();
+    let hm = band("high_mid");
+    assert!(hm.relative_range_db.unwrap() > 10.0, "{hm:?}");
+    assert!(hm.relative_peak_db.unwrap() > 10.0, "{hm:?}");
+    assert!(band("sub").relative_range_db.unwrap() < hm.relative_range_db.unwrap());
+
+    // Silence: no blocks, no figures.
+    let silent = vec![0.0f32; n];
+    let r = analyze(&silent, &silent, sr);
+    assert!(r.band_dynamics.iter().all(|b| b.range_db.is_none()));
+}
+
+#[test]
+fn a_click_track_reads_its_tempo() {
+    for &(bpm, sr) in &[(120.0, 48_000.0), (95.0, 44_100.0), (140.0, 96_000.0)] {
+        let n = (sr * 20.0) as usize;
+        let period = 60.0 / bpm * sr;
+        let noise = white(3, n, 0.01);
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = (i as f64 % period) / sr;
+                let click = if t < 0.03 {
+                    (-t * 120.0).exp() * 0.5
+                } else {
+                    0.0
+                };
+                noise[i] + (click * (i as f64 * 0.3).sin()) as f32
+            })
+            .collect();
+        let t = analyze(&x, &x, sr).tempo.expect("a tempo");
+        assert!((t.bpm - bpm).abs() < 1.0, "{bpm}: {t:?}");
+        assert!(t.confidence > 0.3, "{bpm}: {t:?}");
+    }
+    let short = white(1, 48_000 * 5, 0.1);
+    assert!(analyze(&short, &short, 48_000.0).tempo.is_none());
+}

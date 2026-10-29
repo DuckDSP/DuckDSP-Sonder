@@ -20,7 +20,7 @@ use realfft::RealFftPlanner;
 use crate::report::{Report, measure};
 
 /// Version of [`AnalysisReport`]'s format. Bump on any change.
-pub const ANALYSIS_VERSION: u32 = 1;
+pub const ANALYSIS_VERSION: u32 = 2;
 /// Lowest spectrum band centre.
 const MIN_FREQ: f64 = 20.0;
 /// Highest spectrum band centre (or 0.45 fs, below).
@@ -41,6 +41,36 @@ pub const BANDS: [(&str, f64, f64); 5] = [
     ("high_mid", 2_000.0, 6_000.0),
     ("high", 6_000.0, 20_000.0),
 ];
+/// Block length and hop of [`AnalysisReport::band_dynamics`].
+pub const DYNAMICS_BLOCK_S: f64 = 0.4;
+const DYNAMICS_HOP_S: f64 = 0.2;
+/// Blocks quieter than this (whole spectrum, mean square in dBFS) are
+/// left out of [`AnalysisReport::band_dynamics`]: silence is not dynamics.
+const DYNAMICS_GATE_DB: f64 = -70.0;
+/// Lower and upper percentiles of the band dynamics.
+const DYNAMICS_LOW_PCT: f64 = 0.10;
+const DYNAMICS_HIGH_PCT: f64 = 0.95;
+
+/// How one band of [`BANDS`] moves over time, from levels over 0.4 s
+/// blocks (0.2 s hop).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct BandDynamics {
+    pub name: &'static str,
+    pub from_hz: f64,
+    pub to_hz: f64,
+    /// 95th minus 10th percentile of the band's level, dB: how much it
+    /// moves, with the music.
+    pub range_db: Option<f64>,
+    /// Same of the band's level relative to the rest of the spectrum in
+    /// each block, dB: how much it moves on its own (a band that jumps out in
+    /// some passages). Steady material gives a few dB.
+    pub relative_range_db: Option<f64>,
+    /// 95th percentile of the relative level minus its median, dB: how
+    /// far the loud moments of the band rise above its usual share.
+    pub relative_peak_db: Option<f64>,
+}
+
 /// Bands of [`StereoStats::band_correlation`], edges in Hz.
 pub const CORRELATION_BANDS: [(&str, f64, f64); 3] = [
     ("low", 20.0, 250.0),
@@ -134,6 +164,22 @@ pub struct AnalysisReport {
     pub stereo: StereoStats,
     /// Consecutive sections; a last partial section is left out.
     pub sections: Vec<Section>,
+    /// How each of [`BANDS`] moves over time (dynamic EQ, multiband).
+    pub band_dynamics: Vec<BandDynamics>,
+    /// Estimated tempo, from the onset envelope.
+    pub tempo: Option<Tempo>,
+}
+
+/// A tempo estimate. Like any estimate it can land on half or double
+/// the felt tempo; `confidence` is low on music without a clear pulse.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Tempo {
+    /// Beats per minute, 70 to 180.
+    pub bpm: f64,
+    /// Normalized autocorrelation of the onset envelope at that period,
+    /// 0 to 1: above about 0.3 the pulse is clear.
+    pub confidence: f64,
 }
 
 fn db10(power: f64) -> Option<f64> {
@@ -404,5 +450,167 @@ pub fn analyze(left: &[f32], right: &[f32], sample_rate: f64) -> AnalysisReport 
         bands,
         stereo,
         sections,
+        band_dynamics: band_dynamics(left, right, sample_rate),
+        tempo: tempo(left, right, sample_rate),
     }
+}
+
+/// Tempo range searched, BPM.
+const TEMPO_MIN_BPM: f64 = 70.0;
+const TEMPO_MAX_BPM: f64 = 180.0;
+/// Onset envelope frame, seconds.
+const ONSET_HOP_S: f64 = 0.01;
+
+/// Tempo from the autocorrelation of the onset envelope (rises of the
+/// log energy over 10 ms frames), with at least 8 s of audio.
+fn tempo(left: &[f32], right: &[f32], sample_rate: f64) -> Option<Tempo> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let hop = (ONSET_HOP_S * sample_rate).round() as usize;
+    let n = left.len().min(right.len());
+    if hop == 0 || n < hop * 800 {
+        return None;
+    }
+    let energy: Vec<f64> = (0..n / hop)
+        .map(|i| {
+            let e: f64 = (i * hop..(i + 1) * hop)
+                .map(|j| {
+                    let m = (f64::from(left[j]) + f64::from(right[j])) * 0.5;
+                    m * m
+                })
+                .sum();
+            #[allow(clippy::cast_precision_loss)]
+            (e / hop as f64 + 1e-10).log10()
+        })
+        .collect();
+    let mut onset: Vec<f64> = energy.windows(2).map(|w| (w[1] - w[0]).max(0.0)).collect();
+    #[allow(clippy::cast_precision_loss)]
+    let mean = onset.iter().sum::<f64>() / onset.len() as f64;
+    for x in &mut onset {
+        *x -= mean;
+    }
+    let ac = |lag: usize| -> f64 { onset.iter().zip(&onset[lag..]).map(|(a, b)| a * b).sum() };
+    let zero = ac(0);
+    if zero <= 0.0 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let lag_of = |bpm: f64| (60.0 / bpm / ONSET_HOP_S).round() as usize;
+    let (lo, hi) = (lag_of(TEMPO_MAX_BPM), lag_of(TEMPO_MIN_BPM));
+    let (lag, best) = (lo..=hi)
+        .map(|l| (l, ac(l)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if best <= 0.0 {
+        return None;
+    }
+    // Refine between frames with a parabola through the peak.
+    let (a, c) = (ac(lag - 1), ac(lag + 1));
+    let d = a - 2.0 * best + c;
+    #[allow(clippy::cast_precision_loss)]
+    let exact = lag as f64 + if d < 0.0 { 0.5 * (a - c) / d } else { 0.0 };
+    #[allow(clippy::cast_precision_loss)]
+    let norm = zero * (onset.len() - lag) as f64 / onset.len() as f64;
+    Some(Tempo {
+        bpm: 60.0 / (exact * ONSET_HOP_S),
+        confidence: (best / norm).clamp(0.0, 1.0),
+    })
+}
+
+fn percentile(sorted: &[f64], q: f64) -> f64 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let i = ((sorted.len() - 1) as f64 * q).round() as usize;
+    sorted[i]
+}
+
+/// Band levels over 0.4 s Hann blocks, every 0.2 s; silent blocks out.
+fn band_dynamics(left: &[f32], right: &[f32], sample_rate: f64) -> Vec<BandDynamics> {
+    let nyquist = sample_rate / 2.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (block, hop) = (
+        (DYNAMICS_BLOCK_S * sample_rate).round() as usize,
+        (DYNAMICS_HOP_S * sample_rate).round() as usize,
+    );
+    let len = left.len().min(right.len());
+    let n = block.next_power_of_two();
+    let fft = RealFftPlanner::<f64>::new().plan_fft_forward(n);
+    #[allow(clippy::cast_precision_loss)]
+    let window: Vec<f64> = (0..block)
+        .map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / block as f64).cos())
+        .collect();
+    let w2: f64 = window.iter().map(|w| w * w).sum();
+    #[allow(clippy::cast_precision_loss)]
+    let bin_hz = sample_rate / n as f64;
+    let bins = n / 2 + 1;
+    let (mut in_l, mut in_r) = (fft.make_input_vec(), fft.make_input_vec());
+    let (mut out_l, mut out_r) = (fft.make_output_vec(), fft.make_output_vec());
+    let mut scratch = fft.make_scratch_vec();
+    let mut power = vec![0.0; bins];
+    // Per band: (level, level relative to the block's total) per block.
+    let mut levels: Vec<Vec<(f64, f64)>> = vec![Vec::new(); BANDS.len()];
+    let mut start = 0usize;
+    while hop > 0 && start + block <= len {
+        for i in 0..n {
+            let (l, r) = if i < block {
+                let w = window[i];
+                (
+                    f64::from(left[start + i]) * w,
+                    f64::from(right[start + i]) * w,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            in_l[i] = l;
+            in_r[i] = r;
+        }
+        fft.process_with_scratch(&mut in_l, &mut out_l, &mut scratch)
+            .expect("buffer sizes come from the plan");
+        fft.process_with_scratch(&mut in_r, &mut out_r, &mut scratch)
+            .expect("buffer sizes come from the plan");
+        #[allow(clippy::cast_precision_loss)]
+        for k in 0..bins {
+            let side = if k == 0 || k == n / 2 { 1.0 } else { 2.0 };
+            power[k] = (out_l[k].norm_sqr() + out_r[k].norm_sqr()) / 2.0 * side / (n as f64 * w2);
+        }
+        let total = band_sum(&power, bin_hz, MIN_FREQ, MAX_FREQ.min(nyquist));
+        if db10(total).is_some_and(|t| t > DYNAMICS_GATE_DB) {
+            for (b, &(_, from, to)) in BANDS.iter().enumerate() {
+                let p = band_sum(&power, bin_hz, from, to.min(nyquist));
+                if let (Some(level), Some(rest)) = (db10(p), db10(total - p)) {
+                    levels[b].push((level, level - rest));
+                }
+            }
+        }
+        start += hop;
+    }
+    BANDS
+        .iter()
+        .zip(levels)
+        .map(|(&(name, from, to), v)| {
+            let spread = |f: fn(&(f64, f64)) -> f64| -> Option<(f64, f64, f64)> {
+                if v.len() < 3 {
+                    return None;
+                }
+                let mut x: Vec<f64> = v.iter().map(f).collect();
+                x.sort_by(f64::total_cmp);
+                Some((
+                    percentile(&x, DYNAMICS_LOW_PCT),
+                    percentile(&x, 0.5),
+                    percentile(&x, DYNAMICS_HIGH_PCT),
+                ))
+            };
+            let abs = spread(|p| p.0);
+            let rel = spread(|p| p.1);
+            BandDynamics {
+                name,
+                from_hz: from,
+                to_hz: to.min(nyquist),
+                range_db: abs.map(|(lo, _, hi)| hi - lo),
+                relative_range_db: rel.map(|(lo, _, hi)| hi - lo),
+                relative_peak_db: rel.map(|(_, mid, hi)| hi - mid),
+            }
+        })
+        .collect()
 }

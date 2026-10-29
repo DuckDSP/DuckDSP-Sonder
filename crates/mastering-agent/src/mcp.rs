@@ -52,13 +52,14 @@ BS.1770 4x; content above 0.45 fs can peak higher between samples).
 at equal loudness; its differences describe choices made on other music, in another \
 arrangement. Use them to ask the user questions (\"the references have lows closer to mono: do \
 you want that?\"), never to copy a curve, and say when the references disagree (wide spread).
-6. Reach for the advanced modules only on a measured reason: a band that moves (dynamic EQ, \
-multiband), lows wide in stereo (imager mono bass), a dull top that EQ cannot fix (exciter, \
+6. Reach for the advanced modules only on a measured reason: a band that moves (band_dynamics, \
+observation band_moves: dynamic EQ, multiband), lows wide in stereo (imager mono bass), a dull top that EQ cannot fix (exciter, \
 little mix, it adds harmonics and aliasing).
 7. Mode B (live_* tools): the plugin open in the user's host (Logic). live_connect first: the \
 plugin records only from then on, so ask the user to play the passage after it, then \
 live_analyze while it plays or right after (a stopped transport fills the window with silence; \
-heed the warning), and live_get_parameters. live_compare_reference compares that passage with \
+heed the warning; use 20 to 40 s, and to compare settings ask the user to loop the same \
+passage: short windows change from one capture to the next), and live_get_parameters. live_compare_reference compares that passage with \
 a reference without a bounce. live_apply_changes is a proposal: \
 applied at once so the user hears it, shown in the plugin with your rationale; the user leaves \
 changes out, compares before/after, then keeps or reverts it there. Make one only when the user \
@@ -66,6 +67,11 @@ turned on \"Agent control\" in the plugin; one proposal at a time (a new one rep
 waiting). Before the next, call live_get_history to see what the user kept, left out or \
 reverted, and build on that. To try settings offline first, live_pull_to_session, work in the \
 session, then live_push_session.
+Attack and release: live_list_instances and live_get_meters give the host tempo (tempo_bpm) \
+when known; every analysis also estimates it (analysis.tempo: bpm and confidence, can land on \
+half or double the felt tempo; prefer the host's). A release near a note value (quarter = 60000/BPM ms, eighth = half) recovers in \
+time with the groove; a too-short release pumps against it. A starting point, to confirm by \
+ear, never a rule.
 Values are plain units (dB, Hz, ms, ratio, %); switches take true/false; choices take their \
 name. get_engine_capabilities lists every parameter with its range and meaning.";
 
@@ -406,6 +412,14 @@ impl Window {
             "played_seconds": self.played_seconds,
             "played_share": share,
         });
+        if self.seconds < crate::observations::SHORT_WINDOW_S {
+            v["stability"] = json!(format!(
+                "a {:.0} s window: loudness, range and spectrum follow the passage and change from one \
+                 capture to the next. Use at least 20 s (30-40 s better), and to compare settings, \
+                 ask the user to loop the same passage (cycle in Logic).",
+                self.seconds
+            ));
+        }
         if share < PLAYED_SHARE_WARN {
             v["warning"] = json!(format!(
                 "only {:.0} % of the {:.1} s analyzed carried sound (above -70 dBFS): the transport \

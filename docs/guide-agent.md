@@ -75,6 +75,10 @@ Pièges à connaître :
   dernières secondes, donc sur ce nouveau passage.
 - Lors de l'écoute de la **référence** (bouton REF), l'analyse et les
   vumètres restent sur votre mix, pas sur la référence.
+- Sous 20 s, chaque analyse le signale (`stability`) : deux captures
+  courtes ne portent pas sur la même musique et leurs chiffres varient.
+  Pour comparer des réglages, mettez le passage en boucle (cycle) et
+  analysez 20 à 40 s.
 - Avec 20 s, la loudness intégrée et le LRA décrivent ce passage, pas le
   morceau. Pour des chiffres sur tout le morceau, utilisez le mode A sur un
   bounce (`open_session` puis `analyze_audio`).
@@ -106,6 +110,15 @@ d'avoir joué une fois.
   énergie dans cinq grandes bandes.
 - Stéréo : corrélation globale et par bande, rapport mid/side, perte de
   loudness en mono.
+- Dynamique par bande (`band_dynamics`) : pour chacune des cinq bandes,
+  combien son niveau varie sur des blocs de 0,4 s, et surtout combien elle
+  « sort » du reste du spectre dans ses moments forts (`relative_peak_db`).
+  Au-delà de 6 dB, l'observation `band_moves` suggère un EQ dynamique ou le
+  multibande (heuristique : à confirmer à l'oreille).
+- Tempo estimé (`tempo` : BPM et confiance), depuis l'enveloppe des
+  attaques ; il peut tomber sur la moitié ou le double du tempo ressenti. En
+  direct, le tempo de Logic est aussi transmis (`tempo_bpm`) et l'agent s'en
+  sert pour caler attaques et relâchements.
 - Sections de 3 s dans le temps (en mode B, seulement avec `sections: true`).
 - **Observations** : seuils fixes appliqués aux mesures, avec leur source.
   Ce sont des pistes à regarder, pas des réglages ni forcément des défauts.
