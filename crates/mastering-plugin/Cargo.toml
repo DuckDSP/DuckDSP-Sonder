@@ -22,6 +22,7 @@ rt-paranoid = ["truce/rt-paranoid"]
 [dependencies]
 mastering-protocol = { workspace = true, features = ["serde"] }
 crossbeam-queue = "0.3"
+hound = { workspace = true }
 mastering-dsp = { workspace = true }
 mastering-engine = { workspace = true }
 mastering-analysis = { workspace = true }

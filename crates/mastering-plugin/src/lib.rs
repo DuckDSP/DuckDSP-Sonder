@@ -140,6 +140,8 @@ impl PluginLogic for Sonder {
         let total = buffer.num_samples();
         // One load per block: the rings are fed only while an editor draws.
         let feed = state.feed.should_feed(analysis, total, state.sample_rate);
+        // Rings for the agent's captures, once one connected (ADR 0007, É4).
+        let capture = params.bridge.capture();
         let mut offset = 0;
         while offset < total {
             let n = (total - offset).min(SCRATCH_FRAMES);
@@ -153,9 +155,15 @@ impl PluginLogic for Sonder {
             if feed {
                 analysis.pre.push(l, r);
             }
+            if let Some(c) = capture {
+                c.input.push(l, r);
+            }
             state.engine.process(l, r);
             if feed {
                 analysis.post.push(l, r);
+            }
+            if let Some(c) = capture {
+                c.output.push(l, r);
             }
             buffer.output(0)[offset..offset + n].copy_from_slice(l);
             if outs > 1 {

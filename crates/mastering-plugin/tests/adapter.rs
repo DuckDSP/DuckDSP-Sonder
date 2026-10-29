@@ -981,6 +981,41 @@ fn bridge_changes_reach_the_parameters() {
     }
 }
 
+/// Once an agent said hello, the bridge records the chain's input and
+/// output (É4): the rings hold exactly what the plugin read and wrote.
+#[test]
+fn bridge_capture_records_input_and_output() {
+    use mastering_analysis::share::ReadResult;
+
+    let n = 8192;
+    let input = test_signal(n);
+    let result = driver!(Plugin)
+        .sample_rate(SR)
+        .channels(2)
+        .block_size(512)
+        .duration(Duration::from_secs_f64(n as f64 / SR))
+        .input(InputSource::Buffer(input.clone()))
+        .setup(|p, _| {
+            p.params().bridge.enable_capture();
+        })
+        .run();
+    let rings = result.plugin.params().bridge.capture().unwrap();
+    let k = 4096;
+    let (mut l, mut r) = (vec![0f32; k], vec![0f32; k]);
+    assert!(matches!(
+        rings.output.read_latest(&mut l, &mut r),
+        ReadResult::Ok { .. }
+    ));
+    assert_eq!(l[..], result.output[0][n - k..n]);
+    assert_eq!(r[..], result.output[1][n - k..n]);
+    assert!(matches!(
+        rings.input.read_latest(&mut l, &mut r),
+        ReadResult::Ok { .. }
+    ));
+    assert_eq!(l[..], input[0][n - k..n]);
+    assert_eq!(r[..], input[1][n - k..n]);
+}
+
 #[cfg(feature = "rt-paranoid")]
 mod realtime {
     use super::*;
@@ -1023,6 +1058,8 @@ mod realtime {
                 .duration(Duration::from_secs_f64(4096.0 / SR))
                 .input(InputSource::Constant(0.25))
                 .setup(move |p, _| {
+                    // Capture on too: both rings written each block.
+                    p.params().bridge.enable_capture();
                     p.params().bridge.queue(&queued).unwrap();
                 })
                 .run()

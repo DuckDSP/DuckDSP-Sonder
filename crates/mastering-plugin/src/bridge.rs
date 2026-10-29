@@ -17,11 +17,11 @@
 //! Writes are refused unless the user allowed agent control in this
 //! instance (off by default, not saved). Read requests always work.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crossbeam_queue::ArrayQueue;
-use mastering_analysis::share::{MeterCells, MeterFrame};
+use mastering_analysis::share::{MeterCells, MeterFrame, StereoRing};
 use mastering_protocol::{EngineState, PARAM_COUNT, ParamId};
 use truce::prelude::*;
 
@@ -33,8 +33,22 @@ const QUEUE_CAPACITY: usize = 2 * PARAM_COUNT;
 /// output event list (256), so emitting never allocates.
 pub const DRAIN_PER_BLOCK: usize = 64;
 
+/// Frames each capture ring keeps (about 43 s at 48 kHz, 21 s at
+/// 96 kHz); 16 MiB per ring.
+pub const CAPTURE_FRAMES: usize = 1 << 21;
+
+/// The chain's input and output, recorded continuously once an agent has
+/// said hello to this instance (É4). Allocated then, off the audio
+/// thread, so instances nobody connects to cost nothing.
+#[derive(Debug)]
+pub struct CaptureRings {
+    pub input: StereoRing,
+    pub output: StereoRing,
+}
+
 /// Shared between the audio thread and the bridge threads. Lock-free.
 pub struct BridgeShared {
+    capture: OnceLock<CaptureRings>,
     /// Values the audio thread last read from the host (f64 bits).
     values: [AtomicU64; PARAM_COUNT],
     /// Readings since the bridge's last `get_meters`.
@@ -52,6 +66,7 @@ impl Default for BridgeShared {
     fn default() -> Self {
         let state = EngineState::default();
         Self {
+            capture: OnceLock::new(),
             values: std::array::from_fn(|i| AtomicU64::new(state.values()[i].to_bits())),
             meters: MeterCells::default(),
             playing: AtomicBool::new(false),
@@ -100,6 +115,12 @@ impl BridgeShared {
         self.sample_rate.store(sr.to_bits(), Ordering::Relaxed);
     }
 
+    /// The capture rings, once an agent asked for them. One atomic load.
+    #[inline]
+    pub fn capture(&self) -> Option<&CaptureRings> {
+        self.capture.get()
+    }
+
     // ---- editor -------------------------------------------------------
 
     pub fn agent_control(&self) -> bool {
@@ -111,6 +132,14 @@ impl BridgeShared {
     }
 
     // ---- bridge threads -----------------------------------------------
+
+    /// Starts recording (allocates the rings on first call).
+    pub fn enable_capture(&self) -> &CaptureRings {
+        self.capture.get_or_init(|| CaptureRings {
+            input: StereoRing::with_capacity(CAPTURE_FRAMES),
+            output: StereoRing::with_capacity(CAPTURE_FRAMES),
+        })
+    }
 
     /// Values of the last processed block.
     pub fn current_state(&self) -> EngineState {
@@ -177,10 +206,12 @@ mod server {
 
     use mastering_protocol::bridge::{
         Author, BRIDGE_DIR, BRIDGE_PROTOCOL_VERSION, BridgeError, Change, InstanceInfo, LiveMeters,
-        Outcome, Request, RequestBody, Response, ResponseBody, decode_state, encode_state,
+        Outcome, Request, RequestBody, Response, ResponseBody, Tap, decode_state, encode_state,
         from_line, to_line,
     };
     use mastering_protocol::{PARAM_SCHEMA_VERSION, apply_changes, diff, find_by_key};
+
+    use mastering_analysis::share::ReadResult;
 
     use super::*;
 
@@ -198,6 +229,7 @@ mod server {
     /// the socket and the announcement file.
     pub struct Server {
         stop: Arc<AtomicBool>,
+        instance: String,
         sock: PathBuf,
         announce: PathBuf,
         handle: Option<std::thread::JoinHandle<()>>,
@@ -211,6 +243,9 @@ mod server {
             }
             let _ = std::fs::remove_file(&self.sock);
             let _ = std::fs::remove_file(&self.announce);
+            for tap in ["input", "output"] {
+                let _ = std::fs::remove_file(self.capture_path(tap));
+            }
         }
     }
 
@@ -253,10 +288,16 @@ mod server {
                 .spawn(move || accept_loop(&listener, &ctx, &stop_t))?;
             Ok(Self {
                 stop,
+                instance,
                 sock,
                 announce,
                 handle: Some(handle),
             })
+        }
+
+        fn capture_path(&self, tap: &str) -> PathBuf {
+            self.announce
+                .with_file_name(format!("{}-{tap}.wav", self.instance))
         }
 
         pub fn socket_path(&self) -> &Path {
@@ -272,6 +313,11 @@ mod server {
     }
 
     impl Ctx {
+        fn capture_path(&self, tap: &str) -> PathBuf {
+            self.announce
+                .with_file_name(format!("{}-{tap}.wav", self.instance))
+        }
+
         fn info(&self, s: &BridgeShared) -> InstanceInfo {
             InstanceInfo {
                 instance: self.instance.clone(),
@@ -376,6 +422,7 @@ mod server {
                 });
             }
             *said_hello = true;
+            s.enable_capture();
             return K(ResponseBody::Hello { info: ctx.info(s) });
         }
         if !*said_hello {
@@ -389,9 +436,7 @@ mod server {
             RequestBody::GetMeters => K(ResponseBody::Meters {
                 meters: live_meters(&s.meters.take(), s.playing()),
             }),
-            RequestBody::Capture { .. } => E(BridgeError::CaptureUnavailable {
-                available_seconds: 0.0,
-            }),
+            RequestBody::Capture { tap, seconds } => capture(ctx, s, tap, seconds),
             RequestBody::ApplyChanges { changes, author } => {
                 if !s.agent_control() {
                     return E(BridgeError::AgentControlDisabled);
@@ -437,6 +482,88 @@ mod server {
         Outcome::Ok(ResponseBody::Applied {
             applied: applied.iter().map(Change::from).collect(),
         })
+    }
+
+    /// Copies the last `seconds` of a tap into
+    /// `<bridge dir>/<instance>-<tap>.wav` (32-bit float, overwritten by
+    /// the next capture of that tap).
+    fn capture(ctx: &Ctx, s: &BridgeShared, tap: Tap, seconds: f64) -> Outcome {
+        let sr = s.sample_rate();
+        let rings = s.enable_capture();
+        let ring = match tap {
+            Tap::Input => &rings.input,
+            Tap::Output => &rings.output,
+        };
+        if !(seconds.is_finite() && seconds > 0.0) || sr <= 0.0 {
+            return Outcome::Err(BridgeError::BadRequest {
+                message: format!("capture of {seconds} s at {sr} Hz"),
+            });
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let frames = (seconds * sr).round() as usize;
+        #[allow(clippy::cast_precision_loss)]
+        let available = |n: u64| n.min(ring.max_window() as u64) as f64 / sr;
+        if frames > ring.max_window() {
+            return Outcome::Err(BridgeError::CaptureUnavailable {
+                available_seconds: available(ring.written()),
+            });
+        }
+        let (mut l, mut r) = (vec![0f32; frames], vec![0f32; frames]);
+        // A torn read means the writer lapped the copy; try again.
+        let mut got = false;
+        for _ in 0..4 {
+            match ring.read_latest(&mut l, &mut r) {
+                ReadResult::Ok { .. } => {
+                    got = true;
+                    break;
+                }
+                ReadResult::NotEnough { written } => {
+                    return Outcome::Err(BridgeError::CaptureUnavailable {
+                        available_seconds: available(written),
+                    });
+                }
+                ReadResult::Torn => {}
+            }
+        }
+        if !got {
+            return Outcome::Err(BridgeError::Internal {
+                message: "capture kept tearing".into(),
+            });
+        }
+        let name = match tap {
+            Tap::Input => "input",
+            Tap::Output => "output",
+        };
+        let path = ctx.capture_path(name);
+        match write_wav(&path, &l, &r, sr) {
+            Ok(()) => Outcome::Ok(ResponseBody::Captured {
+                path: path.to_string_lossy().into_owned(),
+                sample_rate: sr,
+                frames: frames as u64,
+            }),
+            Err(e) => Outcome::Err(BridgeError::Internal {
+                message: format!("writing {}: {e}", path.display()),
+            }),
+        }
+    }
+
+    fn write_wav(path: &Path, l: &[f32], r: &[f32], sr: f64) -> Result<(), hound::Error> {
+        let spec = hound::WavSpec {
+            channels: 2,
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            sample_rate: sr.round() as u32,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let tmp = path.with_extension("wav.tmp");
+        let mut w = hound::WavWriter::create(&tmp, spec)?;
+        for (a, b) in l.iter().zip(r) {
+            w.write_sample(*a)?;
+            w.write_sample(*b)?;
+        }
+        w.finalize()?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
     }
 
     fn db(lin: f32) -> f64 {
@@ -668,6 +795,76 @@ mod server {
             // Room for two full states, not three.
             assert!(shared.queue(&pairs).is_some() && shared.queue(&pairs).is_some());
             assert!(shared.queue(&pairs).is_none());
+        }
+
+        #[test]
+        fn capture_writes_the_last_frames_bit_exact() {
+            let dir = temp_dir("capture");
+            let shared = Arc::new(BridgeShared::default());
+            let server = Server::start(&dir, &shared).unwrap();
+            let mut c = connect(&server);
+            // Nothing before hello: no rings, the audio side skips them.
+            assert!(shared.capture().is_none());
+            assert!(matches!(ask(&mut c, 1, hello()), Outcome::Ok(_)));
+            let rings = shared.capture().expect("hello starts the recording");
+            shared.publish(
+                &EngineState::default(),
+                &MeterFrame::default(),
+                true,
+                1000.0,
+            );
+
+            // 3000 frames written in blocks, as process does.
+            let signal: Vec<(f32, f32)> = (0..3000)
+                .map(|i| (i as f32 * 1e-4, -(i as f32) * 1e-3))
+                .collect();
+            for chunk in signal.chunks(512) {
+                let (l, r): (Vec<f32>, Vec<f32>) = chunk.iter().copied().unzip();
+                rings.output.push(&l, &r);
+                rings.input.push(&r, &l);
+            }
+
+            let cap = |tap, seconds| RequestBody::Capture { tap, seconds };
+            let Outcome::Ok(ResponseBody::Captured {
+                path,
+                sample_rate,
+                frames,
+            }) = ask(&mut c, 2, cap(Tap::Output, 2.0))
+            else {
+                panic!("captured expected");
+            };
+            assert_eq!((sample_rate, frames), (1000.0, 2000));
+            let mut reader = hound::WavReader::open(&path).unwrap();
+            assert_eq!(reader.spec().channels, 2);
+            let got: Vec<f32> = reader.samples::<f32>().map(Result::unwrap).collect();
+            let want: Vec<f32> = signal[1000..].iter().flat_map(|&(l, r)| [l, r]).collect();
+            assert_eq!(got, want);
+            // The input tap is its own ring and file.
+            let Outcome::Ok(ResponseBody::Captured { path: p_in, .. }) =
+                ask(&mut c, 3, cap(Tap::Input, 0.5))
+            else {
+                panic!("captured expected");
+            };
+            assert_ne!(p_in, path);
+
+            // More than recorded, more than the ring holds, nonsense.
+            assert_eq!(
+                ask(&mut c, 4, cap(Tap::Output, 5.0)),
+                Outcome::Err(BridgeError::CaptureUnavailable {
+                    available_seconds: 3.0
+                })
+            );
+            assert!(matches!(
+                ask(&mut c, 5, cap(Tap::Output, 1e6)),
+                Outcome::Err(BridgeError::CaptureUnavailable { .. })
+            ));
+            assert!(matches!(
+                ask(&mut c, 6, cap(Tap::Output, -1.0)),
+                Outcome::Err(BridgeError::BadRequest { .. })
+            ));
+
+            drop(server);
+            assert!(!Path::new(&path).exists() && !Path::new(&p_in).exists());
         }
 
         #[test]
