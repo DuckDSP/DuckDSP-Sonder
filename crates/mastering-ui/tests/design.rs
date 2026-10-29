@@ -12,8 +12,8 @@ use std::cell::RefCell;
 
 use egui::{Color32, Pos2, Rect, pos2, vec2};
 use mastering_protocol::{
-    CompField, DynEqField, DynEqType, EngineState, EqChannel, EqField, FilterType, ImagerField,
-    LimiterField, MbField, ParamId,
+    CompField, DynEqField, DynEqType, EngineState, EqChannel, EqField, ExciterField, FilterType,
+    ImagerField, LimiterField, MbField, ParamId,
 };
 use mastering_ui::mock::{MOCK_H, MOCK_W, MockLayout, MockPage, draw_mock};
 use mastering_ui::mock4::{MOCK4_H, MOCK4_W, Mock4Page, draw_mock4};
@@ -312,6 +312,8 @@ fn capture_editor(page: Page, zoom: f32) -> Canvas {
     values.set_plain(ParamId::mb(MbField::BandCount), 1.0);
     values.set_plain(ParamId::imager(ImagerField::Bypass), 0.0);
     values.set_plain(ParamId::imager(ImagerField::MonoBass), 1.0);
+    values.set_plain(ParamId::exciter(ExciterField::Bypass), 0.0);
+    values.set_plain(ParamId::exciter(ExciterField::Drive), 9.0);
     for (f, w) in [
         (ImagerField::Width2, 90.0),
         (ImagerField::Width3, 120.0),
@@ -374,8 +376,7 @@ fn editor_captures() {
                     Page::DynamicEq => (phase4.clone(), "dynamic-eq"),
                     Page::Multiband => (phase4.clone(), "multiband"),
                     Page::Imager => (phase4.clone(), "imager"),
-                    // Panel of É10.
-                    Page::Exciter => continue,
+                    Page::Exciter => (phase4.clone(), "exciter"),
                 };
                 std::fs::create_dir_all(&dir).unwrap();
                 let name = format!("{slug}-{:.0}.png", zoom * 100.0);
