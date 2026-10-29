@@ -223,6 +223,19 @@ fn preset_browser(
     st.browser = [prev, name, next];
 
     let id = ui.id().with("sonder-presets");
+    // Save, inside the name area, while a user preset is modified.
+    let state_now = crate::presets::read_state(params);
+    let save_r = Rect::from_center_size(pos2(name.right() - 24.0, y), vec2(40.0, 22.0));
+    st.preset_save = st
+        .presets
+        .modified_user_preset(&state_now)
+        .is_some()
+        .then_some(save_r);
+    let name = if st.preset_save.is_some() {
+        Rect::from_min_max(name.min, pos2(save_r.left() - 2.0, name.bottom()))
+    } else {
+        name
+    };
     let resp_prev = ui
         .interact(prev, id.with(0), Sense::click())
         .on_hover_text("Preset précédent");
@@ -266,8 +279,18 @@ fn preset_browser(
         );
     }
     let mut label = st.presets.label(&state);
-    if label.chars().count() > 24 {
-        label = label.chars().take(23).collect::<String>() + "…";
+    let max = if st.preset_save.is_some() { 17 } else { 24 };
+    if label.chars().count() > max {
+        label = label.chars().take(max - 1).collect::<String>() + "…";
+    }
+    if let Some(r) = st.preset_save {
+        let resp = ui
+            .interact(r, id.with(3), Sense::click())
+            .on_hover_text("Enregistrer les modifications dans ce preset");
+        if resp.clicked() {
+            let _ = st.presets.save_current(&state);
+        }
+        pill(p, r, "Save", resp.hovered(), color::TEXT);
     }
     text(
         p,
@@ -302,10 +325,37 @@ fn preset_browser(
             if st.presets.user_presets().is_empty() {
                 ui.weak("  (aucun)");
             }
+            let mut delete = None;
             for preset in st.presets.user_presets() {
-                if ui.selectable_label(false, &preset.name).clicked() {
-                    chosen = Some(preset.clone());
-                }
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(false, &preset.name).clicked() {
+                        chosen = Some(preset.clone());
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("✕")
+                            .on_hover_text("Supprimer ce preset")
+                            .clicked()
+                        {
+                            delete = Some(preset.name.clone());
+                        }
+                    });
+                });
+            }
+            if delete.is_some() {
+                st.presets.confirm_delete = delete;
+            }
+            if let Some(name) = st.presets.confirm_delete.clone() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Supprimer « {name} » ?"));
+                    if ui.button("Supprimer").clicked() {
+                        let _ = st.presets.delete(&name);
+                        st.presets.confirm_delete = None;
+                    }
+                    if ui.button("Annuler").clicked() {
+                        st.presets.confirm_delete = None;
+                    }
+                });
             }
             ui.separator();
             ui.horizontal(|ui| {
@@ -317,12 +367,28 @@ fn preset_browser(
                 );
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui.button("Save").clicked() || enter {
-                    let name = st.presets.save_name.clone();
-                    if st.presets.save(&name, &state).is_ok() {
+                    let name = st.presets.save_name.trim().to_owned();
+                    if st.presets.user_preset_named(&name).is_some() {
+                        st.presets.confirm_replace = Some(name);
+                    } else if st.presets.save(&name, &state).is_ok() {
                         st.presets.save_name.clear();
                     }
                 }
             });
+            if let Some(name) = st.presets.confirm_replace.clone() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Remplacer « {name} » ?"));
+                    if ui.button("Remplacer").clicked() {
+                        if st.presets.save(&name, &state).is_ok() {
+                            st.presets.save_name.clear();
+                        }
+                        st.presets.confirm_replace = None;
+                    }
+                    if ui.button("Annuler").clicked() {
+                        st.presets.confirm_replace = None;
+                    }
+                });
+            }
             if let Some(msg) = st.presets.message() {
                 ui.colored_label(color::METER_OVER, msg);
             }

@@ -196,6 +196,8 @@ pub struct UiState {
     pub presets: PresetLibrary,
     /// Header preset browser, last frame: previous, name, next.
     pub(crate) browser: [egui::Rect; 3],
+    /// Header Save button, shown while a user preset is modified.
+    pub(crate) preset_save: Option<egui::Rect>,
     /// A/B slots and the editor's undo / redo.
     pub snapshots: snapshots::Snapshots,
     /// Header A/B, copy, undo and redo buttons, last frame.
@@ -345,6 +347,13 @@ impl UiState {
         self.browser
     }
 
+    /// Header Save button of the last frame, while a user preset is
+    /// modified.
+    #[must_use]
+    pub fn preset_save_rect(&self) -> Option<egui::Rect> {
+        self.preset_save
+    }
+
     /// Header A/B, copy, undo and redo buttons of the last frame.
     #[must_use]
     pub fn header_button_rects(&self) -> [egui::Rect; 4] {
@@ -420,6 +429,7 @@ impl Default for UiState {
             notice: None,
             presets: PresetLibrary::default(),
             browser: [egui::Rect::NOTHING; 3],
+            preset_save: None,
             snapshots: snapshots::Snapshots::default(),
             header_buttons: [egui::Rect::NOTHING; 4],
             agent: None,

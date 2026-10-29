@@ -2038,3 +2038,50 @@ mod reference {
         assert!(!h.st.ref_button_rect().is_positive());
     }
 }
+
+#[test]
+fn a_modified_user_preset_saves_from_the_header_and_deletes() {
+    let dir = std::env::temp_dir().join(format!("sonder-presets-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.st.presets = mastering_ui::PresetLibrary::new(Some(dir.join("Presets")));
+    let mut state = EngineState::default();
+    state.set(ParamId::comp(CompField::Ratio), 4.0);
+    h.st.presets.save("Master", &state).unwrap();
+    let p = h.st.presets.user_presets()[0].clone();
+    h.st.presets.load(&host, &p);
+    h.idle(&host, 2);
+    assert!(h.st.preset_save_rect().is_none(), "unchanged: no Save");
+
+    // Modified: Save appears next to the name and writes over the file.
+    host.state
+        .borrow_mut()
+        .set(ParamId::comp(CompField::Ratio), 2.0);
+    h.idle(&host, 2);
+    let save = h.st.preset_save_rect().expect("Save shown");
+    h.click(&host, save.center());
+    h.idle(&host, 1);
+    h.st.presets.scan();
+    let saved = &h.st.presets.user_presets()[0];
+    assert_eq!(saved.name, "Master");
+    assert_eq!(saved.state, *host.state.borrow());
+    assert!(h.st.preset_save_rect().is_none(), "saved: no Save");
+
+    // A factory preset modified offers no Save (it cannot be written).
+    let f = mastering_ui::presets::factory()[1].clone();
+    h.st.presets.load(&host, &f);
+    host.state
+        .borrow_mut()
+        .set(ParamId::comp(CompField::Ratio), 3.0);
+    h.idle(&host, 2);
+    assert!(h.st.preset_save_rect().is_none());
+    assert!(h.st.presets.save_current(&host.state.borrow()).is_err());
+
+    // Delete: the file goes, factory names are refused.
+    assert!(h.st.presets.delete(&f.name).is_err());
+    h.st.presets.delete("Master").unwrap();
+    assert!(h.st.presets.user_presets().is_empty());
+    assert!(!dir.join("Presets/Master.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

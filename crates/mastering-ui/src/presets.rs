@@ -140,6 +140,11 @@ pub struct PresetLibrary {
     message: Option<String>,
     /// Name typed in the "Save as" field.
     pub(crate) save_name: String,
+    /// User preset the "Save as" field would replace, waiting for the
+    /// user to confirm.
+    pub(crate) confirm_replace: Option<String>,
+    /// User preset waiting for the user to confirm its deletion.
+    pub(crate) confirm_delete: Option<String>,
 }
 
 impl Default for PresetLibrary {
@@ -160,6 +165,8 @@ impl PresetLibrary {
             current: None,
             message: None,
             save_name: String::new(),
+            confirm_replace: None,
+            confirm_delete: None,
         }
     }
 
@@ -241,21 +248,89 @@ impl PresetLibrary {
         if name.is_empty() {
             return Err("Donne un nom au preset.".into());
         }
+        self.write_preset(Preset {
+            name: name.to_owned(),
+            author: String::new(),
+            description: String::new(),
+            state: *state,
+        })
+    }
+
+    fn write_preset(&mut self, preset: Preset) -> Result<(), String> {
         let dir = self
             .user_dir
             .as_ref()
             .ok_or("Dossier des presets introuvable.")?;
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let preset = Preset {
-            name: name.to_owned(),
-            author: String::new(),
-            description: String::new(),
-            state: *state,
-        };
-        let path = dir.join(format!("{}.json", file_stem(name)));
+        let path = dir.join(format!("{}.json", file_stem(&preset.name)));
         std::fs::write(&path, preset.to_json()).map_err(|e| format!("{}: {e}", path.display()))?;
         self.current = Some(preset);
         Ok(())
+    }
+
+    /// The user preset whose file `name` would write, if any.
+    #[must_use]
+    pub fn user_preset_named(&self, name: &str) -> Option<&Preset> {
+        let stem = file_stem(name);
+        self.user.iter().find(|p| file_stem(&p.name) == stem)
+    }
+
+    /// The last loaded preset when it is a user preset and `state` no
+    /// longer matches it: what the header's Save button writes.
+    #[must_use]
+    pub fn modified_user_preset(&self, state: &EngineState) -> Option<&Preset> {
+        let c = self.current.as_ref()?;
+        if same_setting(&c.state, state) {
+            return None;
+        }
+        self.user_preset_named(&c.name)
+    }
+
+    /// Writes `state` over the last loaded user preset, keeping its name,
+    /// author and description.
+    ///
+    /// # Errors
+    /// No modified user preset loaded, or a file system error.
+    pub fn save_current(&mut self, state: &EngineState) -> Result<(), String> {
+        let Some(old) = self.modified_user_preset(state).cloned() else {
+            return Err("Aucun preset utilisateur modifié à enregistrer.".into());
+        };
+        let preset = Preset {
+            state: *state,
+            ..old
+        };
+        let result = self.write_preset(preset);
+        self.scan();
+        if let Err(e) = &result {
+            self.message = Some(e.clone());
+        }
+        result
+    }
+
+    /// Deletes the user preset `name` (its file); factory presets cannot
+    /// be deleted.
+    ///
+    /// # Errors
+    /// No such user preset, or a file system error.
+    pub fn delete(&mut self, name: &str) -> Result<(), String> {
+        let result = (|| {
+            self.user_preset_named(name)
+                .ok_or_else(|| format!("Pas de preset utilisateur « {name} »."))?;
+            let dir = self
+                .user_dir
+                .as_ref()
+                .ok_or("Dossier des presets introuvable.")?;
+            let path = dir.join(format!("{}.json", file_stem(name)));
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+        })();
+        if result.is_ok() && self.current.as_ref().is_some_and(|c| c.name == name) {
+            self.current = None;
+        }
+        self.scan();
+        if let Err(e) = &result {
+            self.message = Some(e.clone());
+        }
+        result
     }
 
     /// Load `preset` into the host as one gesture and remember it.
