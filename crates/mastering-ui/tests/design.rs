@@ -405,3 +405,24 @@ fn phase4_captures() {
         }
     }
 }
+
+/// Phase 5 mock (É6): the AI section and the reference at 100 % and 200 %.
+#[test]
+fn phase5_captures() {
+    use mastering_ui::mock5::{MOCK5_H, MOCK5_W, Mock5Page, draw_mock5};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/phase5");
+    let write = std::env::var_os("SONDER_WRITE_CAPTURES").is_some();
+    for page in Mock5Page::ALL {
+        for zoom in [1.0, 2.0] {
+            let c = raster::render(&themed_ctx(), MOCK5_W, MOCK5_H, zoom, 2, color::BG, |ui| {
+                draw_mock5(ui, page, zoom);
+            });
+            assert_eq!(c.width, (MOCK5_W * zoom).round() as usize);
+            if write {
+                std::fs::create_dir_all(&dir).unwrap();
+                let name = format!("{}-{:.0}.png", page.slug(), zoom * 100.0);
+                raster::write_png(&c, &dir.join(name)).unwrap();
+            }
+        }
+    }
+}
