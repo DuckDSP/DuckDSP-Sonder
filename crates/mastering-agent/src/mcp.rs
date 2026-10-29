@@ -132,6 +132,15 @@ pub struct ResumeArgs {
     pub dir: String,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DeleteSessionsArgs {
+    /// Session folders, as list_sessions gave them.
+    pub dirs: Vec<String>,
+    /// True only once the user agreed to delete exactly these folders.
+    #[serde(default)]
+    pub user_confirmed: bool,
+}
+
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct GetParamsArgs {
     /// Only this module: global, eq, compressor, limiter or output.
@@ -424,6 +433,33 @@ fn capture_report(
         mastering_analysis::analyze(&audio.left, &audio.right, sr),
         window,
     ))
+}
+
+/// Folders of `root` holding a session.
+fn session_dirs(root: &std::path::Path) -> Vec<PathBuf> {
+    std::fs::read_dir(root)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.join("session.json").is_file())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Bytes of the files under `dir`, links not followed.
+fn dir_bytes(dir: &std::path::Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter_map(|e| Some((e.path(), e.file_type().ok()?, e.metadata().ok()?)))
+        .map(|(p, t, m)| if t.is_dir() { dir_bytes(&p) } else { m.len() })
+        .sum()
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn mb(bytes: u64) -> f64 {
+    (bytes as f64 / 1e5).round() / 10.0
 }
 
 fn param_value(v: &Value) -> Result<ParamValue, String> {
@@ -781,7 +817,7 @@ impl SonderServer {
     }
 
     #[tool(
-        description = "Session folders in the sessions folder, newest first.",
+        description = "Session folders in the sessions folder, newest first, with their source file, creation date and size on disk (renders and exports take most of it). Nothing is ever deleted automatically: see delete_sessions.",
         annotations(read_only_hint = true)
     )]
     fn list_sessions(&self) -> CallToolResult {
@@ -789,16 +825,82 @@ impl SonderServer {
             Ok(r) => r,
             Err(e) => return e,
         };
-        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
-            .map(|rd| {
-                rd.filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.join("session.json").is_file())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut dirs = session_dirs(&root);
         dirs.sort();
         dirs.reverse();
-        ok(&json!({ "sessions_dir": root, "sessions": dirs }))
+        let mut total = 0u64;
+        let sessions: Vec<Value> = dirs
+            .iter()
+            .map(|d| {
+                let bytes = dir_bytes(d);
+                total += bytes;
+                let file: Value = std::fs::read_to_string(d.join("session.json"))
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or(Value::Null);
+                json!({
+                    "dir": d,
+                    "source": file["source"]["path"],
+                    "created": file["created"],
+                    "size_mb": mb(bytes),
+                })
+            })
+            .collect();
+        ok(&json!({ "sessions_dir": root, "total_mb": mb(total), "sessions": sessions }))
+    }
+
+    #[tool(
+        description = "Delete session folders for good (settings, snapshots, renders, exports, history). Only after the user named or approved the exact list in the conversation: list them with list_sessions, show the list and sizes, and pass user_confirmed=true only on the user's yes. Source WAV files are never touched; the open session is refused. Exported masters inside a session go with it: warn the user."
+    )]
+    fn delete_sessions(&self, Parameters(a): Parameters<DeleteSessionsArgs>) -> CallToolResult {
+        if !a.user_confirmed {
+            return fail(
+                "deleting cannot be undone: show the user the folders and their sizes, and call again with user_confirmed=true only once they agreed",
+            );
+        }
+        let root = match self.root().and_then(|r| {
+            std::fs::canonicalize(&r).map_err(|e| fail(format!("{}: {e}", r.display())))
+        }) {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        let open = self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|s| std::fs::canonicalize(s.dir()).ok());
+        // Check every folder before deleting any.
+        let mut targets = Vec::with_capacity(a.dirs.len());
+        for given in &a.dirs {
+            let Ok(d) = std::fs::canonicalize(given) else {
+                return fail(format!("{given}: no such folder (see list_sessions)"));
+            };
+            if d.parent() != Some(root.as_path()) || !d.join("session.json").is_file() {
+                return fail(format!(
+                    "{given}: not a session folder directly under {} (see list_sessions)",
+                    root.display()
+                ));
+            }
+            if open.as_ref() == Some(&d) {
+                return fail(format!("{given}: this session is open"));
+            }
+            targets.push(d);
+        }
+        let mut freed = 0u64;
+        let mut deleted = Vec::new();
+        for d in targets {
+            let bytes = dir_bytes(&d);
+            if let Err(e) = std::fs::remove_dir_all(&d) {
+                return fail(format!(
+                    "{}: {e} (deleted before it: {deleted:?})",
+                    d.display()
+                ));
+            }
+            freed += bytes;
+            deleted.push(d);
+        }
+        ok(&json!({ "deleted": deleted, "freed_mb": mb(freed) }))
     }
 
     #[tool(

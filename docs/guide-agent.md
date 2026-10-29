@@ -178,7 +178,18 @@ En mode A, l'équivalent est `propose_changes` puis `apply_proposal` ou
 5. Rejouez le passage, comparez Before / After, Keep ou Revert.
 6. « Regarde ce que j'ai gardé et continue. »
 
-## 8. Limites connues
+## 8. Place disque des sessions
+
+Rien n'est supprimé automatiquement. Chaque session (mode A) garde ses
+réglages, instantanés, rendus (environ 11 Mo pour 30 s) et exports. Demandez
+à l'agent « liste mes sessions et leur taille » (`list_sessions`, avec le
+total), puis « supprime celles-ci » : `delete_sessions` n'agit qu'après votre
+accord explicite sur la liste, refuse la session ouverte et tout dossier hors
+du dossier des sessions, et ne touche jamais aux fichiers WAV d'origine. Les
+masters exportés dans une session partent avec elle. Les analyses en direct
+ne créent pas de session (un seul fichier de capture par instance, réécrit).
+
+## 9. Limites connues
 
 - L'affichage de l'éditeur est parfois en retard sur une valeur changée par
   l'agent ou l'hôte ; il se rattrape ensuite.
@@ -187,7 +198,7 @@ En mode A, l'équivalent est `propose_changes` puis `apply_proposal` ou
   activité (lecture, pic).
 - Voir aussi [validation/phase5-report.md](validation/phase5-report.md).
 
-## 9. Suite possible
+## 10. Suite possible
 
 - **Nommer les instances** d'après la piste (`ContextName` AU), pour ne plus
   deviner laquelle est le master. Demande un ajout au patch vendoré
