@@ -18,7 +18,7 @@ pub const NAME_FIELD: &str = "sonder-preset-name";
 
 /// Factory presets: file stem and JSON, in menu order. The first one is
 /// the default (Logic lists it first).
-pub const FACTORY_JSON: [(&str, &str); 5] = [
+pub const FACTORY_JSON: [(&str, &str); 8] = [
     ("01-init", include_str!("../factory-presets/01-init.json")),
     (
         "02-gentle-glue",
@@ -35,6 +35,18 @@ pub const FACTORY_JSON: [(&str, &str); 5] = [
     (
         "05-warm-tilt",
         include_str!("../factory-presets/05-warm-tilt.json"),
+    ),
+    (
+        "06-de-ess-and-tame",
+        include_str!("../factory-presets/06-de-ess-and-tame.json"),
+    ),
+    (
+        "07-wide-and-solid",
+        include_str!("../factory-presets/07-wide-and-solid.json"),
+    ),
+    (
+        "08-multiband-sheen",
+        include_str!("../factory-presets/08-multiband-sheen.json"),
     ),
 ];
 

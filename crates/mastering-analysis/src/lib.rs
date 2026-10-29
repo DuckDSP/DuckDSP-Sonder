@@ -13,6 +13,7 @@
 //! - [`measure`]: whole-file report built from both.
 //! - [`full`]: whole-file analysis for the agent (spectrum, bands,
 //!   stereo image, sections), offline only.
+//! - [`reference`]: source against reference tracks, at equal loudness.
 //! - [`share`]: audio → UI transport (rings, meter cells, commands).
 //! - [`spectrum`]: the editor's spectrum analyzer (UI thread only).
 
@@ -21,6 +22,7 @@ mod histogram;
 pub mod kweight;
 pub mod loudness;
 pub mod peak;
+pub mod reference;
 pub mod report;
 pub mod share;
 pub mod spectrum;
@@ -28,6 +30,7 @@ pub mod spectrum;
 pub use full::{AnalysisReport, analyze};
 pub use loudness::LoudnessMeter;
 pub use peak::PeakMeter;
+pub use reference::{ReferenceComparison, compare_reference};
 pub use report::{Report, SeriesPoint, measure, measure_mono};
 pub use share::{AnalysisShared, MeterFrame};
 pub use spectrum::SpectrumAnalyzer;

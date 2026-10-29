@@ -216,3 +216,36 @@ fn mono_file_is_measured_as_one_channel() {
     assert!((d + 23.0).abs() < 0.1, "{d}");
     assert!((d - m - 10.0 * 2f64.log10()).abs() < 1e-6, "{m} {d}");
 }
+
+#[test]
+fn measure_cli_reference_compares_at_equal_loudness() {
+    let (src, loud) = (tmp("ref-src.wav"), tmp("ref-loud.wav"));
+    let audio = sine();
+    write_wav_f32(&src, &audio, 48_000).unwrap();
+    let g = 10f32.powf(6.0 / 20.0);
+    let mut louder = audio.clone();
+    louder
+        .left
+        .iter_mut()
+        .chain(louder.right.iter_mut())
+        .for_each(|v| *v *= g);
+    write_wav_f32(&loud, &louder, 48_000).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_sonder-measure"))
+        .arg(&src)
+        .args(["--reference".as_ref(), loud.as_os_str()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let got: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let i = got["levels"]["integrated_lu"].as_f64().unwrap();
+    assert!((i - 6.0).abs() < 0.01, "{i}");
+    for b in got["bands"].as_array().unwrap() {
+        if let Some(m) = b["delta"]["mean"].as_f64() {
+            assert!(m.abs() < 1e-3, "{b}");
+        }
+    }
+}

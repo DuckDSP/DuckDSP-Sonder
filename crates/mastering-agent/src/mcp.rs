@@ -22,7 +22,7 @@ use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::observations::observe;
+use crate::observations::{observe, observe_reference};
 use crate::{
     AgentError, Author, ProposalId, Rationale, RationaleKind, RenderId, RenderRange, RenderRef,
     SUPPORTED_RATES, Session, SnapshotId, Summary,
@@ -31,8 +31,9 @@ use mastering_renderer::export::ExportFormat;
 
 /// Rules for the agent (cahier §8.4), sent at initialization.
 pub const INSTRUCTIONS: &str = "\
-Sonder is an offline mastering engine (EQ, compressor, true-peak limiter, output gain). You \
-drive it on a WAV file: open_session, analyze_audio, change parameters, render_preview, \
+Sonder is an offline mastering engine: EQ, dynamic EQ, compressor, multiband compressor, \
+imager (width per band, mono bass), exciter (saturation above a tone frequency), true-peak \
+limiter and output gain; the slot order is a parameter. You drive it on a WAV file: open_session, analyze_audio, change parameters, render_preview, \
 measure and compare, snapshot and restore. Rules:
 1. Always separate what you MEASURED, what you SUPPOSE (technical hypothesis), what is a matter \
 of TASTE (aesthetic proposal), and what you VERIFIED on a render. Every change needs a rationale \
@@ -47,7 +48,13 @@ analyze_audio lists observations: fixed thresholds on measurements, with their s
 point at what to look at; they are not settings and not always defects.
 4. Say what you are unsure of and the limits of the measurements (the ceiling is guaranteed per \
 BS.1770 4x; content above 0.45 fs can peak higher between samples).
-5. A reference track's spectrum is not a target to copy.
+5. A reference is not a target. analyze_reference compares the source with reference tracks \
+at equal loudness; its differences describe choices made on other music, in another \
+arrangement. Use them to ask the user questions (\"the references have lows closer to mono: do \
+you want that?\"), never to copy a curve, and say when the references disagree (wide spread).
+6. Reach for the advanced modules only on a measured reason: a band that moves (dynamic EQ, \
+multiband), lows wide in stereo (imager mono bass), a dull top that EQ cannot fix (exciter, \
+little mix, it adds harmonics and aliasing).
 Values are plain units (dB, Hz, ms, ratio, %); switches take true/false; choices take their \
 name. get_engine_capabilities lists every parameter with its range and meaning.";
 
@@ -244,8 +251,12 @@ pub struct RestoreArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ReferenceArgs {
-    /// Path of the reference WAV.
-    pub path: String,
+    /// Path of one reference WAV.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Paths of several reference WAVs (with or instead of `path`).
+    #[serde(default)]
+    pub paths: Vec<String>,
 }
 
 fn param_value(v: &Value) -> Result<ParamValue, String> {
@@ -714,13 +725,29 @@ impl SonderServer {
     }
 
     #[tool(
-        description = "Not available in this version (phase 4 of the specification).",
+        description = "Compare the whole source with one or several reference WAVs, at equal loudness: level deltas (loudness, LRA, PLR, crest, true peak), 1/6-octave spectrum and band deltas, stereo (correlation global and per band, side/mid, mono loss) and sections. Deltas are reference minus source; with several references, the mean and the spread (a wide spread: they disagree). Lists observations. A reference is not a target.",
         annotations(read_only_hint = true)
     )]
-    fn analyze_reference(&self, Parameters(_a): Parameters<ReferenceArgs>) -> CallToolResult {
-        fail(
-            "reference analysis comes in phase 4; meanwhile, open a session on the reference and analyze_audio it, keeping in mind that its spectrum is not a target to copy",
-        )
+    fn analyze_reference(&self, Parameters(a): Parameters<ReferenceArgs>) -> CallToolResult {
+        let paths: Vec<PathBuf> = a
+            .path
+            .into_iter()
+            .chain(a.paths)
+            .map(PathBuf::from)
+            .collect();
+        self.with(|s| {
+            s.compare_reference(&paths, Author::Agent)
+                .map(|c| {
+                    let mut v = serde_json::to_value(&c).expect("comparison serializes");
+                    v["observations"] = serde_json::to_value(observe_reference(&c))
+                        .expect("observations serialize");
+                    v["note"] = json!(
+                        "a reference shows a choice made on other music: use the differences to ask questions, not as settings to copy"
+                    );
+                    v
+                })
+                .map_err(|e| agent_error(&e))
+        })
     }
 
     #[tool(
@@ -870,7 +897,9 @@ const WORKFLOW: &str = "\
 Workflow: open_session on the file; analyze_audio and read its observations; tell the user what \
 you measured and what you suppose; save_snapshot; propose_changes with small moves and wait for \
 the user; on yes, apply_proposal, render_preview and compare_renders against the source at \
-equal loudness; report what you verified. Repeat. get_processing_report sums it up.";
+equal loudness; report what you verified. Repeat. With references from the user, \
+analyze_reference early and discuss the differences before any change. get_processing_report \
+sums it up.";
 
 /// Every parameter key, for tests.
 #[must_use]
