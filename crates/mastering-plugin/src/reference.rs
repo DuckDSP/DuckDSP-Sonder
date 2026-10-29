@@ -346,28 +346,32 @@ impl RefPlayer {
     }
 }
 
-/// Asks the user for a WAV file with the system dialog, off the calling
-/// thread; `then` gets the path when one is chosen. macOS: `osascript`
-/// (no window of our own, no main-thread constraint). Elsewhere: nothing.
-pub fn choose_wav(then: impl FnOnce(PathBuf) + Send + 'static) {
+/// Asks the user for an audio file with the system's open panel; `then`
+/// gets the path when one is chosen. macOS only, on the main thread (the
+/// editor's): the panel is modal while it shows. A dialog started from a
+/// helper process (`osascript`) cannot show from the AU hosting service.
+pub fn choose_audio_file(then: impl FnOnce(PathBuf)) {
     #[cfg(target_os = "macos")]
     {
-        let _ = std::thread::Builder::new()
-            .name("sonder-reference-dialog".into())
-            .spawn(move || {
-                let script = "POSIX path of (choose file with prompt \"Reference track\" \
-                              of type {\"public.audio\"})";
-                if let Ok(out) = std::process::Command::new("/usr/bin/osascript")
-                    .args(["-e", script])
-                    .output()
-                    && out.status.success()
-                {
-                    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                    if !path.is_empty() {
-                        then(PathBuf::from(path));
-                    }
-                }
-            });
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+        use objc2_foundation::NSString;
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setMessage(Some(&NSString::from_str(
+            "Reference track (WAV, AIFF, FLAC, MP3, M4A)",
+        )));
+        if panel.runModal() == NSModalResponseOK
+            && let Some(path) = panel.URL().and_then(|u| u.path())
+        {
+            then(PathBuf::from(path.to_string()));
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {

@@ -98,7 +98,7 @@ impl ReferenceLink for RefLink {
     }
     fn choose_file(&self) {
         let bridge = self.0.clone();
-        crate::reference::choose_wav(move |path| {
+        crate::reference::choose_audio_file(move |path| {
             let rate = bridge.sample_rate();
             bridge.reference.load_in_background(path, rate);
         });
