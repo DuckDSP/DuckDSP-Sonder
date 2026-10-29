@@ -759,9 +759,11 @@ fn editor(
         Page::DynamicEq => crate::dyn_eq_view::page(ui, p, r, title_y, params, analysis, st),
         Page::Compressor => crate::comp_view::page(ui, p, r, title_y, params, analysis, st),
         Page::Limiter => crate::lim_view::page(ui, p, r, title_y, params, analysis, st),
-        Page::Multiband | Page::Exciter | Page::Imager => {
-            // Panels of the next steps (É9, É10): the module already
-            // runs, with its card's bypass.
+        Page::Multiband => crate::multiband_view::page(ui, p, r, title_y, params, analysis, st),
+        Page::Imager => crate::imager_view::page(ui, p, r, title_y, params, analysis, st),
+        Page::Exciter => {
+            // Panel of the next step (É10): the module already runs,
+            // with its card's bypass.
             text(
                 p,
                 body.center(),

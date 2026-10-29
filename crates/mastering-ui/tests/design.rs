@@ -12,8 +12,8 @@ use std::cell::RefCell;
 
 use egui::{Color32, Pos2, Rect, pos2, vec2};
 use mastering_protocol::{
-    CompField, DynEqField, DynEqType, EngineState, EqChannel, EqField, FilterType, LimiterField,
-    ParamId,
+    CompField, DynEqField, DynEqType, EngineState, EqChannel, EqField, FilterType, ImagerField,
+    LimiterField, MbField, ParamId,
 };
 use mastering_ui::mock::{MOCK_H, MOCK_W, MockLayout, MockPage, draw_mock};
 use mastering_ui::mock4::{MOCK4_H, MOCK4_W, Mock4Page, draw_mock4};
@@ -307,12 +307,39 @@ fn capture_editor(page: Page, zoom: f32) -> Canvas {
         set(DynEqField::Range, range);
         set(DynEqField::Channel, f64::from(ch as u8));
     }
+    // Multiband on, 4 bands; imager on with mono bass and wider highs.
+    values.set_plain(ParamId::mb(MbField::Bypass), 0.0);
+    values.set_plain(ParamId::mb(MbField::BandCount), 1.0);
+    values.set_plain(ParamId::imager(ImagerField::Bypass), 0.0);
+    values.set_plain(ParamId::imager(ImagerField::MonoBass), 1.0);
+    for (f, w) in [
+        (ImagerField::Width2, 90.0),
+        (ImagerField::Width3, 120.0),
+        (ImagerField::Width4, 150.0),
+    ] {
+        values.set_plain(ParamId::imager(f), w);
+    }
     let mut st = UiState::default();
     st.page = page;
     st.selected_band = 2;
     st.dyn_band = 1;
+    // A made-up stereo program for the vectorscope.
+    let (l, r): (Vec<f32>, Vec<f32>) = (0..2048)
+        .map(|i| {
+            let t = i as f32 / 48_000.0;
+            let m = 0.5 * (2.0 * std::f32::consts::PI * 110.0 * t).sin()
+                + 0.2 * (2.0 * std::f32::consts::PI * 1_730.0 * t).sin();
+            let s = 0.12 * (2.0 * std::f32::consts::PI * 2_310.0 * t).sin();
+            (m + s, m - s)
+        })
+        .unzip();
     let mut view = AnalysisView::default();
     view.meters.dyn_eq_db = [2.6, 5.1, 0.0, 0.0];
+    view.meters.mb_gr_db = [3.2, 1.1, 2.0, 0.4];
+    view.meters.correlation = 0.64;
+    view.meters.band_correlation = [0.98, 0.71, 0.42, 0.18];
+    view.meters.mono_loss_db = 0.8;
+    view.scope = Some([&l, &r]);
     raster::render_window(
         &themed_ctx(),
         BASE_W as f32 * zoom,
@@ -345,8 +372,10 @@ fn editor_captures() {
                     Page::Compressor => (dir.clone(), "compressor"),
                     Page::Limiter => (dir.clone(), "limiter"),
                     Page::DynamicEq => (phase4.clone(), "dynamic-eq"),
-                    // Panels of É9 and É10.
-                    Page::Multiband | Page::Exciter | Page::Imager => continue,
+                    Page::Multiband => (phase4.clone(), "multiband"),
+                    Page::Imager => (phase4.clone(), "imager"),
+                    // Panel of É10.
+                    Page::Exciter => continue,
                 };
                 std::fs::create_dir_all(&dir).unwrap();
                 let name = format!("{slug}-{:.0}.png", zoom * 100.0);

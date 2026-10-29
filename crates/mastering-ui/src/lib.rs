@@ -14,9 +14,11 @@ mod comp_view;
 mod controls;
 mod dyn_eq_view;
 mod eq_view;
+mod imager_view;
 mod lim_view;
 pub mod mock;
 pub mod mock4;
+mod multiband_view;
 mod paint;
 mod panels;
 pub mod presets;
@@ -32,7 +34,9 @@ pub use analysis::{
 pub use comp_view::{CURVE_HI_DB, CURVE_LO_DB, settings as comp_settings, transfer_points};
 pub use dyn_eq_view::{DYN_COLORS, dyn_hit_test, handle_position, live_gain_db, read_dyn_band};
 pub use eq_view::{NodeHit, hit_test, node_position};
+pub use imager_view::{imager_settings, scope_points};
 pub use lim_view::CEILING_NOTE;
+pub use multiband_view::{MB_COLORS, band_edges, mb_settings, xover_grip};
 pub use presets::PresetLibrary;
 pub use shell::{
     CARD_COUNT, Order, card_pitch, card_rects, chain_pages, order_after_drag, output_gain_rect,
@@ -136,6 +140,14 @@ pub struct UiState {
     /// Dynamic EQ band on/off pill, mode and channel selectors, last
     /// frame.
     pub(crate) dyn_switches: [egui::Rect; 3],
+    /// Crossover being dragged (multiband or imager).
+    pub(crate) xover_drag: Option<ParamId>,
+    /// Multiband band-count selector, last frame.
+    pub(crate) mb_count: egui::Rect,
+    /// Multiband solo and bypass tags of each band, last frame.
+    pub(crate) mb_tags: [[egui::Rect; 2]; mastering_protocol::MB_BANDS],
+    /// Imager mono-bass switch, last frame.
+    pub(crate) im_mono: egui::Rect,
     /// Node being dragged on the graph.
     pub(crate) node_drag: Option<eq_view::NodeDrag>,
     /// Resize grip: zoom at drag start and the zoom the drag points at.
@@ -235,6 +247,24 @@ impl UiState {
         self.dyn_switches[k]
     }
 
+    /// Multiband band-count selector of the last frame.
+    #[must_use]
+    pub fn mb_count_rect(&self) -> egui::Rect {
+        self.mb_count
+    }
+
+    /// Multiband band `b`'s solo (0) or bypass (1) tag, last frame.
+    #[must_use]
+    pub fn mb_tag_rect(&self, b: usize, k: usize) -> egui::Rect {
+        self.mb_tags[b][k]
+    }
+
+    /// Imager mono-bass switch of the last frame.
+    #[must_use]
+    pub fn imager_mono_rect(&self) -> egui::Rect {
+        self.im_mono
+    }
+
     /// Graph area drawn in the last frame.
     #[must_use]
     pub fn graph_map(&self) -> Option<scale::GraphMap> {
@@ -269,6 +299,7 @@ impl UiState {
         self.knob_drag = None;
         self.node_drag = None;
         self.dyn_drag = None;
+        self.xover_drag = None;
         for id in self.open_edits.drain(..) {
             params.end_edit(id);
         }
@@ -309,6 +340,10 @@ impl Default for UiState {
             net_ends: 0,
             selected_band: 0,
             node_drag: None,
+            xover_drag: None,
+            mb_count: egui::Rect::NOTHING,
+            mb_tags: [[egui::Rect::NOTHING; 2]; mastering_protocol::MB_BANDS],
+            im_mono: egui::Rect::NOTHING,
             dyn_band: 0,
             dyn_drag: None,
             dyn_chips: [egui::Rect::NOTHING; mastering_protocol::DYN_EQ_BAND_COUNT],

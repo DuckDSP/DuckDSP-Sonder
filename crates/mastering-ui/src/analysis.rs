@@ -27,6 +27,8 @@ pub struct AnalysisView<'a> {
     pub spectrum: Option<SpectrumView<'a>>,
     /// Levels and gain reductions over the last [`HISTORY_SECONDS`].
     pub history: Option<&'a History>,
+    /// Latest output samples (left, right), for the vectorscope.
+    pub scope: Option<[&'a [f32]; 2]>,
 }
 
 /// Length of the history plots.
@@ -144,6 +146,13 @@ pub struct MeterDisplay {
     /// Dynamic EQ gain change per band, positive dB, falling at
     /// [`PEAK_FALL_DB_PER_S`] (the band's range gives the sign).
     pub dyn_eq_db: [f32; 4],
+    /// Multiband gain reduction per band, positive dB, same fall.
+    pub mb_gr_db: [f32; 4],
+    /// Output correlation (−1 to 1), whole band and in the imager's
+    /// bands, and the level lost in mono (positive dB): current values.
+    pub correlation: f32,
+    pub band_correlation: [f32; 4],
+    pub mono_loss_db: f32,
 }
 
 impl Default for MeterDisplay {
@@ -158,6 +167,10 @@ impl Default for MeterDisplay {
             integrated_lufs: f32::NEG_INFINITY,
             loudness_range_lu: 0.0,
             dyn_eq_db: [0.0; 4],
+            mb_gr_db: [0.0; 4],
+            correlation: 1.0,
+            band_correlation: [1.0; 4],
+            mono_loss_db: 0.0,
         }
     }
 }
@@ -196,6 +209,12 @@ impl MeterDisplay {
         for (shown, &g) in self.dyn_eq_db.iter_mut().zip(&m.dyn_eq_db) {
             *shown = g.max(*shown - fall).max(0.0);
         }
+        for (shown, &g) in self.mb_gr_db.iter_mut().zip(&m.mb_gr_db) {
+            *shown = g.max(*shown - fall).max(0.0);
+        }
+        self.correlation = m.correlation;
+        self.band_correlation = m.band_correlation;
+        self.mono_loss_db = m.mono_loss_db;
     }
 
     /// Clear the held values (the integrated loudness is cleared by the
@@ -295,11 +314,18 @@ impl AnalysisReader {
                 pre_db: s.pre.bins_db(),
                 post_db: s.post.bins_db(),
             });
+        // The post ring was read last: the buffers hold the output.
+        let scope = self
+            .spectra
+            .as_ref()
+            .filter(|s| s.valid[1])
+            .map(|s| [s.buf[0].as_slice(), s.buf[1].as_slice()]);
         AnalysisView {
             sample_rate,
             meters: self.meters,
             spectrum,
             history: Some(&self.history),
+            scope,
         }
     }
 

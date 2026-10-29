@@ -100,6 +100,8 @@ struct Meters {
     limiter_gr_db: f32,
     /// Dynamic EQ gain change per band, positive dB (maximum).
     dyn_eq_db: [f32; 4],
+    /// Multiband gain reduction per band, positive dB (maximum).
+    mb_gr_db: [f32; 4],
     true_peak: [TruePeakDetector; 2],
     loudness: LoudnessMeter,
     /// Output correlation, whole band and in the imager's bands (split
@@ -124,6 +126,7 @@ impl Meters {
             comp_gr_db: 0.0,
             limiter_gr_db: 0.0,
             dyn_eq_db: [0.0; 4],
+            mb_gr_db: [0.0; 4],
             // BS.1770-4 annex 2 interpolator, as in the offline report.
             true_peak: [
                 TruePeakDetector::new(TpOversampling::X4),
@@ -198,6 +201,7 @@ impl Meters {
                 .map(|m| m.correlation() as f32),
             mono_loss_db: self.correlation.mono_loss_db() as f32,
             dyn_eq_db: self.dyn_eq_db,
+            mb_gr_db: self.mb_gr_db,
         };
         self.in_peak = [0.0; 2];
         self.out_peak = [0.0; 2];
@@ -206,6 +210,7 @@ impl Meters {
         self.comp_gr_db = 0.0;
         self.limiter_gr_db = 0.0;
         self.dyn_eq_db = [0.0; 4];
+        self.mb_gr_db = [0.0; 4];
         f
     }
 
@@ -621,6 +626,9 @@ impl Engine {
         self.meters.comp_gr_db = self.meters.comp_gr_db.max(self.comp.gain_reduction_db());
         for (m, g) in self.meters.dyn_eq_db.iter_mut().zip(self.dyn_eq.gain_db()) {
             *m = m.max(g.abs());
+        }
+        for (m, g) in self.meters.mb_gr_db.iter_mut().zip(self.mb.gain_reduction_db()) {
+            *m = m.max(g);
         }
         if !self.order_fade.is_ramping() && self.order_fade.current() == 1.0 {
             return; // No change running: section output untouched.
