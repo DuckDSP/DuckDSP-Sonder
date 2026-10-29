@@ -352,52 +352,71 @@ impl RefPlayer {
     }
 }
 
-/// Asks the user for an audio file; `then` gets the path when one is
-/// chosen, or the error. macOS: Finder shows its "choose file" dialog,
-/// asked over Apple Events from a thread. The AU hosting service, where
-/// the plugin runs, can neither show a dialog of its own (an `osascript`
-/// child exits at once) nor give a panel it opens the user's clicks.
+/// One panel at a time.
+static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Asks the user for an audio file with the system's open panel; `then`
+/// gets the path when one is chosen. The panel opens on the main queue
+/// once the editor's frame is over (never inside the click, never as a
+/// nested modal loop: in the AU hosting service such a panel gets no
+/// clicks), and answers through a completion handler.
 pub fn choose_audio_file(then: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
     #[cfg(target_os = "macos")]
     {
-        let _ = std::thread::Builder::new()
-            .name("sonder-reference-dialog".into())
-            .spawn(move || {
-                let out = std::process::Command::new("/usr/bin/osascript")
-                    .args([
-                        "-e",
-                        "tell application \"Finder\"",
-                        "-e",
-                        "activate",
-                        "-e",
-                        "set f to choose file with prompt \"Reference track (WAV, AIFF, FLAC, MP3, M4A)\"",
-                        "-e",
-                        "end tell",
-                        "-e",
-                        "POSIX path of f",
-                    ])
-                    .output();
-                match out {
-                    Ok(o) if o.status.success() => {
-                        let path = String::from_utf8_lossy(&o.stdout).trim().to_owned();
-                        if !path.is_empty() {
-                            then(Ok(PathBuf::from(path)));
+        use std::cell::Cell;
+
+        use block2::RcBlock;
+        use dispatch2::DispatchQueue;
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel};
+        use objc2_foundation::NSString;
+
+        if PANEL_OPEN.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        DispatchQueue::main().exec_async(move || {
+            let Some(mtm) = MainThreadMarker::new() else {
+                PANEL_OPEN.store(false, Ordering::Release);
+                return;
+            };
+            let panel = NSOpenPanel::openPanel(mtm);
+            panel.setCanChooseFiles(true);
+            panel.setCanChooseDirectories(false);
+            panel.setAllowsMultipleSelection(false);
+            panel.setMessage(Some(&NSString::from_str(
+                "Reference track (WAV, AIFF, FLAC, MP3, M4A)",
+            )));
+            let then = Cell::new(Some(then));
+            let chosen = Cell::new(Some(panel.clone()));
+            let handler = RcBlock::new(move |response: NSModalResponse| {
+                let (Some(then), Some(panel)) = (then.take(), chosen.take()) else {
+                    return;
+                };
+                PANEL_OPEN.store(false, Ordering::Release);
+                if response != NSModalResponseOK {
+                    return;
+                }
+                match panel.URL() {
+                    Some(url) => {
+                        // Sandboxed hosts hand a security-scoped URL; the
+                        // file is read once, on the loading thread, and the
+                        // access lasts the instance's life.
+                        let _ = unsafe { url.startAccessingSecurityScopedResource() };
+                        match url.path() {
+                            Some(p) => then(Ok(PathBuf::from(p.to_string()))),
+                            None => then(Err("the chosen item is not a file".into())),
                         }
                     }
-                    Ok(o) => {
-                        let err = String::from_utf8_lossy(&o.stderr).trim().to_owned();
-                        // -128: the user cancelled.
-                        if !err.contains("-128") {
-                            then(Err(format!("file dialog: {err}")));
-                        }
-                    }
-                    Err(e) => then(Err(format!("file dialog: {e}"))),
+                    None => then(Err("no file chosen".into())),
                 }
             });
+            panel.beginWithCompletionHandler(&handler);
+        });
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = then;
+        PANEL_OPEN.store(false, Ordering::Release);
     }
 }
 
