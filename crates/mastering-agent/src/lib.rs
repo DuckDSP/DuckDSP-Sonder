@@ -29,6 +29,8 @@
 mod compare;
 mod error;
 mod history;
+#[cfg(unix)]
+pub mod live;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod observations;

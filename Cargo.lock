@@ -962,6 +962,7 @@ dependencies = [
  "hound",
  "mastering-analysis",
  "mastering-engine",
+ "mastering-plugin",
  "mastering-protocol",
  "mastering-renderer",
  "mastering-ui",
@@ -969,6 +970,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "truce",
 ]
 
 [[package]]

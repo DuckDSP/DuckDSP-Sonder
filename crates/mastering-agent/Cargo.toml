@@ -31,7 +31,14 @@ tokio = { workspace = true, optional = true, features = ["rt", "macros", "io-std
 name = "mcp_stdio"
 required-features = ["mcp"]
 
+[[test]]
+name = "live"
+required-features = ["mcp"]
+
 [dev-dependencies]
 # The exported preset is read back by the plugin's preset browser (É8).
 mastering-ui = { workspace = true }
 hound = { workspace = true }
+# The live tools are tested against the plugin's real bridge (ADR 0007).
+mastering-plugin = { path = "../mastering-plugin", default-features = false }
+truce = { workspace = true }

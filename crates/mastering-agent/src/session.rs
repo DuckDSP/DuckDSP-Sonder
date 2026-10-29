@@ -45,14 +45,14 @@ pub fn default_presets_dir() -> Option<PathBuf> {
     env_dir("SONDER_PRESETS_DIR").or_else(|| Some(data_dir()?.join("Presets")))
 }
 
-fn env_dir(k: &str) -> Option<PathBuf> {
+pub(crate) fn env_dir(k: &str) -> Option<PathBuf> {
     std::env::var_os(k)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
 }
 
 /// `…/DuckDSP/Sonder` in the platform's data folder.
-fn data_dir() -> Option<PathBuf> {
+pub(crate) fn data_dir() -> Option<PathBuf> {
     let base = if cfg!(target_os = "macos") {
         env_dir("HOME")?.join("Library/Application Support")
     } else if cfg!(windows) {

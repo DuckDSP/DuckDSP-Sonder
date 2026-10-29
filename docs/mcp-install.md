@@ -51,3 +51,14 @@ and propose a gentle master." The server's instructions make it separate
 measurements, hypotheses and matters of taste, compare at equal loudness,
 and snapshot before risky steps. Everything it did is in `report.md` in the
 session folder.
+
+## Driving the plugin open in Logic (mode B, phase 5)
+
+Each Sonder open in a host announces itself in
+`~/Library/Application Support/DuckDSP/Sonder/bridge/`. The `live_*` tools
+reach it: `live_list_instances`, `live_connect`, `live_get_parameters`,
+`live_get_meters`, `live_analyze` (the last seconds played, output or
+input), `live_apply_changes`, `live_pull_to_session`, `live_push_session`.
+Reading needs nothing; changing settings needs **Agent control** turned on
+in that plugin window (off by default, per instance). Optional argument:
+`--bridge-dir DIR` (or `$SONDER_BRIDGE_DIR`).
