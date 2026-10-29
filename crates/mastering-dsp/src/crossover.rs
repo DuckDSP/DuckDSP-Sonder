@@ -8,6 +8,7 @@
 //! splits above them: the four bands then sum to one all-pass, flat in
 //! magnitude.
 
+use crate::det::Det;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use mastering_protocol::{FilterType, Slope};
@@ -23,7 +24,7 @@ const MAX_FREQ_RATIO: f64 = 0.49;
 pub fn all_pass(sample_rate: f64, freq: f64) -> BiquadCoefs {
     let freq = freq.min(MAX_FREQ_RATIO * sample_rate).max(1.0);
     let w0 = 2.0 * PI * freq / sample_rate;
-    let (cw, sw) = (w0.cos(), w0.sin());
+    let (cw, sw) = (w0.dcos(), w0.dsin());
     let alpha = sw / (2.0 * FRAC_1_SQRT_2);
     let inv = 1.0 / (1.0 + alpha);
     BiquadCoefs {

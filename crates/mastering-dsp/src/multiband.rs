@@ -18,6 +18,7 @@
 //! compression (the bands still sum to the same all-pass), and fades
 //! them back in. Latency is zero.
 
+use crate::det::Det;
 use mastering_protocol::{
     CompField, CompressorSettings, MB_BANDS, MB_CROSSOVERS, MbBandCount, MbField,
     MultibandSettings, ParamId,
@@ -92,7 +93,7 @@ impl MultibandDynamics {
             sample_rate: 48_000.0,
             settings: s,
             splitter: BandSplitter4::default(),
-            log_xover: x.map(|f| LinearSmoother::new(f.ln())),
+            log_xover: x.map(|f| LinearSmoother::new(f.dln())),
             comps: std::array::from_fn(|_| Compressor::new()),
             count: s.band_count,
             switching: 0,
@@ -111,7 +112,7 @@ impl MultibandDynamics {
     pub fn set_params(&mut self, s: &MultibandSettings) {
         self.settings = *s;
         for (x, f) in self.log_xover.iter_mut().zip(s.crossovers()) {
-            x.set_target(f.ln());
+            x.set_target(f.dln());
         }
         self.wet.set_target(if s.bypass { 0.0 } else { 1.0 });
         self.set_solo_targets();
@@ -132,7 +133,7 @@ impl MultibandDynamics {
     pub fn snap(&mut self, s: &MultibandSettings) {
         self.settings = *s;
         for (x, f) in self.log_xover.iter_mut().zip(s.crossovers()) {
-            x.snap(f.ln());
+            x.snap(f.dln());
         }
         self.update_crossovers();
         self.wet.snap(if s.bypass { 0.0 } else { 1.0 });
@@ -205,7 +206,7 @@ impl MultibandDynamics {
     }
 
     fn update_crossovers(&mut self) {
-        let f = [0, 1, 2].map(|i| self.log_xover[i].current().exp());
+        let f = [0, 1, 2].map(|i| self.log_xover[i].current().dexp());
         self.splitter.set_freqs(self.sample_rate, f);
     }
 

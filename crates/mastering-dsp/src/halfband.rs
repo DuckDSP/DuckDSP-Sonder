@@ -9,6 +9,7 @@
 //! and `A₁` the odd ones. Upsampling: `y[2n] = A₀(x)[n]`,
 //! `y[2n+1] = A₁(x)[n]`; downsampling: `y[n] = ½·(A₀(x[2n+1]) + A₁(x[2n]))`.
 
+use crate::det::Det;
 use std::f64::consts::PI;
 
 /// Most coefficients of one half-band.
@@ -37,8 +38,8 @@ pub fn stage2_transition(sr: f64) -> f64 {
 #[must_use]
 pub fn design(n: usize, transition: f64) -> [f64; MAX_COEFS] {
     assert!(n <= MAX_COEFS);
-    let k = ((1.0 - transition * 2.0) * PI / 4.0).tan().powi(2);
-    let kksqrt = (1.0 - k * k).powf(0.25);
+    let k = ((1.0 - transition * 2.0) * PI / 4.0).dtan().powi(2);
+    let kksqrt = (1.0 - k * k).dpowf(0.25);
     let e = 0.5 * (1.0 - kksqrt) / (1.0 + kksqrt);
     let e2 = e * e;
     let e4 = e2 * e2;
@@ -49,7 +50,7 @@ pub fn design(n: usize, transition: f64) -> [f64; MAX_COEFS] {
     for (i, c) in out.iter_mut().take(n).enumerate() {
         #[allow(clippy::cast_precision_loss)]
         let c_idx = (i + 1) as f64;
-        let num = acc_num(q, order, c_idx) * q.powf(0.25);
+        let num = acc_num(q, order, c_idx) * q.dpowf(0.25);
         let den = acc_den(q, order, c_idx) + 0.5;
         let ww = num / den;
         let wwsq = ww * ww;
@@ -62,7 +63,7 @@ pub fn design(n: usize, transition: f64) -> [f64; MAX_COEFS] {
 fn acc_num(q: f64, order: f64, c: f64) -> f64 {
     let (mut acc, mut j, mut i) = (0.0, 1.0, 0i32);
     loop {
-        let t = q.powi(i * (i + 1)) * (f64::from(i * 2 + 1) * c * PI / order).sin() * j;
+        let t = q.powi(i * (i + 1)) * (f64::from(i * 2 + 1) * c * PI / order).dsin() * j;
         acc += t;
         j = -j;
         i += 1;
@@ -75,7 +76,7 @@ fn acc_num(q: f64, order: f64, c: f64) -> f64 {
 fn acc_den(q: f64, order: f64, c: f64) -> f64 {
     let (mut acc, mut j, mut i) = (0.0, -1.0, 1i32);
     loop {
-        let t = q.powi(i * i) * (f64::from(i * 2) * c * PI / order).cos() * j;
+        let t = q.powi(i * i) * (f64::from(i * 2) * c * PI / order).dcos() * j;
         acc += t;
         j = -j;
         i += 1;

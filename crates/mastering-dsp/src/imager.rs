@@ -15,6 +15,7 @@
 //! Crossovers and the mono frequency are smoothed in the log domain,
 //! widths and mono bass linearly. Latency is zero.
 
+use crate::det::Det;
 use mastering_protocol::{
     IMAGER_BANDS, IMAGER_MONO_MAX_HZ, IMAGER_MONO_MIN_HZ, ImagerField, ImagerSettings,
     MB_CROSSOVERS, ParamId,
@@ -78,12 +79,12 @@ impl StereoImager {
         let mut m = Self {
             sample_rate: 48_000.0,
             splitter: BandSplitter4::default(),
-            log_xover: s.crossovers().map(|f| LinearSmoother::new(f.ln())),
+            log_xover: s.crossovers().map(|f| LinearSmoother::new(f.dln())),
             width: s.width.map(|w| LinearSmoother::new(width(w))),
             ap_mid: [Biquad::default(); 2],
             ap_side: [Biquad::default(); 2],
             hp_side: [LinkwitzRiley4::default(); 2],
-            log_mono_freq: LinearSmoother::new(mono_freq(&s).ln()),
+            log_mono_freq: LinearSmoother::new(mono_freq(&s).dln()),
             mono: LinearSmoother::new(0.0),
             wet: LinearSmoother::new(0.0),
             asleep: true,
@@ -96,12 +97,12 @@ impl StereoImager {
     /// New settings. Smoothed. Real-time safe.
     pub fn set_params(&mut self, s: &ImagerSettings) {
         for (x, f) in self.log_xover.iter_mut().zip(s.crossovers()) {
-            x.set_target(f.ln());
+            x.set_target(f.dln());
         }
         for (g, w) in self.width.iter_mut().zip(s.width) {
             g.set_target(width(w));
         }
-        self.log_mono_freq.set_target(mono_freq(s).ln());
+        self.log_mono_freq.set_target(mono_freq(s).dln());
         self.mono.set_target(if s.mono_bass { 1.0 } else { 0.0 });
         self.wet.set_target(if s.bypass { 0.0 } else { 1.0 });
     }
@@ -140,12 +141,12 @@ impl StereoImager {
     }
 
     fn update_crossovers(&mut self) {
-        let f = [0, 1, 2].map(|i| self.log_xover[i].current().exp());
+        let f = [0, 1, 2].map(|i| self.log_xover[i].current().dexp());
         self.splitter.set_freqs(self.sample_rate, f);
     }
 
     fn update_mono_filters(&mut self) {
-        let f = self.log_mono_freq.current().exp();
+        let f = self.log_mono_freq.current().dexp();
         let ap = all_pass(self.sample_rate, f);
         for b in self.ap_mid.iter_mut().chain(self.ap_side.iter_mut()) {
             b.set_coefs(ap);

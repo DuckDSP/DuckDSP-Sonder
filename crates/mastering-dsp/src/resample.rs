@@ -3,6 +3,8 @@
 //! host's rate. Windowed sinc (Blackman), 24 zero crossings at the lower
 //! of the two rates, cutoff just under its Nyquist frequency. Allocates.
 
+use crate::det::Det;
+
 /// Zero crossings of the kernel on each side, at the lower rate.
 const ZEROS: f64 = 24.0;
 /// Cutoff, as a fraction of the lower rate's Nyquist frequency.
@@ -40,11 +42,11 @@ pub fn resample(input: &[f32], from: f64, to: f64) -> Vec<f32> {
                 let sinc = if arg.abs() < 1e-12 {
                     1.0
                 } else {
-                    (std::f64::consts::PI * arg).sin() / (std::f64::consts::PI * arg)
+                    (std::f64::consts::PI * arg).dsin() / (std::f64::consts::PI * arg)
                 };
                 // Blackman over [-half, half].
                 let p = std::f64::consts::PI * (x / half + 1.0);
-                let w = 0.42 - 0.5 * p.cos() + 0.08 * (2.0 * p).cos();
+                let w = 0.42 - 0.5 * p.dcos() + 0.08 * (2.0 * p).dcos();
                 #[allow(clippy::cast_sign_loss)]
                 let s = f64::from(input[k as usize]);
                 acc += s * 2.0 * fc * sinc * w;

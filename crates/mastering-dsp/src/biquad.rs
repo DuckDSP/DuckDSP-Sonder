@@ -6,6 +6,7 @@
 //! from one first-order section (odd orders) and second-order sections.
 //! Everything runs in f64.
 
+use crate::det::Det;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use mastering_protocol::{FilterType, Slope};
@@ -54,8 +55,8 @@ impl BiquadCoefs {
     #[must_use]
     pub fn magnitude(&self, sample_rate: f64, freq: f64) -> f64 {
         let w = 2.0 * PI * freq / sample_rate;
-        let (c1, s1) = (w.cos(), w.sin());
-        let (c2, s2) = ((2.0 * w).cos(), (2.0 * w).sin());
+        let (c1, s1) = (w.dcos(), w.dsin());
+        let (c2, s2) = ((2.0 * w).dcos(), (2.0 * w).dsin());
         // H(e^jw) = (b0 + b1 e^-jw + b2 e^-2jw) / (1 + a1 e^-jw + a2 e^-2jw)
         let nr = self.b0 + self.b1 * c1 + self.b2 * c2;
         let ni = -(self.b1 * s1 + self.b2 * s2);
@@ -156,7 +157,7 @@ pub fn butterworth_qs(order: usize) -> ([f64; MAX_SECTIONS], usize) {
     for (k, q) in qs.iter_mut().enumerate().take(pairs) {
         #[allow(clippy::cast_precision_loss)]
         let theta = (2.0 * k as f64 + 1.0) * PI / (2.0 * n);
-        *q = 1.0 / (2.0 * theta.sin());
+        *q = 1.0 / (2.0 * theta.dsin());
     }
     (qs, pairs)
 }
@@ -176,14 +177,14 @@ pub fn design(
 ) -> BandDesign {
     let freq = freq.min(MAX_FREQ_RATIO * sample_rate).max(1.0);
     let w0 = 2.0 * PI * freq / sample_rate;
-    let (cw, sw) = (w0.cos(), w0.sin());
+    let (cw, sw) = (w0.dcos(), w0.dsin());
     let mut out = BandDesign {
         sections: [BiquadCoefs::IDENTITY; MAX_SECTIONS],
         len: 1,
     };
     match kind {
         FilterType::Bell => {
-            let a = 10f64.powf(gain_db / 40.0);
+            let a = 10f64.dpowf(gain_db / 40.0);
             let alpha = sw / (2.0 * q);
             out.sections[0] = BiquadCoefs::normalized(
                 1.0 + alpha * a,
@@ -195,7 +196,7 @@ pub fn design(
             );
         }
         FilterType::LowShelf | FilterType::HighShelf => {
-            let a = 10f64.powf(gain_db / 40.0);
+            let a = 10f64.dpowf(gain_db / 40.0);
             let alpha = sw / (2.0 * q);
             let k = 2.0 * a.sqrt() * alpha;
             let (ap1, am1) = (a + 1.0, a - 1.0);
@@ -229,7 +230,7 @@ pub fn design(
             let mut len = 0;
             if order % 2 == 1 {
                 // First order, bilinear with pre-warp: K = tan(w0/2).
-                let k = (w0 / 2.0).tan();
+                let k = (w0 / 2.0).dtan();
                 out.sections[len] = if low {
                     BiquadCoefs::normalized(k, k, 0.0, k + 1.0, k - 1.0, 0.0)
                 } else {
@@ -272,7 +273,7 @@ pub fn design(
 pub fn band_pass(sample_rate: f64, freq: f64, q: f64) -> BiquadCoefs {
     let freq = freq.min(MAX_FREQ_RATIO * sample_rate).max(1.0);
     let w0 = 2.0 * PI * freq / sample_rate;
-    let (cw, sw) = (w0.cos(), w0.sin());
+    let (cw, sw) = (w0.dcos(), w0.dsin());
     let alpha = sw / (2.0 * q);
     BiquadCoefs::normalized(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cw, 1.0 - alpha)
 }

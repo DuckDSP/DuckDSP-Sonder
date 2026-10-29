@@ -19,6 +19,7 @@
 //! The latency is `D` whether the limiter runs or not; bypassed and
 //! settled, the module is a pure delay line (bit for bit).
 
+use crate::det::Det;
 use mastering_protocol::{LimiterField, LimiterSettings, ParamId, TpOversampling};
 
 use crate::smoother::LinearSmoother;
@@ -332,12 +333,12 @@ impl TruePeakLimiter {
     #[must_use]
     pub fn gain_reduction_db(&self) -> f32 {
         #[allow(clippy::cast_possible_truncation)]
-        let g = (-20.0 * self.gain_min.log10()).max(0.0) as f32;
+        let g = (-20.0 * self.gain_min.dlog10()).max(0.0) as f32;
         g
     }
 
     fn update_release(&mut self) {
-        let coef = |ms: f64| (-1.0 / (ms / 1000.0 * self.sample_rate)).exp();
+        let coef = |ms: f64| (-1.0 / (ms / 1000.0 * self.sample_rate)).dexp();
         let ms = self.settings.release_ms;
         self.release_slow = coef(ms);
         self.release_fast = if self.settings.auto_release {

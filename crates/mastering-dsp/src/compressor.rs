@@ -14,6 +14,7 @@
 //! settled, the input passes untouched (bit for bit) and nothing runs;
 //! the detector restarts from rest when the compressor comes back.
 
+use crate::det::Det;
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use mastering_protocol::{CompField, CompressorSettings, Detection, FilterType, ParamId, Slope};
@@ -60,8 +61,8 @@ pub fn static_curve_db(x: f64, t: f64, r: f64, w: f64) -> f64 {
 #[must_use]
 pub fn transfer_db(x: f64, p: &CompressorSettings) -> f64 {
     let gr = x - static_curve_db(x, p.threshold_db, p.ratio, p.knee_db);
-    let gain = 10f64.powf((p.makeup_db - gr) / 20.0);
-    x + 20.0 * (1.0 - p.mix + p.mix * gain).max(1e-12).log10()
+    let gain = 10f64.dpowf((p.makeup_db - gr) / 20.0);
+    x + 20.0 * (1.0 - p.mix + p.mix * gain).max(1e-12).dlog10()
 }
 
 fn smoothing_ms(f: CompField) -> f64 {
@@ -116,7 +117,7 @@ impl MeanSquare {
 #[inline]
 fn amp_db(a: f64) -> f64 {
     if a > 0.0 {
-        (20.0 * a.log10()).max(FLOOR_DB)
+        (20.0 * a.dlog10()).max(FLOOR_DB)
     } else {
         FLOOR_DB
     }
@@ -125,7 +126,7 @@ fn amp_db(a: f64) -> f64 {
 #[inline]
 fn power_db(p: f64) -> f64 {
     if p > 0.0 {
-        (10.0 * p.log10()).max(FLOOR_DB)
+        (10.0 * p.dlog10()).max(FLOOR_DB)
     } else {
         FLOOR_DB
     }
@@ -133,7 +134,7 @@ fn power_db(p: f64) -> f64 {
 
 /// One-pole coefficient for a time constant (`exp(-1 / (tau * fs))`).
 fn coef(ms: f64, sample_rate: f64) -> f64 {
-    (-1.0 / (ms / 1000.0 * sample_rate)).exp()
+    (-1.0 / (ms / 1000.0 * sample_rate)).dexp()
 }
 
 /// The compressor module.
@@ -189,7 +190,7 @@ impl Compressor {
             mix: LinearSmoother::new(s.mix),
             detector: LinearSmoother::new(detector_value(s.detection)),
             sc_on: LinearSmoother::new(bool_value(s.sc_hpf_on)),
-            log_sc_freq: LinearSmoother::new(s.sc_hpf_hz.ln()),
+            log_sc_freq: LinearSmoother::new(s.sc_hpf_hz.dln()),
             wet: LinearSmoother::new(bool_value(!s.bypass)),
             attack: 0.0,
             release: 0.0,
@@ -215,7 +216,7 @@ impl Compressor {
         self.mix.set_target(p.mix);
         self.detector.set_target(detector_value(p.detection));
         self.sc_on.set_target(bool_value(p.sc_hpf_on));
-        self.log_sc_freq.set_target(p.sc_hpf_hz.ln());
+        self.log_sc_freq.set_target(p.sc_hpf_hz.dln());
         self.wet.set_target(bool_value(!p.bypass));
         if p.attack_ms != self.settings.attack_ms || p.release_ms != self.settings.release_ms {
             self.attack = coef(p.attack_ms, self.sample_rate);
@@ -236,7 +237,7 @@ impl Compressor {
         self.mix.snap(p.mix);
         self.detector.snap(detector_value(p.detection));
         self.sc_on.snap(bool_value(p.sc_hpf_on));
-        self.log_sc_freq.snap(p.sc_hpf_hz.ln());
+        self.log_sc_freq.snap(p.sc_hpf_hz.dln());
         self.wet.snap(bool_value(!p.bypass));
         self.attack = coef(p.attack_ms, self.sample_rate);
         self.release = coef(p.release_ms, self.sample_rate);
@@ -263,7 +264,7 @@ impl Compressor {
         let d = design(
             FilterType::HighPass,
             self.sample_rate,
-            self.log_sc_freq.current().exp(),
+            self.log_sc_freq.current().dexp(),
             0.0,
             FRAC_1_SQRT_2,
             Slope::Db12,
@@ -353,7 +354,7 @@ impl Compressor {
             let y = if y < FLUSH { 0.0 } else { y };
             self.gr[ch] = y;
             self.gr_max = self.gr_max.max(y);
-            gain[ch] = 10f64.powf((makeup - y) / 20.0);
+            gain[ch] = 10f64.dpowf((makeup - y) / 20.0);
         }
         // Parallel mix and bypass, both crossfades with the dry input.
         let k = wet * mix;
