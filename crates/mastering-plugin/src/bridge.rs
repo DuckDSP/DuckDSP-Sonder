@@ -60,6 +60,10 @@ pub struct BridgeShared {
     queued_gen: AtomicU64,
     drained_gen: AtomicU64,
     agent_control: AtomicBool,
+    /// Output peak (linear, f32 bits) since the announcement's last
+    /// refresh, and the dBFS value of the last full second.
+    announce_peak: std::sync::atomic::AtomicU32,
+    last_peak_db: AtomicU64,
 }
 
 impl Default for BridgeShared {
@@ -75,6 +79,8 @@ impl Default for BridgeShared {
             queued_gen: AtomicU64::new(0),
             drained_gen: AtomicU64::new(0),
             agent_control: AtomicBool::new(false),
+            announce_peak: std::sync::atomic::AtomicU32::new(0),
+            last_peak_db: AtomicU64::new(f64::NAN.to_bits()),
         }
     }
 }
@@ -111,6 +117,12 @@ impl BridgeShared {
             cell.store(v.to_bits(), Ordering::Relaxed);
         }
         self.meters.publish(meters);
+        let peak = meters.out_peak[0].max(meters.out_peak[1]);
+        if peak.is_finite() && peak > 0.0 {
+            // Non-negative f32 bits order like the values.
+            self.announce_peak
+                .fetch_max(peak.to_bits(), Ordering::Relaxed);
+        }
         self.playing.store(playing, Ordering::Relaxed);
         self.sample_rate.store(sr.to_bits(), Ordering::Relaxed);
     }
@@ -151,6 +163,21 @@ impl BridgeShared {
             );
         }
         s
+    }
+
+    /// Closes one second of the announcement's peak: returns it in dBFS
+    /// (`None` when silent) and keeps it for [`Self::last_peak_db`].
+    fn roll_peak(&self) -> Option<f64> {
+        let lin = f32::from_bits(self.announce_peak.swap(0, Ordering::Relaxed));
+        let db = (lin > 1e-6).then(|| (20.0 * f64::from(lin).log10() * 10.0).round() / 10.0);
+        self.last_peak_db
+            .store(db.unwrap_or(f64::NAN).to_bits(), Ordering::Relaxed);
+        db
+    }
+
+    fn last_peak_db(&self) -> Option<f64> {
+        let v = f64::from_bits(self.last_peak_db.load(Ordering::Relaxed));
+        (!v.is_nan()).then_some(v)
     }
 
     pub fn playing(&self) -> bool {
@@ -219,6 +246,7 @@ mod server {
     /// Without audio running, the changes still apply at the next block.
     const APPLY_WAIT: Duration = Duration::from_millis(500);
     const POLL: Duration = Duration::from_millis(50);
+    const ANNOUNCE_EVERY: Duration = Duration::from_secs(1);
 
     /// `~/Library/Application Support/DuckDSP/Sonder/bridge`.
     pub fn bridge_root() -> Option<PathBuf> {
@@ -328,6 +356,8 @@ mod server {
                 param_schema: PARAM_SCHEMA_VERSION,
                 sample_rate: s.sample_rate(),
                 agent_control: s.agent_control(),
+                playing: s.playing(),
+                output_peak_dbfs: s.last_peak_db(),
             }
         }
 
@@ -342,16 +372,30 @@ mod server {
     }
 
     fn accept_loop(listener: &UnixListener, ctx: &Ctx, stop: &Arc<AtomicBool>) {
-        let mut last_control = None;
+        let mut last: Option<(bool, bool, u64, Option<i64>)> = None;
+        let mut next_refresh = Instant::now();
         while !stop.load(Ordering::Acquire) {
             let Some(shared) = ctx.shared.upgrade() else {
                 return;
             };
-            // Keep the announcement in step with the editor's switch.
-            let control = shared.agent_control();
-            if last_control != Some(control) {
-                last_control = Some(control);
-                ctx.write_announcement();
+            // Once a second: keep the announcement in step with the
+            // editor's switch, the transport, the sample rate and the
+            // level (so a client can tell the instances apart), writing
+            // the file only when something changed.
+            if Instant::now() >= next_refresh {
+                next_refresh += ANNOUNCE_EVERY;
+                let peak = shared.roll_peak();
+                #[allow(clippy::cast_possible_truncation)]
+                let now = (
+                    shared.agent_control(),
+                    shared.playing(),
+                    shared.sample_rate().to_bits(),
+                    peak.map(|p| p.round() as i64),
+                );
+                if last != Some(now) {
+                    last = Some(now);
+                    ctx.write_announcement();
+                }
             }
             drop(shared);
             match listener.accept() {
@@ -504,8 +548,10 @@ mod server {
         #[allow(clippy::cast_precision_loss)]
         let available = |n: u64| n.min(ring.max_window() as u64) as f64 / sr;
         if frames > ring.max_window() {
-            return Outcome::Err(BridgeError::CaptureUnavailable {
-                available_seconds: available(ring.written()),
+            #[allow(clippy::cast_precision_loss)]
+            let most = ring.max_window() as f64 / sr;
+            return Outcome::Err(BridgeError::BadRequest {
+                message: format!("a capture holds at most {most:.1} s at {sr} Hz"),
             });
         }
         let (mut l, mut r) = (vec![0f32; frames], vec![0f32; frames]);
@@ -856,7 +902,7 @@ mod server {
             );
             assert!(matches!(
                 ask(&mut c, 5, cap(Tap::Output, 1e6)),
-                Outcome::Err(BridgeError::CaptureUnavailable { .. })
+                Outcome::Err(BridgeError::BadRequest { .. })
             ));
             assert!(matches!(
                 ask(&mut c, 6, cap(Tap::Output, -1.0)),
@@ -865,6 +911,34 @@ mod server {
 
             drop(server);
             assert!(!Path::new(&path).exists() && !Path::new(&p_in).exists());
+        }
+
+        #[test]
+        fn the_announcement_follows_transport_and_level() {
+            let dir = temp_dir("refresh");
+            let shared = Arc::new(BridgeShared::default());
+            let server = Server::start(&dir, &shared).unwrap();
+            let json = server.socket_path().with_extension("json");
+            let read =
+                || -> InstanceInfo { from_line(&std::fs::read_to_string(&json).unwrap()).unwrap() };
+            assert!(!read().playing && read().output_peak_dbfs.is_none());
+            // Half full scale, playing, for a bit more than a refresh.
+            let meters = MeterFrame {
+                out_peak: [0.5, 0.25],
+                ..MeterFrame::default()
+            };
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(2500) {
+                shared.publish(&EngineState::default(), &meters, true, 48_000.0);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let info = read();
+            assert!(info.playing);
+            assert_eq!(info.sample_rate, 48_000.0);
+            assert_eq!(info.output_peak_dbfs, Some(-6.0));
+            // Silence: the peak goes away at the next refresh.
+            std::thread::sleep(Duration::from_millis(2200));
+            assert_eq!(read().output_peak_dbfs, None);
         }
 
         #[test]

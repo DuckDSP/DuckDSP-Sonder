@@ -55,6 +55,11 @@ you want that?\"), never to copy a curve, and say when the references disagree (
 6. Reach for the advanced modules only on a measured reason: a band that moves (dynamic EQ, \
 multiband), lows wide in stereo (imager mono bass), a dull top that EQ cannot fix (exciter, \
 little mix, it adds harmonics and aliasing).
+7. Mode B (live_* tools): the plugin open in the user's host (Logic). live_connect, then \
+live_analyze what the user played and live_get_parameters. Changes are heard at once and \
+recorded by the host: make them only when the user turned on \"Agent control\" in the plugin \
+and asked for the change or let you iterate; say what you changed. To try settings offline \
+first, live_pull_to_session, work in the session, then live_push_session.
 Values are plain units (dB, Hz, ms, ratio, %); switches take true/false; choices take their \
 name. get_engine_capabilities lists every parameter with its range and meaning.";
 
@@ -259,6 +264,34 @@ pub struct ReferenceArgs {
     pub paths: Vec<String>,
 }
 
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct LiveConnectArgs {
+    /// Instance id from live_list_instances. Optional when only one is open.
+    #[serde(default)]
+    pub instance: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct LiveAnalyzeArgs {
+    /// "output" (after Sonder, default) or "input" (what reaches Sonder).
+    #[serde(default)]
+    pub tap: Option<String>,
+    /// Seconds of the most recent audio to analyze (default 20). Play the
+    /// passage in the host first: only what was played is recorded.
+    #[serde(default)]
+    pub seconds: Option<f64>,
+    /// Include the 3 s sections (default false).
+    #[serde(default)]
+    pub sections: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct LiveSyncArgs {
+    /// Why (logged with the change).
+    pub rationale: String,
+    pub rationale_kind: Kind,
+}
+
 fn param_value(v: &Value) -> Result<ParamValue, String> {
     match v {
         Value::Bool(b) => Ok(ParamValue::Bool(*b)),
@@ -340,6 +373,10 @@ pub struct SonderServer {
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
     session: Arc<Mutex<Option<Session>>>,
+    /// Connection to a plugin instance (mode B, ADR 0007).
+    #[cfg(unix)]
+    live: Arc<Mutex<Option<crate::live::LiveClient>>>,
+    bridge_dir: Option<PathBuf>,
     sessions_dir: Option<PathBuf>,
     presets_dir: Option<PathBuf>,
 }
@@ -354,9 +391,20 @@ impl SonderServer {
         Self {
             tool_router: Self::tool_router(),
             session: Arc::new(Mutex::new(None)),
+            #[cfg(unix)]
+            live: Arc::new(Mutex::new(None)),
+            bridge_dir: None,
             sessions_dir,
             presets_dir,
         }
+    }
+
+    /// Where plugin instances announce themselves (`None`:
+    /// [`crate::live::default_bridge_dir`]).
+    #[must_use]
+    pub fn with_bridge_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.bridge_dir = dir;
+        self
     }
 
     /// The sessions folder: `--sessions-dir`, else the default. Clients
@@ -401,6 +449,46 @@ impl SonderServer {
     }
 }
 
+impl SonderServer {
+    // ---- mode B: the plugin open in a host (ADR 0007) -------------------
+
+    #[cfg(unix)]
+    fn bridge_dir(&self) -> Result<PathBuf, CallToolResult> {
+        self.bridge_dir
+            .clone()
+            .or_else(crate::live::default_bridge_dir)
+            .ok_or_else(|| fail("no bridge folder: set SONDER_BRIDGE_DIR"))
+    }
+
+    /// Run `f` on the live connection.
+    #[cfg(unix)]
+    fn with_live<T: serde::Serialize>(
+        &self,
+        f: impl FnOnce(&mut crate::live::LiveClient) -> Result<T, crate::live::LiveError>,
+    ) -> CallToolResult {
+        let mut guard = self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_mut() {
+            None => fail("not connected to a plugin: call live_connect first"),
+            Some(c) => match f(c) {
+                Ok(v) => ok(&v),
+                Err(e) => {
+                    if matches!(
+                        e,
+                        crate::live::LiveError::Io(_) | crate::live::LiveError::Protocol(_)
+                    ) {
+                        // The instance went away: forget it.
+                        *guard = None;
+                    }
+                    fail(e.to_string())
+                }
+            },
+        }
+    }
+}
+
 #[tool_router]
 impl SonderServer {
     #[tool(
@@ -423,11 +511,7 @@ impl SonderServer {
             "sample_rates": SUPPORTED_RATES,
             "latency": latency,
             "audio_files": "WAV only (16/24/32-bit integer or 32-bit float), mono or stereo",
-            "not_available_yet": [
-                "reference analysis (phase 4)", "mid/side processing (phase 4)",
-                "dynamic EQ, multiband, imager, exciter (phase 4)",
-                "control of the plugin open in Logic (phase 5)"
-            ],
+            "not_available_yet": ["linear-phase EQ", "exciter per band", "AUv3"],
         }))
     }
 
@@ -830,6 +914,185 @@ impl SonderServer {
             s.restore(SnapshotId(a.snapshot_id), why, Author::Agent)
                 .map(|changes| json!({ "changes": changes }))
                 .map_err(|e| agent_error(&e))
+        })
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "Sonder instances open in a host (Logic): id, sample rate, whether the user allowed agent control, whether it plays and its output peak over the last second (refreshed about once a second). With one Sonder per track, the master is usually the loudest one playing: ask the user to play, then pick it, or ask which. Mode B: these tools act on the plugin while the user listens, not on a file.",
+        annotations(read_only_hint = true)
+    )]
+    fn live_list_instances(&self) -> CallToolResult {
+        let dir = match self.bridge_dir() {
+            Ok(d) => d,
+            Err(e) => return e,
+        };
+        let connected = self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|c| c.info().instance.clone());
+        ok(&json!({
+            "instances": crate::live::list_instances(&dir),
+            "connected": connected,
+        }))
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "Connect to a Sonder instance open in the host (the only one if no id is given). Starts recording its input and output for live_analyze."
+    )]
+    fn live_connect(&self, Parameters(a): Parameters<LiveConnectArgs>) -> CallToolResult {
+        let dir = match self.bridge_dir() {
+            Ok(d) => d,
+            Err(e) => return e,
+        };
+        match crate::live::LiveClient::connect(&dir, a.instance.as_deref()) {
+            Ok(c) => {
+                let info = c.info().clone();
+                *self
+                    .live
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(c);
+                ok(&json!({
+                    "connected": info,
+                    "note": if info.agent_control { "agent control is on: changes are allowed" }
+                        else { "agent control is off: reading works; to change settings, ask the user to turn on \"Agent control\" in the plugin window" },
+                }))
+            }
+            Err(e) => fail(e.to_string()),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "Current settings of the connected plugin instance (plain units and readable text), optionally for one module or only those changed from default.",
+        annotations(read_only_hint = true)
+    )]
+    fn live_get_parameters(&self, Parameters(a): Parameters<GetParamsArgs>) -> CallToolResult {
+        let module = match a.module.as_deref().map(|m| (m, module_by_key(m))) {
+            None => None,
+            Some((_, Some(m))) => Some(m),
+            Some((m, None)) => return fail(format!("unknown module {m}")),
+        };
+        self.with_live(|c| {
+            let state = c.state()?;
+            Ok(json!({ "parameters": param_rows(&state, module, a.only_changed) }))
+        })
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "Change settings of the plugin in the host, all or nothing, with a rationale and its kind. The user hears it at once and the host records it like a move of the user. Only when the user allowed agent control in the plugin and asked for this change or let you iterate."
+    )]
+    fn live_apply_changes(&self, Parameters(a): Parameters<ApplyArgs>) -> CallToolResult {
+        let changes = match changes_of(a.changes) {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        if a.rationale.trim().is_empty() {
+            return fail("a rationale is required");
+        }
+        let kind = format!("{:?}", a.rationale_kind).to_lowercase();
+        self.with_live(|c| {
+            let applied = c.apply(changes, mastering_protocol::bridge::Author::Agent)?;
+            Ok(json!({ "applied": applied, "rationale": a.rationale, "rationale_kind": kind }))
+        })
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "Meters of the plugin in the host since the last call: momentary, short-term and integrated loudness, true peak, limiter gain reduction, correlation, whether the transport plays.",
+        annotations(read_only_hint = true)
+    )]
+    fn live_get_meters(&self) -> CallToolResult {
+        self.with_live(crate::live::LiveClient::meters)
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "Analyze the last seconds the host played through the plugin (output by default, or input), with the same measurements and observations as analyze_audio. Recording starts at live_connect: if less was recorded, it waits while the host plays (up to the seconds asked). Ask the user to play the passage.",
+        annotations(read_only_hint = true)
+    )]
+    fn live_analyze(&self, Parameters(a): Parameters<LiveAnalyzeArgs>) -> CallToolResult {
+        use mastering_protocol::bridge::Tap;
+        let tap = match a.tap.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None | Some("output") => Tap::Output,
+            Some("input") => Tap::Input,
+            Some(t) => return fail(format!("tap \"{t}\": \"output\" or \"input\"")),
+        };
+        let seconds = a.seconds.unwrap_or(20.0);
+        let sections = a.sections.unwrap_or(false);
+        self.with_live(|c| {
+            let (path, _) = c.capture(tap, seconds)?;
+            let (audio, sr, _) = mastering_renderer::read_wav_channels(&path).map_err(|e| {
+                crate::live::LiveError::Protocol(format!("{}: {e}", path.display()))
+            })?;
+            let report = mastering_analysis::analyze(&audio.left, &audio.right, sr);
+            Ok(json!({
+                "tap": if tap == Tap::Output { "output" } else { "input" },
+                "seconds": seconds,
+                "sample_rate": sr,
+                "analysis": analysis_json(&report, sections),
+                "observations": observe(&report, None),
+            }))
+        })
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "Copy the plugin's current settings into the open session (logged with the rationale), to render and compare them offline."
+    )]
+    fn live_pull_to_session(&self, Parameters(a): Parameters<LiveSyncArgs>) -> CallToolResult {
+        let live = {
+            let mut guard = self
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match guard.as_mut().map(crate::live::LiveClient::state) {
+                None => return fail("not connected to a plugin: call live_connect first"),
+                Some(Err(e)) => return fail(e.to_string()),
+                Some(Ok(s)) => s,
+            }
+        };
+        let why = Rationale::new(a.rationale_kind.into(), a.rationale);
+        self.with(|s| {
+            let changes: Vec<ParamChange> = api::diff(s.state(), &live)
+                .iter()
+                .map(|c| ParamChange::new(c.key, c.new))
+                .collect();
+            if changes.is_empty() {
+                return Ok(json!({ "applied": [], "note": "the session already has the plugin's settings" }));
+            }
+            let applied = s.apply(&changes, Some(why), Author::Agent).map_err(|e| agent_error(&e))?;
+            Ok(json!({ "applied": applied }))
+        })
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "Send the open session's settings to the plugin in the host (only the differences travel). Needs agent control on in the plugin; the user hears the result at once."
+    )]
+    fn live_push_session(&self, Parameters(a): Parameters<LiveSyncArgs>) -> CallToolResult {
+        if a.rationale.trim().is_empty() {
+            return fail("a rationale is required");
+        }
+        let state = {
+            let guard = self
+                .session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match guard.as_ref() {
+                None => {
+                    return fail("no session open: call open_session (or resume_session) first");
+                }
+                Some(s) => *s.state(),
+            }
+        };
+        self.with_live(|c| {
+            let applied = c.set_state(&state, mastering_protocol::bridge::Author::Agent)?;
+            Ok(json!({ "applied": applied, "rationale": a.rationale }))
         })
     }
 
