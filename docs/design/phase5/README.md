@@ -20,7 +20,8 @@ Code : `crates/mastering-ui/src/mock5.rs` (maquette seule ; branchée en
   niveaux et réglages mais ne peut rien changer.
 - **Une proposition est appliquée tout de suite pour être écoutée** :
   justification de l'agent, tableau avant → après, comparaison
-  Before/After (A/B), puis Keep ou Revert. L'historique liste les
+  Before/After (A/B), une case par modification pour en écarter
+  certaines (validé par Vincent le 29/10), puis Keep ou Revert. L'historique liste les
   propositions (gardée, annulée, en écoute) et les gestes de
   l'utilisateur.
 - **Référence** : fichier WAV, spectres superposés (mix plein, référence

@@ -393,8 +393,8 @@ fn ai_off(p: &Painter, r: Rect) {
         pw,
         "An MCP agent (Claude Code, or any MCP client running sonder-mcp) \
          listens to this instance, measures it and proposes settings. Each \
-         proposal is applied so you can hear it, with its reasons: keep it, \
-         revert it, or compare A/B with your settings.",
+         proposal is applied so you can hear it, with its reasons: keep it \
+         (all changes or some), revert it, or compare A/B with your settings.",
         size::BODY,
         color::TEXT_DIM,
     );
@@ -500,22 +500,27 @@ fn ai_proposal(p: &Painter, r: Rect) {
                 Stroke::new(1.0_f32, color::GRID),
             );
         }
-        p.circle_filled(pos2(table.left() + 16.0, ry), 4.0, *c);
+        // Each change can be left out: unticked, it is heard and kept
+        // without it.
+        let on = i != 2;
+        let dim = |c: Color32| if on { c } else { c.gamma_multiply(0.45) };
+        checkbox(p, pos2(table.left() + space::M, ry), "", on, AI);
+        p.circle_filled(pos2(table.left() + 46.0, ry), 4.0, dim(*c));
         text(
             p,
-            pos2(table.left() + 28.0, ry),
+            pos2(table.left() + 58.0, ry),
             Align2::LEFT_CENTER,
             m,
             size::LABEL,
-            color::TEXT_DIM,
+            dim(color::TEXT_DIM),
         );
         text(
             p,
-            pos2(table.left() + 100.0, ry),
+            pos2(table.left() + 128.0, ry),
             Align2::LEFT_CENTER,
             name,
             size::LABEL,
-            color::TEXT,
+            dim(color::TEXT),
         );
         value(
             p,
@@ -523,7 +528,7 @@ fn ai_proposal(p: &Painter, r: Rect) {
             Align2::RIGHT_CENTER,
             before,
             size::VALUE,
-            color::TEXT_FAINT,
+            dim(color::TEXT_FAINT),
         );
         text(
             p,
@@ -531,7 +536,7 @@ fn ai_proposal(p: &Painter, r: Rect) {
             Align2::CENTER_CENTER,
             "→",
             size::BODY,
-            color::TEXT_FAINT,
+            dim(color::TEXT_FAINT),
         );
         value(
             p,
@@ -539,16 +544,24 @@ fn ai_proposal(p: &Painter, r: Rect) {
             Align2::RIGHT_CENTER,
             after,
             size::VALUE,
-            AI,
+            if on { AI } else { color::TEXT_FAINT },
         );
     }
+    value(
+        p,
+        pos2(table.left(), table.bottom() + 14.0),
+        Align2::LEFT_CENTER,
+        "3 of 4 changes on",
+        size::CAPTION - 1.0,
+        color::TEXT_FAINT,
+    );
 
     // Actions: A/B, revert, keep.
     let by = r.bottom() - space::L - 20.0;
     let ab = Rect::from_min_size(pos2(x0, by - 17.0), vec2(170.0, 34.0));
     segmented(p, ab, &["Before", "After"], 1, AI);
     let keep = Rect::from_min_size(pos2(x1 - 110.0, by - 17.0), vec2(110.0, 34.0));
-    button(p, keep, "Keep", true, AI);
+    button(p, keep, "Keep 3", true, AI);
     let revert = Rect::from_min_size(
         pos2(keep.left() - space::S - 100.0, by - 17.0),
         vec2(100.0, 34.0),
