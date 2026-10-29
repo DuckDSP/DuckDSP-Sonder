@@ -98,9 +98,12 @@ impl ReferenceLink for RefLink {
     }
     fn choose_file(&self) {
         let bridge = self.0.clone();
-        crate::reference::choose_audio_file(move |path| {
-            let rate = bridge.sample_rate();
-            bridge.reference.load_in_background(path, rate);
+        crate::reference::choose_audio_file(move |chosen| match chosen {
+            Ok(path) => {
+                let rate = bridge.sample_rate();
+                bridge.reference.load_in_background(path, rate);
+            }
+            Err(e) => bridge.reference.fail(e),
         });
     }
     fn unload(&self) {

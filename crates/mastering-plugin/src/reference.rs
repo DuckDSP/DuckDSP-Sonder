@@ -262,6 +262,12 @@ impl RefShared {
             });
     }
 
+    /// Shows `message` as the panel's error (a file that could not be
+    /// chosen).
+    pub fn fail(&self, message: String) {
+        *lock(&self.status) = RefStatus::Failed(message);
+    }
+
     pub fn unload(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         *lock(&self.current) = None;
@@ -346,32 +352,48 @@ impl RefPlayer {
     }
 }
 
-/// Asks the user for an audio file with the system's open panel; `then`
-/// gets the path when one is chosen. macOS only, on the main thread (the
-/// editor's): the panel is modal while it shows. A dialog started from a
-/// helper process (`osascript`) cannot show from the AU hosting service.
-pub fn choose_audio_file(then: impl FnOnce(PathBuf)) {
+/// Asks the user for an audio file; `then` gets the path when one is
+/// chosen, or the error. macOS: Finder shows its "choose file" dialog,
+/// asked over Apple Events from a thread. The AU hosting service, where
+/// the plugin runs, can neither show a dialog of its own (an `osascript`
+/// child exits at once) nor give a panel it opens the user's clicks.
+pub fn choose_audio_file(then: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
     #[cfg(target_os = "macos")]
     {
-        use objc2::MainThreadMarker;
-        use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
-        use objc2_foundation::NSString;
-
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        let panel = NSOpenPanel::openPanel(mtm);
-        panel.setCanChooseFiles(true);
-        panel.setCanChooseDirectories(false);
-        panel.setAllowsMultipleSelection(false);
-        panel.setMessage(Some(&NSString::from_str(
-            "Reference track (WAV, AIFF, FLAC, MP3, M4A)",
-        )));
-        if panel.runModal() == NSModalResponseOK
-            && let Some(path) = panel.URL().and_then(|u| u.path())
-        {
-            then(PathBuf::from(path.to_string()));
-        }
+        let _ = std::thread::Builder::new()
+            .name("sonder-reference-dialog".into())
+            .spawn(move || {
+                let out = std::process::Command::new("/usr/bin/osascript")
+                    .args([
+                        "-e",
+                        "tell application \"Finder\"",
+                        "-e",
+                        "activate",
+                        "-e",
+                        "set f to choose file with prompt \"Reference track (WAV, AIFF, FLAC, MP3, M4A)\"",
+                        "-e",
+                        "end tell",
+                        "-e",
+                        "POSIX path of f",
+                    ])
+                    .output();
+                match out {
+                    Ok(o) if o.status.success() => {
+                        let path = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+                        if !path.is_empty() {
+                            then(Ok(PathBuf::from(path)));
+                        }
+                    }
+                    Ok(o) => {
+                        let err = String::from_utf8_lossy(&o.stderr).trim().to_owned();
+                        // -128: the user cancelled.
+                        if !err.contains("-128") {
+                            then(Err(format!("file dialog: {err}")));
+                        }
+                    }
+                    Err(e) => then(Err(format!("file dialog: {e}"))),
+                }
+            });
     }
     #[cfg(not(target_os = "macos"))]
     {
