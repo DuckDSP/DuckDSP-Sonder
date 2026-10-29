@@ -485,7 +485,7 @@ pub fn format_value(spec: &ParamSpec, plain: f64) -> String {
             Unit::Milliseconds => format!("{plain:.1} ms"),
             Unit::Ratio => format!("{plain:.2}:1"),
             Unit::Percent => format!("{plain:.0} %"),
-            Unit::None => format!("{plain}"),
+            Unit::None => format!("{plain:.2}"),
         },
     }
 }
