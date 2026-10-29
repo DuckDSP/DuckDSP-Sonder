@@ -1,0 +1,17 @@
+{
+  "schema_version": 4,
+  "name": "Wide & Solid",
+  "author": "DuckDSP",
+  "description": "Imager: lows in mono below 120 Hz, the highs a little wider. Check the correlation meter and the mono sum before keeping it.",
+  "params": {
+    "imager.bypass": 0,
+    "imager.mono_bass": 1,
+    "imager.mono_freq_hz": 120,
+    "imager.band1.width_pct": 100,
+    "imager.band2.width_pct": 100,
+    "imager.band3.width_pct": 115,
+    "imager.band4.width_pct": 125,
+    "limiter.bypass": 0,
+    "limiter.ceiling_db": -1
+  }
+}

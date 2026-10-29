@@ -286,6 +286,24 @@ fn a_generic_client_runs_a_whole_session() {
     let off = cmp["loudness_offset_db"].as_f64().unwrap();
     assert!((off - 3.0).abs() < 0.01, "{off}");
 
+    // References: the source itself and its render 3 dB louder. At equal
+    // loudness neither differs in balance; levels differ by 1.5 on average.
+    let (err, v) = c.call("analyze_reference", json!({}));
+    assert!(err && v.as_str().unwrap().contains("reference"), "{v}");
+    let rf = c.ok(
+        "analyze_reference",
+        json!({"path": wav, "paths": [r2["file"]]}),
+    );
+    assert_eq!(rf["references"].as_array().unwrap().len(), 2, "{rf}");
+    let i = rf["levels"]["integrated_lu"].as_f64().unwrap();
+    assert!((i - 1.5).abs() < 0.01, "{i}");
+    for b in rf["bands"].as_array().unwrap() {
+        let m = b["delta"]["mean"].as_f64().unwrap();
+        assert!(m.abs() < 0.01, "{b}");
+    }
+    assert!(rf["observations"].as_array().unwrap().is_empty(), "{rf}");
+    assert!(rf["note"].as_str().unwrap().contains("not as settings"));
+
     let back = c.ok("restore_snapshot", json!({"snapshot_id": 1}));
     assert_eq!(back["changes"].as_array().unwrap().len(), 1, "{back}");
     // Observations come with the analysis; a target adds its distance.

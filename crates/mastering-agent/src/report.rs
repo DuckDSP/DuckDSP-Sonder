@@ -97,6 +97,7 @@ pub(crate) fn markdown(s: &mut Session) -> Result<String, AgentError> {
             EventKind::Restore => format!("restored a snapshot ({} change(s))", e.changes.len()),
             EventKind::Render => "rendered".to_string(),
             EventKind::Compare => "compared".to_string(),
+            EventKind::Reference => "compared with reference(s)".to_string(),
             EventKind::Propose => "proposed changes".to_string(),
             EventKind::Reject => "rejected a proposal".to_string(),
             EventKind::Export => format!(

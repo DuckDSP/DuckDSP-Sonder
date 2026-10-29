@@ -1,0 +1,31 @@
+{
+  "schema_version": 4,
+  "name": "Multiband Sheen",
+  "author": "DuckDSP",
+  "description": "Three-band compression that holds the lows and smooths the mids, a touch of tape saturation above 5 kHz (20 % mix) and a -1 dBTP limiter.",
+  "params": {
+    "mb.bypass": 0,
+    "mb.band_count": 0,
+    "mb.xover1_hz": 120,
+    "mb.xover2_hz": 2500,
+    "mb.band1.threshold_db": -22,
+    "mb.band1.ratio": 2.5,
+    "mb.band1.attack_ms": 20,
+    "mb.band1.release_ms": 200,
+    "mb.band2.threshold_db": -24,
+    "mb.band2.ratio": 1.8,
+    "mb.band2.attack_ms": 10,
+    "mb.band2.release_ms": 150,
+    "mb.band3.threshold_db": -26,
+    "mb.band3.ratio": 1.6,
+    "mb.band3.attack_ms": 5,
+    "mb.band3.release_ms": 100,
+    "exciter.bypass": 0,
+    "exciter.character": 0,
+    "exciter.drive_db": 6,
+    "exciter.tone_hz": 5000,
+    "exciter.mix_pct": 20,
+    "limiter.bypass": 0,
+    "limiter.ceiling_db": -1
+  }
+}

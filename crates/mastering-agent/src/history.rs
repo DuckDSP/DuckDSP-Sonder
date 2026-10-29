@@ -58,6 +58,8 @@ pub enum EventKind {
     Restore,
     Render,
     Compare,
+    /// Compared the source with reference tracks.
+    Reference,
     Propose,
     Reject,
     Revert,

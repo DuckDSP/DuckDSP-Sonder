@@ -1,4 +1,4 @@
-//! sonder-measure IN.wav [--json] [--dual-mono] [--full]
+//! sonder-measure IN.wav [--json] [--dual-mono] [--full] [--reference REF.wav]...
 //!
 //! Measurement report of IN (ADR 0004 §3.3): integrated loudness, loudness
 //! range, maximum momentary and short-term loudness (BS.1770-4, EBU R128),
@@ -12,18 +12,26 @@
 //! report under `levels`, plus the average spectrum, band energies, stereo
 //! image and 3 s sections. A mono file is then analyzed as it plays on a
 //! stereo bus.
+//!
+//! --reference REF.wav (repeatable) prints, as JSON, IN compared with the
+//! references at equal loudness (phase 4 É11): deltas reference − IN of
+//! the levels, spectrum, bands, stereo image and sections, averaged over
+//! the references with their spread.
 
 use std::process::ExitCode;
 
+use mastering_analysis::compare_reference;
 use mastering_renderer::{Report, analyze, measure_file, read_wav_channels};
 
-const USAGE: &str = "usage: sonder-measure IN.wav [--json] [--dual-mono] [--full]";
+const USAGE: &str =
+    "usage: sonder-measure IN.wav [--json] [--dual-mono] [--full] [--reference REF.wav]...";
 
 struct Args {
     input: String,
     json: bool,
     dual_mono: bool,
     full: bool,
+    references: Vec<String>,
 }
 
 fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -31,8 +39,11 @@ fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut json = false;
     let mut dual_mono = false;
     let mut full = false;
-    for a in it {
+    let mut references = Vec::new();
+    let mut it = it;
+    while let Some(a) = it.next() {
         match a.as_str() {
+            "--reference" => references.push(it.next().ok_or("--reference needs a file")?),
             "--json" => json = true,
             "--dual-mono" => dual_mono = true,
             "--full" => full = true,
@@ -49,6 +60,7 @@ fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
         json,
         dual_mono,
         full,
+        references,
     })
 }
 
@@ -107,6 +119,17 @@ fn text(r: &Report) -> String {
 fn run(args: &Args) -> Result<(), String> {
     let (audio, sr, channels) =
         read_wav_channels(&args.input).map_err(|e| format!("{}: {e}", args.input))?;
+    if !args.references.is_empty() {
+        let mut refs = Vec::new();
+        for r in &args.references {
+            let (a, sr, _) = read_wav_channels(r).map_err(|e| format!("{r}: {e}"))?;
+            refs.push(analyze(&a, sr));
+        }
+        let c = compare_reference(&analyze(&audio, sr), &refs);
+        let json = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?;
+        println!("{json}");
+        return Ok(());
+    }
     if args.full {
         let json = serde_json::to_string_pretty(&analyze(&audio, sr)).map_err(|e| e.to_string())?;
         println!("{json}");

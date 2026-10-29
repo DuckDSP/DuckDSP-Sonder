@@ -399,3 +399,65 @@ fn limited_render_is_aligned_with_the_input() {
     assert_eq!(out.left.len(), 5_000);
     assert_eq!(out.left[1_234], 0.25);
 }
+
+/// Every factory preset of the editor renders with the CLI (phase 4
+/// É11); the ones using the advanced modules really switch them on and
+/// stay under their -1 dBTP ceiling.
+#[test]
+fn cli_renders_every_factory_preset() {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mastering-ui/factory-presets");
+    let in_path = tmp("factory-in.wav");
+    let input = signal(48_000);
+    write_wav_f32(&in_path, &input, 48_000).unwrap();
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    assert!(files.len() >= 8, "{files:?}");
+    for file in files {
+        let stem = file.file_stem().unwrap().to_string_lossy().to_string();
+        let out_path = tmp(&format!("factory-{stem}.wav"));
+        let st = Command::new(env!("CARGO_BIN_EXE_sonder-render"))
+            .arg(&in_path)
+            .arg(&out_path)
+            .arg("--state")
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(st.success(), "{stem}");
+        let out = read_wav(&out_path).unwrap().0;
+        assert!(
+            out.left.iter().chain(&out.right).all(|v| v.is_finite()),
+            "{stem}"
+        );
+        let preset =
+            mastering_protocol::Preset::from_json(&std::fs::read_to_string(&file).unwrap())
+                .unwrap()
+                .preset;
+        let is = |key: &str, v: f64| {
+            let id = ParamId::all().find(|id| id.spec().key == key).unwrap();
+            preset.state.get(id) == v
+        };
+        let advanced = [
+            ("dyneq.band1.enabled", 1.0),
+            ("mb.bypass", 0.0),
+            ("imager.bypass", 0.0),
+            ("exciter.bypass", 0.0),
+        ];
+        if stem.as_str() >= "06" {
+            assert!(
+                advanced.iter().any(|&(k, v)| is(k, v)),
+                "{stem} uses no advanced module"
+            );
+            let peak = out
+                .left
+                .iter()
+                .chain(&out.right)
+                .fold(0f32, |m, v| m.max(v.abs()));
+            assert!(peak <= 10f32.powf(-1.0 / 20.0) + 1e-4, "{stem}: {peak}");
+            assert_ne!(out, input, "{stem}");
+        }
+    }
+}

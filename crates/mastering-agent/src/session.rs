@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use mastering_analysis::ReferenceComparison;
 use mastering_analysis::full::AnalysisReport;
 use mastering_protocol::{
     AppliedChange, EngineState, ParamChange, ParamId, Preset, apply_changes, diff,
@@ -1057,6 +1058,38 @@ impl Session {
             "same_range": c.same_range,
         });
         self.log(author, EventKind::Compare, &[], None, Some(detail))?;
+        Ok(c)
+    }
+
+    /// Compare the whole source with the reference WAV files (see
+    /// [`ReferenceComparison`]), and log it. References may have any
+    /// rate; a mono one is analyzed as it plays on a stereo bus.
+    ///
+    /// # Errors
+    /// No reference; unreadable reference; I/O.
+    pub fn compare_reference(
+        &mut self,
+        paths: &[PathBuf],
+        author: Author,
+    ) -> Result<ReferenceComparison, AgentError> {
+        if paths.is_empty() {
+            return Err(AgentError::Invalid("give at least one reference".into()));
+        }
+        let mut refs = Vec::with_capacity(paths.len());
+        for p in paths {
+            let (audio, sr, _) = read_wav_channels(p).map_err(|e| AgentError::Audio {
+                path: p.clone(),
+                error: e.to_string(),
+            })?;
+            refs.push(mastering_analysis::analyze(&audio.left, &audio.right, sr));
+        }
+        let source = self.analyze(RenderRef::Source)?;
+        let c = mastering_analysis::compare_reference(source, &refs);
+        let detail = serde_json::json!({
+            "references": paths,
+            "integrated_lu": c.levels.integrated_lu,
+        });
+        self.log(author, EventKind::Reference, &[], None, Some(detail))?;
         Ok(c)
     }
 
