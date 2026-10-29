@@ -510,10 +510,36 @@ fn ai_panel_captures() {
             &[],
         ),
     ];
+    // A long proposal: the reasons and changes scroll.
+    let long = vec![entry(
+        4,
+        EntryStatus::Listening,
+        "Measured on 20 s played, compared with the reference at equal loudness: the \
+         reference has 3 to 5 dB less between 2.9 and 6.5 kHz, 4 to 8 dB more between 90 \
+         and 140 Hz, a wider side above 8 kHz and a lower crest factor. Band 4 moves to \
+         4 kHz and cuts, band 3 moves down and lifts, band 5 opens the top. (measurement)",
+        &[
+            ParamChange::new("eq.band4.freq_hz", 4000.0),
+            ParamChange::new("eq.band4.gain_db", -2.5),
+            ParamChange::new("eq.band4.q", 0.7),
+            ParamChange::new("eq.band3.freq_hz", 110.0),
+            ParamChange::new("eq.band3.gain_db", 2.5),
+            ParamChange::new("eq.band3.q", 0.8),
+            ParamChange::new("eq.band5.freq_hz", 340.0),
+            ParamChange::new("eq.band5.gain_db", -2.0),
+            ParamChange::new("comp.ratio", 2.0),
+            ParamChange::new("limiter.ceiling_db", -1.2),
+        ],
+        &[],
+    )];
     let dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/phase5/editor");
     let write = std::env::var_os("SONDER_WRITE_CAPTURES").is_some();
-    for (slug, on) in [("ai-off", false), ("ai-proposal", true)] {
+    for (slug, on, history) in [
+        ("ai-off", false, &history),
+        ("ai-proposal", true, &history),
+        ("ai-long", true, &long),
+    ] {
         let link = Arc::new(Link(Mutex::new(on), history.clone()));
         for zoom in [1.0, 2.0] {
             let values = Values(RefCell::new(EngineState::default()));

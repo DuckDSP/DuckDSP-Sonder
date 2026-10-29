@@ -67,6 +67,9 @@ pub(crate) struct AiState {
     /// Proposal currently heard as "before" (its old values).
     pub before: Option<u64>,
     pub rects: AiRects,
+    /// Scroll of the proposal's reasons and changes, in points, and the
+    /// proposal it belongs to.
+    pub scroll: (u64, f32),
 }
 
 /// The proposal waiting for the user's decision, if any.
@@ -289,17 +292,14 @@ fn side_column(
         p.circle_stroke(dot, 4.0, Stroke::new(1.2_f32, color::TEXT_FAINT));
     }
     let (name, detail) = match &client {
-        Some((n, secs)) => (
-            n.clone(),
-            format!("connected {} · recording what plays", ago(*secs)),
-        ),
+        Some((n, secs)) => (n.clone(), format!("connected {} · recording", ago(*secs))),
         None => ("No agent".to_owned(), "waiting on the bridge".to_owned()),
     };
     text(
         p,
         pos2(x0 + 18.0, y),
         Align2::LEFT_CENTER,
-        &name,
+        &fit_label(p, &name, x1 - x0 - 18.0),
         size::BODY,
         color::TEXT,
     );
@@ -308,7 +308,7 @@ fn side_column(
         p,
         pos2(x0 + 18.0, y),
         Align2::LEFT_CENTER,
-        &detail,
+        &fit_label(p, &detail, x1 - x0 - 18.0),
         size::CAPTION - 1.0,
         color::TEXT_FAINT,
     );
@@ -623,35 +623,37 @@ fn proposal(
         color::AI,
     );
 
-    // The changes go at the bottom of the room the reasons leave.
+    // Reasons, then every change, in one area that scrolls when they do
+    // not fit.
     y += 22.0;
     let actions_h = 34.0 + 30.0;
     let row_h = 30.0;
-    let room = r.bottom() - actions_h - space::L - y;
+    let view = Rect::from_min_max(pos2(x0, y), pos2(x1, r.bottom() - actions_h - 26.0));
+    let bar_w = 10.0;
     let reasons = e.rationale.as_deref().unwrap_or("No reasons given.");
-    let max_rows = ((room - 70.0) / row_h).floor().max(1.0) as usize;
-    let rows = e.changes.len().min(max_rows);
-    let table_h = row_h * rows as f32 + 8.0;
+    if st.ai.scroll.0 != e.id {
+        st.ai.scroll = (e.id, 0.0);
+    }
+    let scroll = st.ai.scroll.1;
+    let clip = p.with_clip_rect(view);
+    let w = x1 - x0 - bar_w - space::S;
     let rr = paragraph(
-        &p.with_clip_rect(Rect::from_min_max(
-            pos2(x0, y),
-            pos2(x1, r.bottom() - actions_h - table_h - 36.0),
-        )),
-        pos2(x0, y),
-        x1 - x0,
+        &clip,
+        pos2(x0, y - scroll),
+        w,
         reasons,
         size::BODY,
         color::TEXT_DIM,
     );
-    y = rr.bottom().min(r.bottom() - actions_h - table_h - 36.0) + space::L;
-
-    let table = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, table_h));
-    well(p, table);
+    let table_h = row_h * e.changes.len() as f32 + 8.0;
+    let table = Rect::from_min_size(pos2(x0, rr.bottom() + space::L), vec2(w, table_h));
+    let content_h = table.bottom() - (y - scroll);
+    well(&clip, table);
     let mut toggled = None;
-    for (i, c) in e.changes.iter().take(rows).enumerate() {
+    for (i, c) in e.changes.iter().enumerate() {
         let ry = table.top() + 19.0 + i as f32 * row_h;
         if i > 0 {
-            p.line_segment(
+            clip.line_segment(
                 [
                     pos2(table.left() + space::M, ry - 15.0),
                     pos2(table.right() - space::M, ry - 15.0),
@@ -660,23 +662,31 @@ fn proposal(
             );
         }
         let dim = |col: egui::Color32| if c.on { col } else { col.gamma_multiply(0.45) };
-        let cb = checkbox(p, pos2(table.left() + space::M, ry), "", c.on, color::AI);
+        let cb = checkbox(
+            &clip,
+            pos2(table.left() + space::M, ry),
+            "",
+            c.on,
+            color::AI,
+        );
         let hit = cb.expand2(vec2(4.0, 6.0));
-        st.ai.rects.changes.push(hit);
-        if ui
-            .interact(
-                hit,
-                ui.id().with(("sonder-ai-change", e.id, i)),
-                Sense::click(),
-            )
-            .clicked()
-        {
-            toggled = Some(i);
+        if view.contains_rect(hit) {
+            st.ai.rects.changes.push(hit);
+            if ui
+                .interact(
+                    hit,
+                    ui.id().with(("sonder-ai-change", e.id, i)),
+                    Sense::click(),
+                )
+                .clicked()
+            {
+                toggled = Some(i);
+            }
         }
         let ((m, mc), name) = label(&c.change.key);
-        p.circle_filled(pos2(table.left() + 46.0, ry), 4.0, dim(mc));
+        clip.circle_filled(pos2(table.left() + 46.0, ry), 4.0, dim(mc));
         text(
-            p,
+            &clip,
             pos2(table.left() + 58.0, ry),
             Align2::LEFT_CENTER,
             m,
@@ -687,7 +697,7 @@ fn proposal(
         let before_x = table.right() - space::M - after_w - 34.0;
         let name_room = before_x - 110.0 - (table.left() + 128.0);
         text(
-            p,
+            &clip,
             pos2(table.left() + 128.0, ry),
             Align2::LEFT_CENTER,
             &fit_label(p, name, name_room),
@@ -695,15 +705,15 @@ fn proposal(
             dim(color::TEXT),
         );
         value(
-            p,
+            &clip,
             pos2(before_x, ry),
             Align2::RIGHT_CENTER,
-            &c.change.old_text,
+            &fit_label(p, &c.change.old_text, 100.0),
             size::VALUE,
             dim(color::TEXT_FAINT),
         );
         text(
-            p,
+            &clip,
             pos2(before_x + 18.0, ry),
             Align2::CENTER_CENTER,
             "→",
@@ -711,25 +721,63 @@ fn proposal(
             dim(color::TEXT_FAINT),
         );
         value(
-            p,
+            &clip,
             pos2(table.right() - space::M, ry),
             Align2::RIGHT_CENTER,
-            &c.change.new_text,
+            &fit_label(p, &c.change.new_text, after_w - 6.0),
             size::VALUE,
             if c.on { color::AI } else { color::TEXT_FAINT },
         );
     }
+    // Wheel over the area, or drag of the bar.
+    let max = (content_h - view.height()).max(0.0);
+    let mut next = scroll;
+    if max > 0.0 {
+        if ui.rect_contains_pointer(view) {
+            next -= ui.input(|i| i.smooth_scroll_delta.y);
+        }
+        let track = Rect::from_min_max(
+            pos2(x1 - bar_w + 3.0, view.top()),
+            pos2(x1 - 3.0, view.bottom()),
+        );
+        let thumb_h = (track.height() * view.height() / content_h).max(24.0);
+        let thumb = Rect::from_min_size(
+            pos2(
+                track.left(),
+                track.top() + (track.height() - thumb_h) * (scroll / max),
+            ),
+            vec2(track.width(), thumb_h),
+        );
+        let drag = ui.interact(
+            track,
+            ui.id().with(("sonder-ai-scroll", e.id)),
+            Sense::drag(),
+        );
+        next += drag.drag_delta().y * max / (track.height() - thumb_h).max(1.0);
+        rounded(p, track, 2, color::WELL, color::WELL);
+        rounded(
+            p,
+            thumb,
+            2,
+            if drag.hovered() || drag.dragged() {
+                color::TEXT_DIM
+            } else {
+                color::TEXT_FAINT
+            },
+            color::BORDER,
+        );
+    }
+    st.ai.scroll.1 = next.clamp(0.0, max);
+    if (st.ai.scroll.1 - scroll).abs() > f32::EPSILON {
+        ui.ctx().request_repaint();
+    }
     let kept = e.changes.iter().filter(|c| c.on).count();
-    let hidden = e.changes.len() - rows;
     value(
         p,
-        pos2(table.left(), table.bottom() + 14.0),
+        pos2(x0, view.bottom() + 13.0),
         Align2::LEFT_CENTER,
-        &if hidden > 0 {
-            format!(
-                "{kept} of {} changes on ({hidden} more not shown)",
-                e.changes.len()
-            )
+        &if max > 0.0 {
+            format!("{kept} of {} changes on · scroll for more", e.changes.len())
         } else {
             format!("{kept} of {} changes on", e.changes.len())
         },
