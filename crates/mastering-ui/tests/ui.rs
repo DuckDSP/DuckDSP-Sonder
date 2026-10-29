@@ -1651,3 +1651,64 @@ fn band_edges_and_scope_points() {
     let p = scope_points(&[1.0, 1.0, 0.0], &[1.0, -1.0, 0.0], c, 50.0);
     assert_eq!(p, vec![pos2(100.0, 50.0), pos2(150.0, 100.0), c]);
 }
+
+// --- É10: exciter page --------------------------------------------------
+
+#[test]
+fn exciter_selectors_and_tone_handle_are_host_gestures() {
+    use mastering_protocol::{ExciterCharacter, ExciterField};
+    use mastering_ui::{exciter_settings, xover_grip};
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.st.page = Page::Exciter;
+    h.idle(&host, 2);
+    // Hard clip: last quarter of the character selector.
+    let ch = h.st.exciter_switch_rect(0);
+    let c = ParamId::exciter(ExciterField::Character);
+    host.clear();
+    h.click(&host, pos2(ch.right() - 10.0, ch.center().y));
+    assert_eq!(
+        host.calls(),
+        vec![Call::Begin(c), Call::Set(c, 3.0), Call::End(c)]
+    );
+    assert_eq!(
+        exciter_settings(&host).character,
+        ExciterCharacter::HardClip
+    );
+    // 1x: first third of the oversampling selector.
+    let os = h.st.exciter_switch_rect(1);
+    let o = ParamId::exciter(ExciterField::Oversampling);
+    h.click(&host, pos2(os.left() + 10.0, os.center().y));
+    assert_eq!(host.get_plain(o), 0.0);
+    // The tone handle drags the tone, one gesture.
+    let map = h.map();
+    let t = ParamId::exciter(ExciterField::Tone);
+    let grip = xover_grip(&map, exciter_settings(&host).tone_hz);
+    host.clear();
+    h.drag(&host, grip.center(), pos2(map.x(6_000.0), grip.center().y));
+    let calls = host.calls();
+    assert_eq!(calls.first(), Some(&Call::Begin(t)));
+    assert_eq!(calls.last(), Some(&Call::End(t)));
+    assert!(
+        (host.get_plain(t) / 6_000.0 - 1.0).abs() < 0.03,
+        "{}",
+        host.get_plain(t)
+    );
+}
+
+#[test]
+fn transfer_curve_keeps_small_signals_and_saturates_large_ones() {
+    use mastering_protocol::ExciterCharacter;
+    use mastering_ui::saturated;
+    for c in [
+        ExciterCharacter::Tape,
+        ExciterCharacter::WarmClip,
+        ExciterCharacter::HardClip,
+    ] {
+        // Odd curves: symmetric, monotonic, below the input at full scale.
+        let y = saturated(c, 12.0, 1.0);
+        assert!((saturated(c, 12.0, -1.0) + y).abs() < 1e-9, "{c:?}");
+        assert!(y < 1.0 && y > 0.0, "{c:?}: {y}");
+        assert!(saturated(c, 12.0, 0.5) <= y + 1e-12);
+    }
+}

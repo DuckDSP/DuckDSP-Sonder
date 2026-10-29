@@ -761,18 +761,7 @@ fn editor(
         Page::Limiter => crate::lim_view::page(ui, p, r, title_y, params, analysis, st),
         Page::Multiband => crate::multiband_view::page(ui, p, r, title_y, params, analysis, st),
         Page::Imager => crate::imager_view::page(ui, p, r, title_y, params, analysis, st),
-        Page::Exciter => {
-            // Panel of the next step (É10): the module already runs,
-            // with its card's bypass.
-            text(
-                p,
-                body.center(),
-                Align2::CENTER_CENTER,
-                "This module's panel comes in a later build. It runs with its current settings.",
-                size::BODY,
-                color::TEXT_FAINT,
-            );
-        }
+        Page::Exciter => crate::exciter_view::page(ui, p, r, title_y, params, analysis, st),
     }
 }
 

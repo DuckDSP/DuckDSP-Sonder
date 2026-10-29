@@ -14,6 +14,7 @@ mod comp_view;
 mod controls;
 mod dyn_eq_view;
 mod eq_view;
+mod exciter_view;
 mod imager_view;
 mod lim_view;
 pub mod mock;
@@ -34,6 +35,7 @@ pub use analysis::{
 pub use comp_view::{CURVE_HI_DB, CURVE_LO_DB, settings as comp_settings, transfer_points};
 pub use dyn_eq_view::{DYN_COLORS, dyn_hit_test, handle_position, live_gain_db, read_dyn_band};
 pub use eq_view::{NodeHit, hit_test, node_position};
+pub use exciter_view::{exciter_settings, saturated};
 pub use imager_view::{imager_settings, scope_points};
 pub use lim_view::CEILING_NOTE;
 pub use multiband_view::{MB_COLORS, band_edges, mb_settings, xover_grip};
@@ -146,6 +148,8 @@ pub struct UiState {
     pub(crate) mb_count: egui::Rect,
     /// Multiband solo and bypass tags of each band, last frame.
     pub(crate) mb_tags: [[egui::Rect; 2]; mastering_protocol::MB_BANDS],
+    /// Exciter character (0) and oversampling (1) selectors, last frame.
+    pub(crate) ex_switches: [egui::Rect; 2],
     /// Imager mono-bass switch, last frame.
     pub(crate) im_mono: egui::Rect,
     /// Node being dragged on the graph.
@@ -259,6 +263,13 @@ impl UiState {
         self.mb_tags[b][k]
     }
 
+    /// Exciter page, last frame: the character (0) and oversampling (1)
+    /// selectors.
+    #[must_use]
+    pub fn exciter_switch_rect(&self, k: usize) -> egui::Rect {
+        self.ex_switches[k]
+    }
+
     /// Imager mono-bass switch of the last frame.
     #[must_use]
     pub fn imager_mono_rect(&self) -> egui::Rect {
@@ -344,6 +355,7 @@ impl Default for UiState {
             mb_count: egui::Rect::NOTHING,
             mb_tags: [[egui::Rect::NOTHING; 2]; mastering_protocol::MB_BANDS],
             im_mono: egui::Rect::NOTHING,
+            ex_switches: [egui::Rect::NOTHING; 2],
             dyn_band: 0,
             dyn_drag: None,
             dyn_chips: [egui::Rect::NOTHING; mastering_protocol::DYN_EQ_BAND_COUNT],
