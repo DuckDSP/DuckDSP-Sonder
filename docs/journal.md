@@ -365,3 +365,4 @@
   - `sonder-measure IN.wav --reference REF.wav [--reference …]` imprime la comparaison en JSON.
   - Presets d'usine : De-ess & Tame (EQ dynamique, sibilance et bas-médiums), Wide & Solid (imager, basses mono sous 120 Hz), Multiband Sheen (multibande 3 bandes et exciter Tape à 20 %), plafond −1 dBTP.
   - Tests : référence = source → écarts nuls ; source +6 dB → écarts spectraux nuls après égalisation ; moyenne et écart sur deux références ; scénario MCP stdio (outil listé, appel sans référence refusé, deux références) ; `sonder-measure --reference` ; chaque preset d'usine rendu par `sonder-render`, les nouveaux sous −1 dBFS et utilisant un module avancé ; presets relus par l'éditeur et générés pour les hôtes.
+- É12 : validation Mac et rapport `docs/validation/phase4-report.md` (projet de phase 3 rouvert bit-exact dans Logic, preset agent tous modules bit-exact, auval strict, 20 instances, hashes macOS des 35 nouveaux cas). Phase 4 terminée.
