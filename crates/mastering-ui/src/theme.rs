@@ -42,6 +42,11 @@ pub mod color {
     pub const LIMITER: Color32 = Color32::from_rgb(0xF2, 0x4E, 0x6E);
     /// Side response of the EQ graph (mid/side bands).
     pub const SIDE: Color32 = Color32::from_rgb(0xB4, 0x8C, 0xFF);
+    /// Phase 4 module accents (ADR 0006, É7 mock).
+    pub const DYN_EQ: Color32 = Color32::from_rgb(0x2C, 0xD5, 0xE8);
+    pub const MULTIBAND: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x3D);
+    pub const IMAGER: Color32 = SIDE;
+    pub const EXCITER: Color32 = Color32::from_rgb(0xC3, 0xE0, 0x5A);
 
     /// Meters: under −6 dBFS, up to the ceiling, over it.
     pub const METER_OK: Color32 = Color32::from_rgb(0x2E, 0xD3, 0x8C);

@@ -15,6 +15,7 @@ mod controls;
 mod eq_view;
 mod lim_view;
 pub mod mock;
+pub mod mock4;
 mod paint;
 mod panels;
 pub mod presets;
