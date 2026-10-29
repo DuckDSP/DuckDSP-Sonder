@@ -538,3 +538,79 @@ fn ai_panel_captures() {
         }
     }
 }
+
+/// The reference panel (É8), empty and loaded, written next to the AI
+/// panel's captures.
+#[test]
+fn reference_panel_captures() {
+    use std::sync::Arc;
+
+    use mastering_ui::{RefStatus, RefSummary, ReferenceHandle, ReferenceLink};
+
+    struct Link(Option<Arc<RefSummary>>);
+    impl ReferenceLink for Link {
+        fn reference(&self) -> Option<Arc<RefSummary>> {
+            self.0.clone()
+        }
+        fn status(&self) -> RefStatus {
+            RefStatus::Idle
+        }
+        fn choose_file(&self) {}
+        fn unload(&self) {}
+        fn listening(&self) -> bool {
+            false
+        }
+        fn set_listening(&self, _: bool) {}
+        fn set_gain_db(&self, _: f32) {}
+        fn shared(&self) -> bool {
+            true
+        }
+        fn set_shared(&self, _: bool) {}
+    }
+
+    let freqs: Vec<f32> = (0..96)
+        .map(|i| 20.0 * 1000f32.powf(i as f32 / 95.0))
+        .collect();
+    let summary = RefSummary {
+        name: "Reference master".into(),
+        duration_s: 214.0,
+        file_rate: 44_100.0,
+        integrated_lufs: Some(-9.0),
+        loudness_range_lu: Some(5.2),
+        true_peak_dbtp: Some(-0.8),
+        plr_db: Some(8.2),
+        correlation: Some(0.82),
+        spectrum_db: freqs
+            .iter()
+            .map(|f| -28.0 - 4.5 * (f / 100.0).log2().max(0.0) + 2.0 * (f / 3000.0).ln().cos())
+            .collect(),
+        freqs,
+    };
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/phase5/editor");
+    let write = std::env::var_os("SONDER_WRITE_CAPTURES").is_some();
+    for (slug, loaded) in [("ref-empty", None), ("ref-loaded", Some(Arc::new(summary)))] {
+        let link = Arc::new(Link(loaded));
+        for zoom in [1.0, 2.0] {
+            let values = Values(RefCell::new(EngineState::default()));
+            let mut st = UiState::default();
+            st.reference = Some(ReferenceHandle(link.clone()));
+            st.ref_open = true;
+            let view = AnalysisView::default();
+            let c = raster::render_window(
+                &themed_ctx(),
+                BASE_W as f32 * zoom,
+                BASE_H as f32 * zoom,
+                4,
+                color::BG,
+                |ui| mastering_ui::draw(ui, &values, &view, &mut st),
+            );
+            assert_eq!(c.width, (BASE_W as f32 * zoom).round() as usize);
+            if write {
+                std::fs::create_dir_all(&dir).unwrap();
+                let name = format!("{slug}-{:.0}.png", zoom * 100.0);
+                raster::write_png(&c, &dir.join(name)).unwrap();
+            }
+        }
+    }
+}

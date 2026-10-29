@@ -21,6 +21,7 @@ pub mod halfband;
 pub mod imager;
 pub mod limiter;
 pub mod multiband;
+pub mod resample;
 pub mod smoother;
 pub mod true_peak;
 mod true_peak_x8;

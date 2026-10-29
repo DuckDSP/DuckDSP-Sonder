@@ -1066,6 +1066,38 @@ mod realtime {
         });
     }
 
+    /// The reference player (É8): a track handed over and listened to,
+    /// crossfaded in, all on the audio thread without allocating.
+    #[test]
+    fn reference_listening_allocates_nothing() {
+        let path = std::env::temp_dir().join(format!("sonder-rt-ref-{}.wav", std::process::id()));
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..88_200i32 {
+            w.write_sample(((i % 200) * 100 - 10_000) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+        truce_test::assert_realtime_clean(|| {
+            driver!(Plugin)
+                .sample_rate(SR)
+                .channels(2)
+                .block_size(256)
+                .duration(Duration::from_secs_f64(8192.0 / SR))
+                .input(InputSource::Constant(0.25))
+                .setup(move |p, _| {
+                    let r = &p.params().bridge.reference;
+                    r.load_now(&path, SR).unwrap();
+                    r.set_listening(true);
+                })
+                .run()
+        });
+    }
+
     /// The migration path (ADR 0004 §3.1, amendment É2): a phase 1
     /// state loaded, its reset and the replay of automation received in
     /// the first block all run on the audio thread without allocating

@@ -120,35 +120,71 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
         );
     }
 
-    // AI panel (ADR 0007 É7), set apart from the global controls.
+    // AI and reference panels (ADR 0007 É7, É8), set apart from the
+    // global controls.
+    let rule_x = bypass_r.left() - space::L;
+    if st.agent.is_some() || st.reference.is_some() {
+        p.line_segment(
+            [pos2(rule_x, y - 14.0), pos2(rule_x, y + 14.0)],
+            Stroke::new(1.0_f32, color::GRID_STRONG),
+        );
+    }
+    let mut right = rule_x - space::L;
     if st.agent.is_some() {
-        ai_button(ui, p, bypass_r.left() - space::L, y, st);
+        right = ai_button(ui, p, right, y, st) - space::S;
+    }
+    if st.reference.is_some() {
+        ref_button(ui, p, right, y, st);
+    }
+}
+
+/// Header REF button ending at `right`: opens the reference panel; lit
+/// while the reference plays in place of the mix.
+fn ref_button(ui: &mut egui::Ui, p: &Painter, right: f32, y: f32, st: &mut UiState) {
+    let Some(link) = st.reference.clone() else {
+        return;
+    };
+    let h = 34.0;
+    let r = Rect::from_min_size(pos2(right - 60.0, y - h / 2.0), vec2(60.0, h));
+    st.ref_button = r;
+    let resp = ui
+        .interact(r, ui.id().with("sonder-ref"), Sense::click())
+        .on_hover_text("Reference track: compare and listen at equal loudness");
+    if resp.clicked() {
+        st.ref_open = !st.ref_open;
+        st.ai_open = false;
+    }
+    pill(p, r, "REF", st.ref_open, color::REF);
+    if link.0.listening() && link.0.reference().is_some() {
+        // Listening to the reference, not the mix: say so everywhere.
+        p.rect_stroke(
+            r.expand(2.0),
+            radius::CONTROL + 2,
+            Stroke::new(1.5_f32, color::METER_HOT),
+            egui::StrokeKind::Outside,
+        );
     }
 }
 
 /// Header AI button ending at `right`: opens the panel in place of the
 /// module. Its dot is lit while an agent is connected; a badge shows a
-/// proposal waiting while the panel is closed.
-fn ai_button(ui: &mut egui::Ui, p: &Painter, right: f32, y: f32, st: &mut UiState) {
+/// proposal waiting while the panel is closed. Returns its left edge.
+fn ai_button(ui: &mut egui::Ui, p: &Painter, right: f32, y: f32, st: &mut UiState) -> f32 {
     let Some(link) = st.agent.clone() else {
-        return;
+        return right;
     };
-    let rule_x = right;
-    p.line_segment(
-        [pos2(rule_x, y - 14.0), pos2(rule_x, y + 14.0)],
-        Stroke::new(1.0_f32, color::GRID_STRONG),
-    );
     let h = 34.0;
-    let r = Rect::from_min_size(pos2(rule_x - space::L - 64.0, y - h / 2.0), vec2(64.0, h));
+    let r = Rect::from_min_size(pos2(right - 56.0, y - h / 2.0), vec2(56.0, h));
     st.ai_button = r;
     let resp = ui
         .interact(r, ui.id().with("sonder-ai"), Sense::click())
         .on_hover_text("Intelligent mastering: an MCP agent proposes, you listen and decide");
     if resp.clicked() {
         st.ai_open = !st.ai_open;
+        st.ref_open = false;
     }
     pill(p, r, "   AI", st.ai_open, color::AI);
-    let dot = pos2(r.left() + 17.0, y);
+    let dot = pos2(r.left() + 15.0, y);
     if link.0.client().is_some() {
         glow(p, dot, 3.5, color::AI);
         p.circle_filled(dot, 3.5, color::AI);
@@ -160,6 +196,7 @@ fn ai_button(ui: &mut egui::Ui, p: &Painter, right: f32, y: f32, st: &mut UiStat
         p.circle_filled(b, 7.5, color::AI);
         text(p, b, Align2::CENTER_CENTER, "1", 11.0, color::BG);
     }
+    r.left()
 }
 
 /// Preset browser: previous, name (opens the menu), next. Loading a
@@ -173,7 +210,7 @@ fn preset_browser(
 ) {
     let y = r.center().y;
     // Left enough to leave room for the AI button (phase 5).
-    let full = Rect::from_center_size(pos2(r.center().x - 156.0, y), vec2(220.0, 34.0));
+    let full = Rect::from_center_size(pos2(r.center().x - 200.0, y), vec2(220.0, 34.0));
     let prev = Rect::from_min_size(full.min, vec2(34.0, full.height()));
     let next = Rect::from_min_size(pos2(full.right() - 34.0, full.top()), prev.size());
     let name = Rect::from_min_max(
@@ -311,7 +348,7 @@ fn ab_and_undo(
         x = b.right() + space::S;
         b
     };
-    let (copy, undo, redo) = (next(52.0), next(56.0), next(56.0));
+    let (copy, undo, redo) = (next(52.0), next(48.0), next(48.0));
     st.header_buttons = [ab, copy, undo, redo];
 
     let id = ui.id().with("sonder-ab");
@@ -625,6 +662,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
         } else if resp.clicked() {
             st.page = page;
             st.ai_open = false;
+            st.ref_open = false;
         }
         if resp.dragged()
             && let (Some(now), Some(from)) = (
@@ -664,7 +702,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
             page,
             slot < CHAIN_SLOTS,
             params,
-            !st.ai_open && st.page == page,
+            !st.ai_open && !st.ref_open && st.page == page,
         );
     }
     if let (Some((slot, dx)), Some(to)) = (dragged, target) {
@@ -689,7 +727,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
             pages[slot],
             true,
             params,
-            !st.ai_open && st.page == pages[slot],
+            !st.ai_open && !st.ref_open && st.page == pages[slot],
         );
     }
 }
@@ -800,6 +838,10 @@ fn editor(
 ) {
     if st.ai_open {
         crate::ai_view::page(ui, p, r, params, st);
+        return;
+    }
+    if st.ref_open {
+        crate::ref_view::page(ui, p, r, analysis, st);
         return;
     }
     let title_y = editor_title(p, r, st.page.title(), st.page.accent());

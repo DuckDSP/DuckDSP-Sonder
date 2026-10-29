@@ -100,6 +100,15 @@ pub enum RequestBody {
     /// What happened to the changes: the agent's proposals and what the
     /// user did with them (kept, reverted, some changes left out).
     GetHistory,
+    /// The reference track loaded in the editor, if the user shared it
+    /// with the agent (É8).
+    GetReference,
+    /// Loads a reference track (a WAV path on this machine) into the
+    /// editor, shared with the agent; `None` unloads it. Answers once
+    /// loaded and measured.
+    SetReference {
+        path: Option<String>,
+    },
     /// Writes the last `seconds` of audio to a float WAV in the bridge
     /// folder and returns its path.
     Capture {
@@ -148,6 +157,23 @@ pub enum ResponseBody {
         /// Newest first.
         entries: Vec<HistoryEntry>,
     },
+    Reference {
+        reference: Option<ReferenceInfo>,
+    },
+}
+
+/// A reference track in the editor (É8), as the agent sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReferenceInfo {
+    /// WAV file, to analyze in full (`analyze_reference`).
+    pub path: String,
+    pub name: String,
+    pub duration_s: f64,
+    /// Rate of the file (the plugin converts it to the host's).
+    pub sample_rate: f64,
+    pub integrated_lufs: Option<f64>,
+    /// The user is listening to it instead of the mix.
+    pub listening: bool,
 }
 
 /// Where a set of changes stands (É7). An agent's proposal is applied at
@@ -329,6 +355,10 @@ mod tests {
             },
             RequestBody::GetMeters,
             RequestBody::GetHistory,
+            RequestBody::GetReference,
+            RequestBody::SetReference {
+                path: Some("/tmp/ref.wav".into()),
+            },
             RequestBody::Capture {
                 tap: Tap::Output,
                 seconds: 10.0,
@@ -417,6 +447,16 @@ mod tests {
                         .collect(),
                     age_seconds: 1.5,
                 }],
+            }),
+            Outcome::Ok(ResponseBody::Reference {
+                reference: Some(ReferenceInfo {
+                    path: "/tmp/ref.wav".into(),
+                    name: "ref".into(),
+                    duration_s: 212.5,
+                    sample_rate: 44_100.0,
+                    integrated_lufs: Some(-8.9),
+                    listening: false,
+                }),
             }),
             Outcome::Err(BridgeError::UnsupportedProtocol { supported: 1 }),
             Outcome::Err(BridgeError::CaptureUnavailable {

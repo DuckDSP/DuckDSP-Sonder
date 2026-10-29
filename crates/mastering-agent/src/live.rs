@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use mastering_protocol::bridge::{
     Author, BRIDGE_PROTOCOL_VERSION, BridgeError, Change, HistoryEntry, InstanceInfo, LiveMeters,
-    Outcome, Request, RequestBody, Response, ResponseBody, Tap, decode_state, encode_state,
-    from_line, to_line,
+    Outcome, ReferenceInfo, Request, RequestBody, Response, ResponseBody, Tap, decode_state,
+    encode_state, from_line, to_line,
 };
 use mastering_protocol::{EngineState, ParamChange};
 
@@ -239,6 +239,31 @@ impl LiveClient {
     pub fn history(&mut self) -> Result<Vec<HistoryEntry>, LiveError> {
         match self.call(RequestBody::GetHistory)? {
             ResponseBody::History { entries } => Ok(entries),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// The reference track the user shared with the agent, if any.
+    ///
+    /// # Errors
+    /// I/O.
+    pub fn reference(&mut self) -> Result<Option<ReferenceInfo>, LiveError> {
+        match self.call(RequestBody::GetReference)? {
+            ResponseBody::Reference { reference } => Ok(reference),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Loads a WAV file as the instance's reference (`None`: unloads it).
+    ///
+    /// # Errors
+    /// I/O, or a file the plugin cannot read.
+    pub fn set_reference(
+        &mut self,
+        path: Option<String>,
+    ) -> Result<Option<ReferenceInfo>, LiveError> {
+        match self.call(RequestBody::SetReference { path })? {
+            ResponseBody::Reference { reference } => Ok(reference),
             other => Err(unexpected(&other)),
         }
     }

@@ -1,0 +1,432 @@
+//! Reference track (phase 5, ADR 0007 É8).
+//!
+//! The editor (or the agent, over the bridge) loads a WAV file: decoded,
+//! converted to the host's rate and measured on a background thread,
+//! then handed to the audio thread through a wait-free queue. The audio
+//! thread plays it in place of the mix while the user listens to it
+//! (crossfaded, at the gain the editor sets: the mix's loudness by
+//! default) and hands the track it lets go back through a second queue,
+//! so it never frees memory. Nothing here locks on the audio thread.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crossbeam_queue::ArrayQueue;
+use mastering_ui::{RefStatus, RefSummary};
+
+/// Crossfade between the mix and the reference, seconds.
+pub const CROSSFADE_S: f64 = 0.02;
+
+/// A reference as the audio thread plays it.
+#[derive(Debug)]
+pub struct RefTrack {
+    pub path: PathBuf,
+    /// Rate of `left` / `right` (the host's when loaded).
+    pub rate: f64,
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+    pub summary: Arc<RefSummary>,
+}
+
+/// Decodes `path` (WAV: 16/24/32-bit integer or 32-bit float; mono is
+/// doubled, channels past two ignored), measures it at its own rate and
+/// converts it to `rate` (its own when 0).
+///
+/// # Errors
+/// Unreadable or unsupported file, or too short to measure.
+pub fn load_track(path: &Path, rate: f64) -> Result<RefTrack, String> {
+    let mut reader =
+        hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let spec = reader.spec();
+    let channels = usize::from(spec.channels.max(1));
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader
+            .samples::<f32>()
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?,
+        hound::SampleFormat::Int => {
+            #[allow(clippy::cast_precision_loss)]
+            let scale = 1.0 / (1u64 << (spec.bits_per_sample.clamp(1, 32) - 1)) as f32;
+            reader
+                .samples::<i32>()
+                .map(|s| s.map(|v| v as f32 * scale))
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?
+        }
+    };
+    let frames = samples.len() / channels;
+    let file_rate = f64::from(spec.sample_rate);
+    let left: Vec<f32> = (0..frames).map(|i| samples[i * channels]).collect();
+    let right: Vec<f32> = if channels > 1 {
+        (0..frames).map(|i| samples[i * channels + 1]).collect()
+    } else {
+        left.clone()
+    };
+    drop(samples);
+    let (freqs, spectrum_db) =
+        mastering_analysis::spectrum::average_spectrum(&left, &right, file_rate)
+            .ok_or_else(|| "the file is too short to measure".to_owned())?;
+    let report = mastering_analysis::analyze(&left, &right, file_rate);
+    let lv = &report.levels;
+    let summary = RefSummary {
+        name: path.file_stem().map_or_else(
+            || path.display().to_string(),
+            |s| s.to_string_lossy().into_owned(),
+        ),
+        #[allow(clippy::cast_precision_loss)]
+        duration_s: frames as f64 / file_rate,
+        file_rate,
+        integrated_lufs: lv.integrated_lufs,
+        loudness_range_lu: Some(lv.loudness_range_lu),
+        true_peak_dbtp: lv.max_true_peak_dbtp,
+        plr_db: lv.plr_db,
+        correlation: report.stereo.correlation,
+        freqs,
+        spectrum_db,
+    };
+    let rate = if rate > 0.0 { rate } else { file_rate };
+    let resample = |x: &[f32]| mastering_dsp::resample::resample(x, file_rate, rate);
+    Ok(RefTrack {
+        path: path.to_path_buf(),
+        rate,
+        left: resample(&left),
+        right: resample(&right),
+        summary: Arc::new(summary),
+    })
+}
+
+/// Shared between the editor, the bridge threads and the audio thread.
+#[derive(Debug)]
+pub struct RefShared {
+    /// The track loaded, for the editor and the bridge.
+    current: Mutex<Option<Arc<RefTrack>>>,
+    status: Mutex<RefStatus>,
+    /// Loads asked for; a load still running when a newer one starts is
+    /// dropped when it ends.
+    generation: AtomicU64,
+    /// Tracks for the audio thread (`None`: unload), and the ones it let
+    /// go, freed here.
+    to_audio: ArrayQueue<Option<Arc<RefTrack>>>,
+    trash: ArrayQueue<Arc<RefTrack>>,
+    listen: AtomicBool,
+    /// Linear gain (f32 bits).
+    gain: AtomicU32,
+    shared: AtomicBool,
+}
+
+impl Default for RefShared {
+    fn default() -> Self {
+        Self {
+            current: Mutex::new(None),
+            status: Mutex::new(RefStatus::Idle),
+            generation: AtomicU64::new(0),
+            // The audio thread holds one track and pops every block: a
+            // handful in flight is plenty, and the trash can always take
+            // what it lets go (see `hand_over`).
+            to_audio: ArrayQueue::new(4),
+            trash: ArrayQueue::new(8),
+            listen: AtomicBool::new(false),
+            gain: AtomicU32::new(1.0f32.to_bits()),
+            shared: AtomicBool::new(false),
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl RefShared {
+    // ---- editor and bridge --------------------------------------------
+
+    pub fn current(&self) -> Option<Arc<RefTrack>> {
+        lock(&self.current).clone()
+    }
+
+    pub fn status(&self) -> RefStatus {
+        lock(&self.status).clone()
+    }
+
+    pub fn listening(&self) -> bool {
+        self.listen.load(Ordering::Relaxed)
+    }
+
+    pub fn set_listening(&self, on: bool) {
+        self.listen.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_gain_db(&self, db: f32) {
+        let g = 10f32.powf(db.clamp(-60.0, 40.0) / 20.0);
+        self.gain.store(g.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.gain.load(Ordering::Relaxed))
+    }
+
+    pub fn shared(&self) -> bool {
+        self.shared.load(Ordering::Relaxed)
+    }
+
+    pub fn set_shared(&self, on: bool) {
+        self.shared.store(on, Ordering::Relaxed);
+    }
+
+    /// Frees what the audio thread let go, then gives it `track`.
+    fn hand_over(&self, track: Option<Arc<RefTrack>>) {
+        while self.trash.pop().is_some() {}
+        // Full only if the audio thread stopped popping (no processing):
+        // the oldest waiting track is dropped here instead.
+        let mut item = track;
+        while let Err(back) = self.to_audio.push(item) {
+            item = back;
+            drop(self.to_audio.pop());
+        }
+    }
+
+    /// Loads `path` on this thread, converted to `rate`, and makes it the
+    /// reference. Ignored (an older load) when another started since.
+    ///
+    /// # Errors
+    /// What [`load_track`] reports; the status says it too.
+    pub fn load_now(&self, path: &Path, rate: f64) -> Result<Arc<RefTrack>, String> {
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        *lock(&self.status) = RefStatus::Loading(name);
+        let result = load_track(path, rate).map(Arc::new);
+        if self.generation.load(Ordering::Acquire) != generation {
+            return result;
+        }
+        match &result {
+            Ok(track) => {
+                *lock(&self.current) = Some(track.clone());
+                self.hand_over(Some(track.clone()));
+                *lock(&self.status) = RefStatus::Idle;
+            }
+            Err(e) => *lock(&self.status) = RefStatus::Failed(e.clone()),
+        }
+        result
+    }
+
+    /// [`load_now`](Self::load_now) on a background thread.
+    pub fn load_in_background(self: &Arc<Self>, path: PathBuf, rate: f64) {
+        let me = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("sonder-reference".into())
+            .spawn(move || {
+                let _ = me.load_now(&path, rate);
+            });
+    }
+
+    pub fn unload(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        *lock(&self.current) = None;
+        *lock(&self.status) = RefStatus::Idle;
+        self.listen.store(false, Ordering::Relaxed);
+        self.hand_over(None);
+    }
+
+    /// Reloads the track at the host's rate when it changed since the
+    /// load (the editor calls this each frame; cheap otherwise).
+    pub fn follow_rate(self: &Arc<Self>, rate: f64) {
+        // Frees what the audio thread let go since the last load.
+        while self.trash.pop().is_some() {}
+        if rate <= 0.0 || matches!(self.status(), RefStatus::Loading(_)) {
+            return;
+        }
+        if let Some(t) = self.current()
+            && (t.rate - rate).abs() > 0.5
+        {
+            self.load_in_background(t.path.clone(), rate);
+        }
+    }
+}
+
+/// The audio thread's side: the track it plays, where, and how far the
+/// crossfade is.
+#[derive(Debug, Default)]
+pub struct RefPlayer {
+    track: Option<Arc<RefTrack>>,
+    pos: usize,
+    /// 0 = mix, 1 = reference.
+    mix: f32,
+}
+
+impl RefPlayer {
+    /// Replaces the mix in `l` / `r` by the reference while the user
+    /// listens to it (crossfaded). The reference advances only while the
+    /// transport plays, and is silent when it stops. Real-time safe: queue
+    /// pops and pushes, no allocation, no free.
+    pub fn process(&mut self, s: &RefShared, l: &mut [f32], r: &mut [f32], playing: bool, sr: f64) {
+        while let Some(next) = s.to_audio.pop() {
+            if let Some(old) = std::mem::replace(&mut self.track, next) {
+                // Room is certain: the trash is emptied before each hand
+                // over, and at most `to_audio`'s capacity plus one
+                // tracks are let go in between.
+                let _ = s.trash.push(old);
+            }
+            self.pos = 0;
+        }
+        let target = if s.listening() && self.track.is_some() {
+            1.0
+        } else {
+            0.0
+        };
+        if self.mix == 0.0 && target == 0.0 {
+            return;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let step = (1.0 / (CROSSFADE_S * sr.max(1.0))) as f32;
+        let g = s.gain();
+        let (rl, rr): (&[f32], &[f32]) = match &self.track {
+            Some(t) => (&t.left, &t.right),
+            None => (&[], &[]),
+        };
+        let len = rl.len().min(rr.len());
+        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+            self.mix = if target > self.mix {
+                (self.mix + step).min(target)
+            } else {
+                (self.mix - step).max(target)
+            };
+            let (x, y) = if playing && len > 0 {
+                let i = self.pos % len;
+                self.pos = (i + 1) % len;
+                (rl[i] * g, rr[i] * g)
+            } else {
+                (0.0, 0.0)
+            };
+            *a += self.mix * (x - *a);
+            *b += self.mix * (y - *b);
+        }
+    }
+}
+
+/// Asks the user for a WAV file with the system dialog, off the calling
+/// thread; `then` gets the path when one is chosen. macOS: `osascript`
+/// (no window of our own, no main-thread constraint). Elsewhere: nothing.
+pub fn choose_wav(then: impl FnOnce(PathBuf) + Send + 'static) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::thread::Builder::new()
+            .name("sonder-reference-dialog".into())
+            .spawn(move || {
+                let script = "POSIX path of (choose file with prompt \"Reference track (WAV)\" \
+                              of type {\"com.microsoft.waveform-audio\", \"public.wav\"})";
+                if let Ok(out) = std::process::Command::new("/usr/bin/osascript")
+                    .args(["-e", script])
+                    .output()
+                    && out.status.success()
+                {
+                    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                    if !path.is_empty() {
+                        then(PathBuf::from(path));
+                    }
+                }
+            });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = then;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav(dir: &Path, rate: u32, secs: f64, amp: f32) -> PathBuf {
+        let path = dir.join(format!("ref-{rate}.wav"));
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let n = (secs * f64::from(rate)) as usize;
+        for i in 0..n {
+            #[allow(clippy::cast_precision_loss)]
+            let x = amp * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin();
+            w.write_sample(x).unwrap();
+            w.write_sample(x).unwrap();
+        }
+        w.finalize().unwrap();
+        path
+    }
+
+    fn dir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sonder-ref-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn load_converts_rate_and_measures() {
+        let s = RefShared::default();
+        let t = s
+            .load_now(&wav(&dir(), 44_100, 3.0, 0.5), 48_000.0)
+            .unwrap();
+        assert!((t.rate - 48_000.0).abs() < 1e-9);
+        assert!(
+            (t.left.len() as f64 - 144_000.0).abs() < 50.0,
+            "{}",
+            t.left.len()
+        );
+        assert!((t.summary.file_rate - 44_100.0).abs() < 1e-9);
+        assert!((t.summary.duration_s - 3.0).abs() < 1e-3);
+        assert!(t.summary.integrated_lufs.is_some_and(f64::is_finite));
+        assert!(matches!(s.status(), RefStatus::Idle));
+        assert!(s.current().is_some());
+        let bad = s.load_now(Path::new("/nonexistent.wav"), 48_000.0);
+        assert!(bad.is_err());
+        assert!(matches!(s.status(), RefStatus::Failed(_)));
+    }
+
+    #[test]
+    fn player_crossfades_to_reference_and_back() {
+        let sr = 48_000.0;
+        let s = RefShared::default();
+        s.load_now(&wav(&dir(), 48_000, 1.0, 0.5), sr).unwrap();
+        let mut p = RefPlayer::default();
+        let block = |p: &mut RefPlayer, playing| {
+            let (mut l, mut r) = (vec![0.1f32; 512], vec![0.1f32; 512]);
+            p.process(&s, &mut l, &mut r, playing, sr);
+            (l, r)
+        };
+        // Not listening: the mix passes untouched.
+        let (l, _) = block(&mut p, true);
+        assert!(l.iter().all(|&x| x == 0.1));
+        s.set_listening(true);
+        s.set_gain_db(-6.0);
+        for _ in 0..4 {
+            block(&mut p, true);
+        }
+        // After the crossfade the output is the reference at the gain.
+        let (l, r) = block(&mut p, true);
+        let peak = l.iter().fold(0f32, |m, x| m.max(x.abs()));
+        assert!((peak - 0.5 * 10f32.powf(-0.3)).abs() < 0.02, "{peak}");
+        assert_eq!(l, r);
+        // Transport stopped: silence, not the mix.
+        let (l, _) = block(&mut p, false);
+        assert!(l.iter().all(|&x| x == 0.0));
+        s.set_listening(false);
+        for _ in 0..4 {
+            block(&mut p, true);
+        }
+        let (l, _) = block(&mut p, true);
+        assert!(l.iter().all(|&x| x == 0.1));
+        // Unloading while listening falls back to the mix too.
+        s.set_listening(true);
+        s.unload();
+        assert!(!s.listening());
+        for _ in 0..4 {
+            block(&mut p, true);
+        }
+        assert!(block(&mut p, true).0.iter().all(|&x| x == 0.1));
+    }
+}

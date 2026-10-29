@@ -96,7 +96,7 @@ fn tmp(tag: &str) -> PathBuf {
 }
 
 /// ADR 0005 §4.4 as built, sorted.
-const TOOLS: [&str; 32] = [
+const TOOLS: [&str; 34] = [
     "analyze_audio",
     "analyze_reference",
     "apply_parameter_changes",
@@ -116,9 +116,11 @@ const TOOLS: [&str; 32] = [
     "live_get_history",
     "live_get_meters",
     "live_get_parameters",
+    "live_get_reference",
     "live_list_instances",
     "live_pull_to_session",
     "live_push_session",
+    "live_set_reference",
     "measure_render",
     "open_session",
     "propose_changes",
