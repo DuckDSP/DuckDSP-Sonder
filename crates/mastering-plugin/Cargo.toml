@@ -18,6 +18,8 @@ vst3 = ["dep:truce-vst3", "truce/vst3"]
 au = ["dep:truce-au"]
 # Counts allocations on the audio thread in tests.
 rt-paranoid = ["truce/rt-paranoid"]
+# Phase 5 É1 spike: Unix socket listener (ADR 0007).
+bridge-spike = []
 
 [dependencies]
 mastering-protocol = { workspace = true }

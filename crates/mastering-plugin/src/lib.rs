@@ -22,6 +22,8 @@ use mastering_engine::Engine;
 use mastering_protocol::{EngineState, PARAM_SCHEMA_VERSION, ParamId};
 use truce::prelude::*;
 
+#[cfg(all(unix, feature = "bridge-spike"))]
+mod bridge_spike;
 mod editor;
 pub mod params;
 
@@ -95,6 +97,8 @@ impl PluginLogic for Sonder {
         state.needs_snap = true;
         state.sample_rate = config.sample_rate;
         params.analysis.sample_rate.store(config.sample_rate);
+        #[cfg(all(unix, feature = "bridge-spike"))]
+        bridge_spike::start();
     }
 
     fn process(

@@ -366,3 +366,9 @@
   - Presets d'usine : De-ess & Tame (EQ dynamique, sibilance et bas-médiums), Wide & Solid (imager, basses mono sous 120 Hz), Multiband Sheen (multibande 3 bandes et exciter Tape à 20 %), plafond −1 dBTP.
   - Tests : référence = source → écarts nuls ; source +6 dB → écarts spectraux nuls après égalisation ; moyenne et écart sur deux références ; scénario MCP stdio (outil listé, appel sans référence refusé, deux références) ; `sonder-measure --reference` ; chaque preset d'usine rendu par `sonder-render`, les nouveaux sous −1 dBFS et utilisant un module avancé ; presets relus par l'éditeur et générés pour les hôtes.
 - É12 : validation Mac et rapport `docs/validation/phase4-report.md` (projet de phase 3 rouvert bit-exact dans Logic, preset agent tous modules bit-exact, auval strict, 20 instances, hashes macOS des 35 nouveaux cas). Phase 4 terminée.
+
+## 2026-10-29 — Phase 5 É1 : faisabilité de la passerelle (Mac, Logic)
+- AU de test (`--features bridge-spike`, commit 0a3bccd), auval OK. Projet Sondar_Test_IA_Master2 rouvert dans Logic.
+- Socket Unix créé dans le vrai dossier `~/Library/Application Support/DuckDSP/Sonder/bridge/` (pas de redirection de sandbox, rien sous `~/Library/Containers`), et `nc -U` reçoit la réponse.
+- Le processus qui ouvre le socket est **AUHostingServiceXPC_arrow** (Logic charge l'AU hors de son processus), pas Logic. Conséquence : plusieurs instances partagent un pid, donc la passerelle nomme les sockets par identifiant d'instance, pas par pid.
+- Décision (ADR 0007 §4 point 4) : **transport par socket Unix retenu** ; le repli par fichiers JSON est abandonné.

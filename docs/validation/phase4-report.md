@@ -31,8 +31,11 @@ Vincent's Mac (Apple Silicon, Logic Pro).
   compressor, limiter at −1 dBTP): agent float export = `sonder-render`
   bit-exact; Logic bounce = agent export, bit-exact over the bounced range
   (threshold −120 dBFS; phase 3 had a −135 dBFS residual).
-- 20 instances with that preset playing: busiest core about 3–4 % on
-  Logic's performance meter (read from the meter, not a measured figure).
+- CPU (corrected 29/10 by Vincent): the first reading had a single
+  instance on the master, not one per track. With one instance per track
+  plus the master, the preset playing, Logic's performance meter shows
+  the busiest thread at about 17 % and the others at about 5 % (read from
+  the meter, not a measured figure).
 - Editor frame cost on the Mac (release): 62–102 µs per page (multiband
   the highest, 0.6 % of a core at 60 fps).
 
