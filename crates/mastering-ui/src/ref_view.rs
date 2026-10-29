@@ -342,7 +342,7 @@ pub(crate) fn page(
             pos2(r.right() - space::L, ty + 22.0),
             Align2::RIGHT_CENTER,
             &note,
-            size::CAPTION - 1.0,
+            size::LABEL,
             c,
         );
     }
