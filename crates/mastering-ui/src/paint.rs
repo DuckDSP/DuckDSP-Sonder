@@ -4,6 +4,7 @@
 use egui::{Align2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 use crate::theme::{color, label_font, radius, size, space, value_font};
+use egui::FontId;
 
 pub(crate) fn text(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, c: Color32) -> Rect {
     p.text(pos, align, s, label_font(size), c)
@@ -428,4 +429,74 @@ pub(crate) fn meter_bar(p: &Painter, r: Rect, db: f32, hold: f32) {
         [pos2(inner.left(), hy), pos2(inner.right(), hy)],
         Stroke::new(2.0_f32, hc),
     );
+}
+
+/// Paragraph wrapped to `width`; returns its rect.
+pub(crate) fn paragraph(
+    p: &Painter,
+    pos: Pos2,
+    width: f32,
+    s: &str,
+    size: f32,
+    c: Color32,
+) -> Rect {
+    let font = FontId::new(size, label_font(size).family);
+    let mut job = egui::text::LayoutJob::simple(s.to_owned(), font, c, width);
+    job.wrap.max_width = width;
+    let g = p.layout_job(job);
+    let r = Rect::from_min_size(pos, g.size());
+    p.galley(pos, g, c);
+    r
+}
+
+/// Check box with its label.
+pub(crate) fn checkbox(p: &Painter, pos: Pos2, label: &str, on: bool, accent: Color32) -> Rect {
+    let b = Rect::from_center_size(pos + vec2(9.0, 0.0), vec2(18.0, 18.0));
+    if on {
+        rounded(p, b, 4, accent, accent);
+        p.add(Shape::line(
+            vec![
+                b.center() + vec2(-4.5, 0.0),
+                b.center() + vec2(-1.2, 3.5),
+                b.center() + vec2(4.8, -3.8),
+            ],
+            Stroke::new(2.0_f32, color::BG),
+        ));
+    } else {
+        rounded(p, b, 4, color::WELL, color::TEXT_FAINT);
+    }
+    let t = text(
+        p,
+        pos2(b.right() + space::S, pos.y),
+        Align2::LEFT_CENTER,
+        label,
+        size::BODY,
+        color::TEXT,
+    );
+    b.union(t)
+}
+
+/// Button: `primary` filled in the accent.
+pub(crate) fn button(p: &Painter, r: Rect, label: &str, primary: bool, accent: Color32) {
+    if primary {
+        rounded(p, r, radius::CONTROL, accent.gamma_multiply(0.9), accent);
+        text(
+            p,
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            size::BODY,
+            color::BG,
+        );
+    } else {
+        rounded(p, r, radius::CONTROL, color::RAISED, color::BORDER);
+        text(
+            p,
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            size::BODY,
+            color::TEXT,
+        );
+    }
 }

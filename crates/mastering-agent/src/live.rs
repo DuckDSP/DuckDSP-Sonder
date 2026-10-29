@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mastering_protocol::bridge::{
-    Author, BRIDGE_PROTOCOL_VERSION, BridgeError, Change, InstanceInfo, LiveMeters, Outcome,
-    Request, RequestBody, Response, ResponseBody, Tap, decode_state, encode_state, from_line,
-    to_line,
+    Author, BRIDGE_PROTOCOL_VERSION, BridgeError, Change, HistoryEntry, InstanceInfo, LiveMeters,
+    Outcome, Request, RequestBody, Response, ResponseBody, Tap, decode_state, encode_state,
+    from_line, to_line,
 };
 use mastering_protocol::{EngineState, ParamChange};
 
@@ -189,7 +189,8 @@ impl LiveClient {
         }
     }
 
-    /// Applies `changes` (all or nothing) as the given author.
+    /// Applies `changes` (all or nothing) as the given author; the
+    /// plugin shows `rationale` next to them.
     ///
     /// # Errors
     /// Agent control off; refused changes; I/O.
@@ -197,8 +198,13 @@ impl LiveClient {
         &mut self,
         changes: Vec<ParamChange>,
         author: Author,
+        rationale: Option<String>,
     ) -> Result<Vec<Change>, LiveError> {
-        match self.call(RequestBody::ApplyChanges { changes, author })? {
+        match self.call(RequestBody::ApplyChanges {
+            changes,
+            author,
+            rationale,
+        })? {
             ResponseBody::Applied { applied } => Ok(applied),
             other => Err(unexpected(&other)),
         }
@@ -213,12 +219,26 @@ impl LiveClient {
         &mut self,
         state: &EngineState,
         author: Author,
+        rationale: Option<String>,
     ) -> Result<Vec<Change>, LiveError> {
         match self.call(RequestBody::SetState {
             state: encode_state(state),
             author,
+            rationale,
         })? {
             ResponseBody::Applied { applied } => Ok(applied),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// The instance's journal, newest first: proposals and what the user
+    /// did with them.
+    ///
+    /// # Errors
+    /// I/O.
+    pub fn history(&mut self) -> Result<Vec<HistoryEntry>, LiveError> {
+        match self.call(RequestBody::GetHistory)? {
+            ResponseBody::History { entries } => Ok(entries),
             other => Err(unexpected(&other)),
         }
     }

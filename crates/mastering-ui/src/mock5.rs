@@ -10,20 +10,20 @@
 //! user keeps or reverts them, and compares with the settings before
 //! (A/B). Agent control is off by default (ADR 0007 §4.1).
 
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
 use crate::mock::MockLayout;
 use crate::mock4::{chain, freq_grid, meters, spectrum};
 use crate::paint::*;
 use crate::scale::{self, GraphMap};
-use crate::theme::{color, label_font, radius, size, space};
+use crate::theme::{color, radius, size, space};
 
 pub use crate::mock::{MOCK_H as MOCK5_H, MOCK_W as MOCK5_W};
 
 /// Accent of the AI section: soft mint, distinct from the modules.
-pub const AI: Color32 = Color32::from_rgb(0x5E, 0xE6, 0xB8);
+pub const AI: Color32 = color::AI;
 /// Accent of the reference: warm white, drawn over the live colours.
-pub const REF: Color32 = Color32::from_rgb(0xF2, 0xE6, 0xCF);
+pub const REF: Color32 = color::REF;
 
 /// What the editor area shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,69 +134,6 @@ fn header(p: &Painter, r: Rect, zoom: f32, page: Mock5Page) {
         let b = ai.right_top() + vec2(-3.0, 3.0);
         p.circle_filled(b, 7.5, AI);
         text(p, b, Align2::CENTER_CENTER, "1", 11.0, color::BG);
-    }
-}
-
-/// Paragraph wrapped to `width`; returns its rect.
-fn paragraph(p: &Painter, pos: Pos2, width: f32, s: &str, size: f32, c: Color32) -> Rect {
-    let font = FontId::new(size, label_font(size).family);
-    let mut job = egui::text::LayoutJob::simple(s.to_owned(), font, c, width);
-    job.wrap.max_width = width;
-    let g = p.layout_job(job);
-    let r = Rect::from_min_size(pos, g.size());
-    p.galley(pos, g, c);
-    r
-}
-
-/// Check box with its label.
-fn checkbox(p: &Painter, pos: Pos2, label: &str, on: bool, accent: Color32) -> Rect {
-    let b = Rect::from_center_size(pos + vec2(9.0, 0.0), vec2(18.0, 18.0));
-    if on {
-        rounded(p, b, 4, accent, accent);
-        p.add(Shape::line(
-            vec![
-                b.center() + vec2(-4.5, 0.0),
-                b.center() + vec2(-1.2, 3.5),
-                b.center() + vec2(4.8, -3.8),
-            ],
-            Stroke::new(2.0_f32, color::BG),
-        ));
-    } else {
-        rounded(p, b, 4, color::WELL, color::TEXT_FAINT);
-    }
-    let t = text(
-        p,
-        pos2(b.right() + space::S, pos.y),
-        Align2::LEFT_CENTER,
-        label,
-        size::BODY,
-        color::TEXT,
-    );
-    b.union(t)
-}
-
-/// Button: `primary` filled in the accent.
-fn button(p: &Painter, r: Rect, label: &str, primary: bool, accent: Color32) {
-    if primary {
-        rounded(p, r, radius::CONTROL, accent.gamma_multiply(0.9), accent);
-        text(
-            p,
-            r.center(),
-            Align2::CENTER_CENTER,
-            label,
-            size::BODY,
-            color::BG,
-        );
-    } else {
-        rounded(p, r, radius::CONTROL, color::RAISED, color::BORDER);
-        text(
-            p,
-            r.center(),
-            Align2::CENTER_CENTER,
-            label,
-            size::BODY,
-            color::TEXT,
-        );
     }
 }
 

@@ -58,7 +58,13 @@ Each Sonder open in a host announces itself in
 `~/Library/Application Support/DuckDSP/Sonder/bridge/`. The `live_*` tools
 reach it: `live_list_instances`, `live_connect`, `live_get_parameters`,
 `live_get_meters`, `live_analyze` (the last seconds played, output or
-input), `live_apply_changes`, `live_pull_to_session`, `live_push_session`.
+input), `live_apply_changes`, `live_get_history`, `live_pull_to_session`,
+`live_push_session`.
 Reading needs nothing; changing settings needs **Agent control** turned on
-in that plugin window (off by default, per instance). Optional argument:
-`--bridge-dir DIR` (or `$SONDER_BRIDGE_DIR`).
+in that plugin window (button **AI** in the header; off by default, saved
+with the project). Each `live_apply_changes` is a proposal: applied at once
+so you hear it, shown in the AI panel with the agent's rationale and every
+change before → after. Untick the changes you do not want, compare
+**Before / After**, then **Keep** or **Revert**; the agent reads your
+decision with `live_get_history`. Optional argument: `--bridge-dir DIR` (or
+`$SONDER_BRIDGE_DIR`).

@@ -1638,10 +1638,11 @@ pub struct SonderParams {
     #[skip]
     pub analysis: Arc<AnalysisShared>,
 
-    /// Logic bridge (ADR 0007): what the agent reads and the changes it
-    /// queued. Not a parameter, not saved.
-    #[skip]
-    pub bridge: Arc<crate::bridge::BridgeShared>,
+    /// Logic bridge (ADR 0007): what the agent reads, the changes it
+    /// queued and their journal. Not a parameter; saved only for the
+    /// user's agent control switch (É7).
+    #[persist = "bridge"]
+    pub bridge: crate::bridge::BridgeCell,
 
     /// This instance's bridge listener, started at the first `reset`
     /// (macOS only); dropped with the parameters.
@@ -1695,7 +1696,7 @@ impl SonderParams {
             let mut slot = self.bridge_server.lock().unwrap_or_else(|e| e.into_inner());
             if slot.is_none() {
                 if let Some(dir) = crate::bridge::bridge_root() {
-                    *slot = crate::bridge::Server::start(&dir, &self.bridge).ok();
+                    *slot = crate::bridge::Server::start(&dir, &self.bridge.0).ok();
                 }
             }
         }

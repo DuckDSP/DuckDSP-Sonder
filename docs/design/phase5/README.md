@@ -36,3 +36,10 @@ Code : `crates/mastering-ui/src/mock5.rs` (maquette seule ; branchée en
 | IA, pilotage coupé (défaut) | `ai-off-*.png` |
 | IA, proposition en écoute | `ai-proposal-*.png` |
 | Référence | `reference-*.png` |
+
+## Éditeur (É7)
+
+Le panneau IA est construit dans l'éditeur (`crates/mastering-ui/src/ai_view.rs`) ;
+captures de l'éditeur réel dans `editor/` (`ai-off-*`, `ai-proposal-*`), régénérées par
+le test `ai_panel_captures`. Pour faire de la place au bouton AI, le navigateur de
+presets de l'en-tête est un peu plus étroit (220 points) et décalé à gauche.

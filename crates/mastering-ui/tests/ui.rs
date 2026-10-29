@@ -1712,3 +1712,176 @@ fn transfer_curve_keeps_small_signals_and_saturates_large_ones() {
         assert!(saturated(c, 12.0, 0.5) <= y + 1e-12);
     }
 }
+
+// --- AI panel (ADR 0007 É7) ----------------------------------------------------
+
+mod ai {
+    use std::sync::{Arc, Mutex};
+
+    use mastering_protocol::bridge::{Author, Change, EntryChange, EntryStatus, HistoryEntry};
+    use mastering_protocol::{ParamChange, ParamId, apply_changes};
+    use mastering_ui::{AgentHandle, AgentLink};
+
+    use super::{Call, Harness, Host};
+
+    /// The plugin's journal, reduced to what the editor uses.
+    #[derive(Default)]
+    pub struct Link {
+        pub control: Mutex<bool>,
+        pub entries: Mutex<Vec<HistoryEntry>>,
+    }
+
+    impl AgentLink for Link {
+        fn agent_control(&self) -> bool {
+            *self.control.lock().unwrap()
+        }
+        fn set_agent_control(&self, on: bool) {
+            *self.control.lock().unwrap() = on;
+        }
+        fn client(&self) -> Option<(String, f64)> {
+            Some(("sonder-mcp 0.5.0".into(), 12.0))
+        }
+        fn history(&self) -> Vec<HistoryEntry> {
+            self.entries.lock().unwrap().iter().rev().cloned().collect()
+        }
+        fn set_status(&self, id: u64, status: EntryStatus) {
+            for e in self.entries.lock().unwrap().iter_mut() {
+                if e.id == id {
+                    e.status = status;
+                }
+            }
+        }
+        fn set_change_on(&self, id: u64, index: usize, on: bool) {
+            for e in self.entries.lock().unwrap().iter_mut() {
+                if e.id == id {
+                    e.changes[index].on = on;
+                }
+            }
+        }
+    }
+
+    /// The agent applies `changes` (the host now holds them) and the
+    /// journal records them as a proposal.
+    fn propose(link: &Link, host: &Host, id: u64, changes: &[ParamChange]) {
+        let mut state = *host.state.borrow();
+        let applied = apply_changes(&mut state, changes).unwrap();
+        *host.state.borrow_mut() = state;
+        link.entries.lock().unwrap().push(HistoryEntry {
+            id,
+            author: Author::Agent,
+            client: "sonder-mcp 0.5.0".into(),
+            rationale: Some("Lower ceiling, a bit more level.".into()),
+            status: EntryStatus::Listening,
+            changes: applied
+                .iter()
+                .map(|c| EntryChange {
+                    change: Change::from(c),
+                    on: true,
+                })
+                .collect(),
+            age_seconds: 3.0,
+        });
+    }
+
+    fn get(host: &Host, key: &str) -> f64 {
+        host.state.borrow().get(ParamId::from_key(key).unwrap())
+    }
+
+    /// Every write of the panel is a complete host gesture.
+    fn gestures_closed(host: &Host) {
+        let calls = host.calls();
+        let begins = calls.iter().filter(|c| matches!(c, Call::Begin(_))).count();
+        let ends = calls.iter().filter(|c| matches!(c, Call::End(_))).count();
+        assert_eq!(begins, ends, "{calls:?}");
+    }
+
+    #[test]
+    fn a_proposal_is_heard_then_kept_in_part_or_reverted() {
+        let host = Host::new();
+        let link = Arc::new(Link::default());
+        let mut h = Harness::new();
+        h.st.agent = Some(AgentHandle(link.clone()));
+        h.idle(&host, 2);
+
+        // The header button opens the panel; agent control is off.
+        let b = h.st.ai_button_rect();
+        assert!(b.is_positive(), "AI button drawn");
+        h.click(&host, b.center());
+        assert!(h.st.ai_open);
+        let allow = h.st.ai_rects().allow.expect("off: allow button");
+        h.click(&host, allow.center());
+        assert!(link.agent_control());
+        assert!(host.calls().is_empty(), "the switch is not a parameter");
+
+        // A proposal of two changes, already applied.
+        propose(
+            &link,
+            &host,
+            1,
+            &[
+                ParamChange::new("limiter.ceiling_db", -2.0),
+                ParamChange::new("output.gain_db", 1.5),
+            ],
+        );
+        h.idle(&host, 1);
+        let rects = h.st.ai_rects().clone();
+        assert_eq!(rects.changes.len(), 2);
+
+        // Leave the gain out: back to its old value, in the journal too.
+        h.click(&host, rects.changes[1].center());
+        assert_eq!(get(&host, "output.gain_db"), 0.0);
+        assert_eq!(get(&host, "limiter.ceiling_db"), -2.0);
+        assert!(!link.history()[0].changes[1].on);
+
+        // Before: every old value; After: the changes left in.
+        let ab = rects.before_after.unwrap();
+        h.click(&host, ab.left_center() + egui::vec2(20.0, 0.0));
+        assert_eq!(get(&host, "limiter.ceiling_db"), -1.0);
+        h.click(&host, ab.right_center() - egui::vec2(20.0, 0.0));
+        assert_eq!(get(&host, "limiter.ceiling_db"), -2.0);
+        assert_eq!(get(&host, "output.gain_db"), 0.0);
+
+        // Keep from "before": the kept changes come back.
+        h.click(&host, ab.left_center() + egui::vec2(20.0, 0.0));
+        h.click(&host, rects.keep.unwrap().center());
+        assert_eq!(get(&host, "limiter.ceiling_db"), -2.0);
+        assert_eq!(get(&host, "output.gain_db"), 0.0);
+        assert_eq!(link.history()[0].status, EntryStatus::Kept);
+        gestures_closed(&host);
+
+        // A second proposal, reverted: every value back.
+        propose(
+            &link,
+            &host,
+            2,
+            &[ParamChange::new("limiter.ceiling_db", -3.0)],
+        );
+        h.idle(&host, 1);
+        let revert = h.st.ai_rects().revert.unwrap();
+        h.click(&host, revert.center());
+        assert_eq!(get(&host, "limiter.ceiling_db"), -2.0);
+        assert_eq!(link.history()[0].status, EntryStatus::Reverted);
+        assert!(h.st.ai_rects().changes.is_empty(), "nothing waiting");
+        gestures_closed(&host);
+        assert!(h.st.open_edits().is_empty());
+
+        // A module card closes the panel.
+        let card = mastering_ui::card_rects(
+            mastering_ui::mock::MockLayout::new(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                h.screen,
+            ))
+            .chain,
+        )[0];
+        h.click(&host, card.center());
+        assert!(!h.st.ai_open);
+    }
+
+    #[test]
+    fn without_a_bridge_there_is_no_ai_button() {
+        let host = Host::new();
+        let mut h = Harness::new();
+        h.idle(&host, 2);
+        assert!(!h.st.ai_button_rect().is_positive());
+    }
+}

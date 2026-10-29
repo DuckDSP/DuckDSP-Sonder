@@ -15,15 +15,27 @@
 //!   broadcasts the change, so Logic shows it and records automation).
 //!
 //! Writes are refused unless the user allowed agent control in this
-//! instance (off by default, not saved). Read requests always work.
+//! instance (off by default, saved with the project: [`BridgeCell`]).
+//! Read requests always work.
+//!
+//! Every write is recorded in a journal the editor shows (É7): an
+//! agent's changes are a proposal the user hears at once, then keeps
+//! (all or some of its changes) or reverts. The journal is locked by the
+//! bridge threads and the editor, never by the audio thread.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use crossbeam_queue::ArrayQueue;
 use mastering_analysis::share::{MeterCells, MeterFrame, StereoRing};
+use mastering_protocol::bridge::{Author, Change, EntryChange, EntryStatus, HistoryEntry};
 use mastering_protocol::{EngineState, PARAM_COUNT, ParamId};
+use truce::core::custom_state::{PersistField, StateCursor, StateField};
 use truce::prelude::*;
+
+/// Entries kept in the journal; older ones are dropped.
+pub const JOURNAL_LEN: usize = 64;
 
 /// Changes waiting for the audio thread. A full state is `PARAM_COUNT`
 /// changes; twice that leaves room for a second request in flight.
@@ -64,6 +76,13 @@ pub struct BridgeShared {
     /// refresh, and the dBFS value of the last full second.
     announce_peak: std::sync::atomic::AtomicU32,
     last_peak_db: AtomicU64,
+    /// Newest last, with the time each was applied.
+    journal: Mutex<Vec<(Instant, HistoryEntry)>>,
+    next_entry: AtomicU64,
+    /// Open connections that said hello, and the last client's name and
+    /// when it connected.
+    connections: AtomicU32,
+    client: Mutex<Option<(String, Instant)>>,
 }
 
 impl Default for BridgeShared {
@@ -81,6 +100,10 @@ impl Default for BridgeShared {
             agent_control: AtomicBool::new(false),
             announce_peak: std::sync::atomic::AtomicU32::new(0),
             last_peak_db: AtomicU64::new(f64::NAN.to_bits()),
+            journal: Mutex::new(Vec::new()),
+            next_entry: AtomicU64::new(1),
+            connections: AtomicU32::new(0),
+            client: Mutex::new(None),
         }
     }
 }
@@ -141,6 +164,106 @@ impl BridgeShared {
 
     pub fn set_agent_control(&self, on: bool) {
         self.agent_control.store(on, Ordering::Relaxed);
+    }
+
+    /// Connected client and for how long (seconds), while one is.
+    pub fn client(&self) -> Option<(String, f64)> {
+        if self.connections.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        lock(&self.client)
+            .as_ref()
+            .map(|(n, t)| (n.clone(), t.elapsed().as_secs_f64()))
+    }
+
+    /// The journal, newest first.
+    pub fn history(&self) -> Vec<HistoryEntry> {
+        lock(&self.journal)
+            .iter()
+            .rev()
+            .map(|(t, e)| HistoryEntry {
+                age_seconds: t.elapsed().as_secs_f64(),
+                ..e.clone()
+            })
+            .collect()
+    }
+
+    /// The user's decision on entry `id` (the editor has already set the
+    /// parameters).
+    pub fn set_status(&self, id: u64, status: EntryStatus) {
+        if let Some((_, e)) = lock(&self.journal).iter_mut().find(|(_, e)| e.id == id) {
+            e.status = status;
+        }
+    }
+
+    /// Change `index` of entry `id` left in (`on`) or out.
+    pub fn set_change_on(&self, id: u64, index: usize, on: bool) {
+        if let Some(c) = lock(&self.journal)
+            .iter_mut()
+            .find(|(_, e)| e.id == id)
+            .and_then(|(_, e)| e.changes.get_mut(index))
+        {
+            c.on = on;
+        }
+    }
+
+    /// Records changes the bridge applied; returns the entry's id, or
+    /// `None` when nothing changed. An agent's entry waits for the user
+    /// (`Listening`) and replaces the one still waiting, if any.
+    pub fn record(
+        &self,
+        author: Author,
+        client: &str,
+        rationale: Option<String>,
+        applied: &[Change],
+    ) -> Option<u64> {
+        if applied.is_empty() {
+            return None;
+        }
+        let id = self.next_entry.fetch_add(1, Ordering::Relaxed);
+        let status = match author {
+            Author::Agent => EntryStatus::Listening,
+            Author::User => EntryStatus::Applied,
+        };
+        let mut j = lock(&self.journal);
+        if author == Author::Agent {
+            for (_, e) in j.iter_mut() {
+                if e.status == EntryStatus::Listening {
+                    e.status = EntryStatus::Replaced;
+                }
+            }
+        }
+        if j.len() >= JOURNAL_LEN {
+            j.remove(0);
+        }
+        j.push((
+            Instant::now(),
+            HistoryEntry {
+                id,
+                author,
+                client: client.to_owned(),
+                rationale,
+                status,
+                changes: applied
+                    .iter()
+                    .map(|c| EntryChange {
+                        change: c.clone(),
+                        on: true,
+                    })
+                    .collect(),
+                age_seconds: 0.0,
+            },
+        ));
+        Some(id)
+    }
+
+    fn connected(&self, client: &str) {
+        self.connections.fetch_add(1, Ordering::AcqRel);
+        *lock(&self.client) = Some((client.to_owned(), Instant::now()));
+    }
+
+    fn disconnected(&self) {
+        self.connections.fetch_sub(1, Ordering::AcqRel);
     }
 
     // ---- bridge threads -----------------------------------------------
@@ -210,6 +333,34 @@ impl BridgeShared {
     /// Whether the audio thread took every change up to `generation`.
     pub fn drained(&self, generation: u64) -> bool {
         self.drained_gen.load(Ordering::Acquire) >= generation
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The bridge as a field of the parameters: shared with the bridge
+/// threads, and saved with the project for the one setting the user
+/// makes there, agent control (persist key `bridge`, a `bool`).
+#[derive(Debug, Default)]
+pub struct BridgeCell(pub Arc<BridgeShared>);
+
+impl std::ops::Deref for BridgeCell {
+    type Target = Arc<BridgeShared>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl PersistField for BridgeCell {
+    fn persist_write(&self, buf: &mut Vec<u8>) {
+        self.agent_control().write_field(buf);
+    }
+    fn persist_read(&self, cursor: &mut StateCursor) {
+        if let Some(on) = bool::read_field(cursor) {
+            self.set_agent_control(on);
+        }
     }
 }
 
@@ -418,7 +569,20 @@ mod server {
         };
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
-        let mut said_hello = false;
+        // The client's name once it said hello.
+        let mut client: Option<String> = None;
+        // Counted as connected from hello to the end of the connection.
+        struct Conn<'a>(&'a Ctx, bool);
+        impl Drop for Conn<'_> {
+            fn drop(&mut self) {
+                if self.1
+                    && let Some(s) = self.0.shared.upgrade()
+                {
+                    s.disconnected();
+                }
+            }
+        }
+        let mut conn = Conn(ctx, false);
         loop {
             if stop.load(Ordering::Acquire) {
                 return;
@@ -442,7 +606,7 @@ mod server {
             let resp = match from_line::<Request>(&line) {
                 Ok(req) => Response {
                     id: req.id,
-                    outcome: handle(ctx, &shared, &mut said_hello, req.body),
+                    outcome: handle(ctx, &shared, &mut client, req.body),
                 },
                 Err(message) => Response {
                     id: 0,
@@ -450,6 +614,12 @@ mod server {
                 },
             };
             line.clear();
+            if !conn.1
+                && let Some(c) = &client
+            {
+                shared.connected(c);
+                conn.1 = true;
+            }
             if writeln!(out, "{}", to_line(&resp)).is_err() {
                 return;
             }
@@ -457,21 +627,26 @@ mod server {
     }
 
     /// One request. Public to the crate for tests.
-    fn handle(ctx: &Ctx, s: &BridgeShared, said_hello: &mut bool, body: RequestBody) -> Outcome {
+    fn handle(
+        ctx: &Ctx,
+        s: &BridgeShared,
+        hello: &mut Option<String>,
+        body: RequestBody,
+    ) -> Outcome {
         use Outcome::{Err as E, Ok as K};
-        if let RequestBody::Hello { protocol, .. } = body {
+        if let RequestBody::Hello { protocol, client } = body {
             if protocol != BRIDGE_PROTOCOL_VERSION {
                 return E(BridgeError::UnsupportedProtocol {
                     supported: BRIDGE_PROTOCOL_VERSION,
                 });
             }
-            *said_hello = true;
+            *hello = Some(client);
             s.enable_capture();
             return K(ResponseBody::Hello { info: ctx.info(s) });
         }
-        if !*said_hello {
+        let Some(client) = hello.as_deref() else {
             return E(BridgeError::NoHello);
-        }
+        };
         match body {
             RequestBody::Hello { .. } => unreachable!("handled above"),
             RequestBody::GetState => K(ResponseBody::State {
@@ -480,23 +655,40 @@ mod server {
             RequestBody::GetMeters => K(ResponseBody::Meters {
                 meters: live_meters(&s.meters.take(), s.playing()),
             }),
+            RequestBody::GetHistory => K(ResponseBody::History {
+                entries: s.history(),
+            }),
             RequestBody::Capture { tap, seconds } => capture(ctx, s, tap, seconds),
-            RequestBody::ApplyChanges { changes, author } => {
+            RequestBody::ApplyChanges {
+                changes,
+                author,
+                rationale,
+            } => {
                 if !s.agent_control() {
                     return E(BridgeError::AgentControlDisabled);
                 }
                 let mut target = s.current_state();
                 match apply_changes(&mut target, &changes) {
-                    Ok(applied) => write(s, &applied, author),
+                    Ok(applied) => write(s, &applied, author, client, rationale),
                     Err(errors) => E(BridgeError::rejected(&errors)),
                 }
             }
-            RequestBody::SetState { state, author } => {
+            RequestBody::SetState {
+                state,
+                author,
+                rationale,
+            } => {
                 if !s.agent_control() {
                     return E(BridgeError::AgentControlDisabled);
                 }
                 match decode_state(&state) {
-                    Ok(loaded) => write(s, &diff(&s.current_state(), &loaded.state), author),
+                    Ok(loaded) => write(
+                        s,
+                        &diff(&s.current_state(), &loaded.state),
+                        author,
+                        client,
+                        rationale,
+                    ),
                     Err(e) => E(BridgeError::BadState {
                         message: e.to_string(),
                     }),
@@ -508,7 +700,9 @@ mod server {
     fn write(
         s: &BridgeShared,
         applied: &[mastering_protocol::AppliedChange],
-        _author: Author,
+        author: Author,
+        client: &str,
+        rationale: Option<String>,
     ) -> Outcome {
         let pairs: Vec<(u32, f64)> = applied
             .iter()
@@ -523,9 +717,9 @@ mod server {
         while !s.drained(generation) && start.elapsed() < APPLY_WAIT {
             std::thread::sleep(Duration::from_millis(5));
         }
-        Outcome::Ok(ResponseBody::Applied {
-            applied: applied.iter().map(Change::from).collect(),
-        })
+        let applied: Vec<Change> = applied.iter().map(Change::from).collect();
+        s.record(author, client, rationale, &applied);
+        Outcome::Ok(ResponseBody::Applied { applied })
     }
 
     /// Copies the last `seconds` of a tap into
@@ -741,6 +935,7 @@ mod server {
                     ParamChange::new("output.gain_db", 1.5),
                 ],
                 author: Author::Agent,
+                rationale: Some("More level, less overs".into()),
             };
             // Off by default: refused, nothing queued.
             assert_eq!(
@@ -757,6 +952,7 @@ mod server {
                     ParamChange::new("limiter.ceiling_db", 99.0),
                 ],
                 author: Author::Agent,
+                rationale: None,
             };
             assert!(matches!(
                 ask(&mut c, 5, bad),
@@ -779,6 +975,29 @@ mod server {
             let key = |k| ParamId::from_key(k).unwrap();
             assert_eq!(got.get(key("limiter.ceiling_db")), -2.0);
             assert_eq!(got.get(key("output.gain_db")), 1.5);
+
+            // Journaled as a proposal the user hears, with its reasons;
+            // refused requests left no entry.
+            let Outcome::Ok(ResponseBody::History { entries }) =
+                ask(&mut c, 8, RequestBody::GetHistory)
+            else {
+                panic!("history expected");
+            };
+            assert_eq!(entries.len(), 1);
+            let e = &entries[0];
+            assert_eq!(e.status, EntryStatus::Listening);
+            assert_eq!(e.rationale.as_deref(), Some("More level, less overs"));
+            assert_eq!(e.changes.len(), 2);
+            assert!(e.changes.iter().all(|c| c.on));
+            // The editor sees who is connected.
+            let (name, _) = shared.client().expect("client connected");
+            assert_eq!(name, e.client);
+            drop(c);
+            let start = Instant::now();
+            while shared.client().is_some() && start.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(shared.client().is_none(), "gone with its connection");
         }
 
         #[test]
@@ -790,7 +1009,7 @@ mod server {
                 instance: "t".into(),
                 announce: PathBuf::new(),
             };
-            let mut hello_done = true;
+            let mut hello_done = Some("test".to_owned());
             let mut target = EngineState::default();
             apply_changes(&mut target, &[ParamChange::new("output.gain_db", -3.0)]).unwrap();
             let shared_arc = Arc::new(shared);
@@ -812,6 +1031,7 @@ mod server {
                 RequestBody::SetState {
                     state: encode_state(&target),
                     author: Author::User,
+                    rationale: None,
                 },
             );
             let Outcome::Ok(ResponseBody::Applied { applied }) = out else {
@@ -821,6 +1041,68 @@ mod server {
             let (total, st) = audio.join().unwrap();
             assert_eq!(total, 1);
             assert_eq!(st.values(), target.values());
+        }
+
+        #[test]
+        fn journal_keeps_the_users_decisions() {
+            let s = BridgeShared::default();
+            let ch = |k: &str, old, new| Change {
+                key: k.into(),
+                old,
+                new,
+                old_text: String::new(),
+                new_text: String::new(),
+            };
+            assert_eq!(
+                s.record(Author::Agent, "a", None, &[]),
+                None,
+                "nothing changed"
+            );
+            let first = s
+                .record(
+                    Author::Agent,
+                    "a",
+                    Some("one".into()),
+                    &[ch("output.gain_db", 0.0, 1.0)],
+                )
+                .unwrap();
+            let second = s
+                .record(
+                    Author::Agent,
+                    "a",
+                    Some("two".into()),
+                    &[
+                        ch("output.gain_db", 1.0, 2.0),
+                        ch("limiter.ceiling_db", -1.0, -2.0),
+                    ],
+                )
+                .unwrap();
+            let user = s
+                .record(Author::User, "a", None, &[ch("output.gain_db", 2.0, 0.0)])
+                .unwrap();
+            let h = s.history();
+            assert_eq!(
+                h.iter().map(|e| (e.id, e.status)).collect::<Vec<_>>(),
+                [
+                    (user, EntryStatus::Applied),
+                    (second, EntryStatus::Listening),
+                    (first, EntryStatus::Replaced),
+                ],
+                "newest first; a new proposal replaces the one waiting"
+            );
+            s.set_change_on(second, 1, false);
+            s.set_status(second, EntryStatus::Kept);
+            let e = s.history().into_iter().find(|e| e.id == second).unwrap();
+            assert_eq!(e.status, EntryStatus::Kept);
+            assert_eq!(
+                e.changes.iter().map(|c| c.on).collect::<Vec<_>>(),
+                [true, false]
+            );
+            // Bounded.
+            for _ in 0..2 * JOURNAL_LEN {
+                s.record(Author::User, "a", None, &[ch("output.gain_db", 0.0, 1.0)]);
+            }
+            assert_eq!(s.history().len(), JOURNAL_LEN);
         }
 
         #[test]

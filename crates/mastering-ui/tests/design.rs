@@ -426,3 +426,115 @@ fn phase5_captures() {
         }
     }
 }
+
+/// Phase 5 É7: the AI panel of the real editor, off (the default) and
+/// with a proposal waiting.
+#[test]
+fn ai_panel_captures() {
+    use std::sync::{Arc, Mutex};
+
+    use mastering_protocol::bridge::{Author, Change, EntryChange, EntryStatus, HistoryEntry};
+    use mastering_protocol::{ParamChange, apply_changes};
+    use mastering_ui::{AgentHandle, AgentLink};
+
+    struct Link(Mutex<bool>, Vec<HistoryEntry>);
+    impl AgentLink for Link {
+        fn agent_control(&self) -> bool {
+            *self.0.lock().unwrap()
+        }
+        fn set_agent_control(&self, on: bool) {
+            *self.0.lock().unwrap() = on;
+        }
+        fn client(&self) -> Option<(String, f64)> {
+            self.agent_control()
+                .then(|| ("sonder-mcp 0.5.0".to_owned(), 130.0))
+        }
+        fn history(&self) -> Vec<HistoryEntry> {
+            if self.agent_control() {
+                self.1.clone()
+            } else {
+                Vec::new()
+            }
+        }
+        fn set_status(&self, _: u64, _: EntryStatus) {}
+        fn set_change_on(&self, _: u64, _: usize, _: bool) {}
+    }
+
+    let state = EngineState::default();
+    let entry = |id, status, rationale: &str, changes: &[ParamChange], off: &[usize]| {
+        let applied = apply_changes(&mut { state }, changes).unwrap();
+        HistoryEntry {
+            id,
+            author: Author::Agent,
+            client: "sonder-mcp 0.5.0".into(),
+            rationale: Some(rationale.into()),
+            status,
+            changes: applied
+                .iter()
+                .enumerate()
+                .map(|(i, c)| EntryChange {
+                    change: Change::from(c),
+                    on: !off.contains(&i),
+                })
+                .collect(),
+            age_seconds: 12.0,
+        }
+    };
+    let history = vec![
+        entry(
+            3,
+            EntryStatus::Listening,
+            "The low end is 3 dB above the reference below 80 Hz and the limiter works hard \
+             on the kick (GR peaks at 4 dB). A gentle low shelf cut and a slightly lower \
+             ceiling keep the punch with fewer overs; loudness stays at -9.8 LUFS. (measurement)",
+            &[
+                ParamChange::new("eq.band1.gain_db", -2.0),
+                ParamChange::new("eq.band1.freq_hz", 75.0),
+                ParamChange::new("comp.attack_ms", 45.0),
+                ParamChange::new("limiter.ceiling_db", -1.2),
+            ],
+            &[2],
+        ),
+        entry(
+            2,
+            EntryStatus::Kept,
+            "Glue: comp 2:1",
+            &[ParamChange::new("comp.ratio", 2.0)],
+            &[],
+        ),
+        entry(
+            1,
+            EntryStatus::Reverted,
+            "Tame 3 kHz",
+            &[ParamChange::new("eq.band3.gain_db", -1.5)],
+            &[],
+        ),
+    ];
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/phase5/editor");
+    let write = std::env::var_os("SONDER_WRITE_CAPTURES").is_some();
+    for (slug, on) in [("ai-off", false), ("ai-proposal", true)] {
+        let link = Arc::new(Link(Mutex::new(on), history.clone()));
+        for zoom in [1.0, 2.0] {
+            let values = Values(RefCell::new(EngineState::default()));
+            let mut st = UiState::default();
+            st.agent = Some(AgentHandle(link.clone()));
+            st.ai_open = true;
+            let view = AnalysisView::default();
+            let c = raster::render_window(
+                &themed_ctx(),
+                BASE_W as f32 * zoom,
+                BASE_H as f32 * zoom,
+                4,
+                color::BG,
+                |ui| mastering_ui::draw(ui, &values, &view, &mut st),
+            );
+            assert_eq!(c.width, (BASE_W as f32 * zoom).round() as usize);
+            if write {
+                std::fs::create_dir_all(&dir).unwrap();
+                let name = format!("{slug}-{:.0}.png", zoom * 100.0);
+                raster::write_png(&c, &dir.join(name)).unwrap();
+            }
+        }
+    }
+}

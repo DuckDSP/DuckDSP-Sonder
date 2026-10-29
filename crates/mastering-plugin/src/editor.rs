@@ -15,7 +15,11 @@
 use std::sync::Arc;
 
 use mastering_protocol::ParamId;
-use mastering_ui::{AnalysisReader, BASE_H, BASE_W, MAX_SCALE, MIN_SCALE, ParamAccess, UiState};
+use mastering_protocol::bridge::{EntryStatus, HistoryEntry};
+use mastering_ui::{
+    AgentHandle, AgentLink, AnalysisReader, BASE_H, BASE_W, MAX_SCALE, MIN_SCALE, ParamAccess,
+    UiState,
+};
 use truce::prelude::*;
 use truce_core::editor::{PluginContext, PluginContextReadF64};
 use truce_egui::EguiEditor;
@@ -59,6 +63,29 @@ impl ParamAccess for HostParams<'_> {
     }
 }
 
+/// The AI panel reads and records through the instance's bridge
+/// (ADR 0007 É7).
+impl AgentLink for crate::bridge::BridgeShared {
+    fn agent_control(&self) -> bool {
+        Self::agent_control(self)
+    }
+    fn set_agent_control(&self, on: bool) {
+        Self::set_agent_control(self, on);
+    }
+    fn client(&self) -> Option<(String, f64)> {
+        Self::client(self)
+    }
+    fn history(&self) -> Vec<HistoryEntry> {
+        Self::history(self)
+    }
+    fn set_status(&self, id: u64, status: EntryStatus) {
+        Self::set_status(self, id, status);
+    }
+    fn set_change_on(&self, id: u64, index: usize, on: bool) {
+        Self::set_change_on(self, id, index, on);
+    }
+}
+
 /// Editor state and the last host context. VST3 and AU keep the editor
 /// across a window close, so a drag cut by a close is ended by the next
 /// frame's safety net (`mastering_ui::draw`: edits open, no button
@@ -78,10 +105,9 @@ impl Drop for Session {
 }
 
 pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
-    let mut session = Session {
-        st: UiState::default(),
-        ctx: None,
-    };
+    let mut st = UiState::default();
+    st.agent = Some(AgentHandle(params.bridge.0.clone()));
+    let mut session = Session { st, ctx: None };
     let mut reader: Option<AnalysisReader> = None;
     let shared = params.analysis.clone();
     let (min_w, min_h) = mastering_ui::size_for_scale(MIN_SCALE);
