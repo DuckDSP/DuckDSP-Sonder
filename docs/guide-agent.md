@@ -64,7 +64,13 @@ Pièges à connaître :
   pas un morceau entier. Si vous arrêtez la lecture puis attendez, Logic peut
   continuer à envoyer du silence au plugin : ce silence entre dans le tampon
   et fausse les mesures (loudness plus basse, sections vides). Analysez juste
-  après avoir joué.
+  après avoir joué. Chaque analyse indique la part de la fenêtre qui
+  contenait du son (`window.played_share`, blocs de 100 ms au-dessus de
+  −70 dBFS) et ajoute un avertissement (`warning`) sous 90 % : l'agent doit
+  alors vous demander de rejouer.
+- Le point du bouton **AI** dans l'en-tête s'allume quand un agent est
+  connecté ; le panneau IA affiche alors « connected … · recording what
+  plays » : c'est le signal pour lancer la lecture.
 - Si vous rejouez un autre passage, l'analyse suivante porte sur les
   dernières secondes, donc sur ce nouveau passage.
 - Lors de l'écoute de la **référence** (bouton REF), l'analyse et les
@@ -82,7 +88,8 @@ Pièges à connaître :
 | `live_list_instances` | sortie | dernière seconde | instances, fréquence, agent control, lecture en cours, pic de sortie |
 | `live_get_parameters` | aucun | instantané | tous les réglages du plugin (unités réelles) |
 | `live_get_meters` | sortie (correlation, loudness, true peak) et limiteur | **depuis l'appel précédent** | loudness momentanée, court terme, intégrée ; true peak ; réduction du limiteur ; corrélation ; lecture en cours |
-| `live_analyze` | sortie par défaut, ou `tap: "input"` | `seconds` dernières secondes (20 par défaut) | même analyse que `analyze_audio`, plus des observations |
+| `live_analyze` | sortie par défaut, ou `tap: "input"` | `seconds` dernières secondes (20 par défaut) | même analyse que `analyze_audio`, plus des observations, la part jouée de la fenêtre et un avertissement si elle est surtout silencieuse |
+| `live_compare_reference` | sortie par défaut, ou `tap: "input"` | idem | comparaison à loudness égale avec la référence du plugin (ou des fichiers donnés) |
 | `live_get_history` | aucun | journal | propositions et décisions (voir §6) |
 | `live_get_reference` | aucun | instantané | la référence chargée, seulement si vous l'avez partagée (bouton Share) ou si l'agent l'a chargée |
 
@@ -118,17 +125,22 @@ Deux choses distinctes :
 - **Écouter** une référence dans Logic : panneau REF du plugin (ou
   `live_set_reference` par l'agent). Le bouton REF bascule l'écoute, à niveau
   égalisé.
-- **Comparer** chiffres à l'appui : `analyze_reference` sur un ou plusieurs
+- **Comparer sur le morceau entier** : `analyze_reference` sur un ou plusieurs
   fichiers WAV. Il compare la **source de la session ouverte (mode A, fichier
   entier)** avec chaque référence, à loudness égale : écarts de niveau, de
   spectre, de stéréo. Avec plusieurs références, il donne la moyenne et la
   dispersion (une forte dispersion signifie qu'elles ne sont pas d'accord).
 
-Conséquence pratique : pour comparer votre mix à une référence, l'agent a
-besoin d'une session ouverte sur un **bounce de votre mix**. Le chemin le plus
-simple : faites un bounce, demandez à l'agent d'ouvrir une session dessus,
-partagez la référence (bouton Share du panneau REF, l'agent récupère son
-chemin avec `live_get_reference`) ou donnez-lui le chemin du fichier.
+- **Comparer sans bounce** : `live_compare_reference` compare les dernières
+  secondes jouées dans Logic (mêmes règles de fenêtre que `live_analyze`) à
+  la référence chargée dans le plugin, ou aux fichiers donnés. Les écarts
+  décrivent alors ce passage, pas le morceau entier : jouez un passage
+  comparable à la référence (refrain contre refrain).
+
+Pour une comparaison sur tout le morceau, faites un bounce, demandez à
+l'agent d'ouvrir une session dessus et d'utiliser `analyze_reference`. Pour
+que l'agent voie la référence chargée dans le plugin, partagez-la (bouton
+Share du panneau REF) ; sinon donnez-lui le chemin du fichier.
 
 L'agent est instruit de traiter une référence comme une source de questions
 (« vos références ont des basses plus mono, voulez-vous aller dans ce
@@ -175,22 +187,11 @@ En mode A, l'équivalent est `propose_changes` puis `apply_proposal` ou
   activité (lecture, pic).
 - Voir aussi [validation/phase5-report.md](validation/phase5-report.md).
 
-## 9. Améliorations proposées
+## 9. Suite possible
 
-Points où les outils laissent l'utilisateur deviner, à traiter dans une
-étape ultérieure :
-
-1. **`live_analyze` ne signale pas le silence.** Retourner la part de la
-   fenêtre réellement jouée (transport en lecture, signal au-dessus de −70
-   dBFS) et un avertissement si elle est faible ; idéalement, n'enregistrer
-   que lorsque le transport joue.
-2. **Pas de retour sur la fenêtre analysée.** Indiquer depuis quand le
-   tampon enregistre et combien de secondes il contient, et en donner une
-   trace dans le panneau IA (« analyse des 20 dernières secondes »).
-3. **L'enregistrement démarre à la connexion, sans le dire au plugin.**
-   Afficher dans l'en-tête un indicateur « agent connecté, enregistrement en
-   cours », pour savoir quand lancer la lecture.
-4. **`analyze_reference` exige une session sur fichier.** Permettre de
-   comparer une référence à une capture `live_analyze`, sans bounce.
-5. **Nommer les instances** d'après la piste (`ContextName` AU), pour ne plus
-   deviner laquelle est le master.
+- **Nommer les instances** d'après la piste (`ContextName` AU), pour ne plus
+  deviner laquelle est le master. Demande un ajout au patch vendoré
+  truce-au et une validation dans Logic.
+- N'enregistrer que lorsque le transport joue : écarté pour l'instant
+  (Logic ne signale pas toujours la lecture, par exemple en monitoring
+  d'entrée) ; l'avertissement de silence couvre le cas courant.

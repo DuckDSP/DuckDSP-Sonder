@@ -55,8 +55,11 @@ you want that?\"), never to copy a curve, and say when the references disagree (
 6. Reach for the advanced modules only on a measured reason: a band that moves (dynamic EQ, \
 multiband), lows wide in stereo (imager mono bass), a dull top that EQ cannot fix (exciter, \
 little mix, it adds harmonics and aliasing).
-7. Mode B (live_* tools): the plugin open in the user's host (Logic). live_connect, then \
-live_analyze what the user played and live_get_parameters. live_apply_changes is a proposal: \
+7. Mode B (live_* tools): the plugin open in the user's host (Logic). live_connect first: the \
+plugin records only from then on, so ask the user to play the passage after it, then \
+live_analyze while it plays or right after (a stopped transport fills the window with silence; \
+heed the warning), and live_get_parameters. live_compare_reference compares that passage with \
+a reference without a bounce. live_apply_changes is a proposal: \
 applied at once so the user hears it, shown in the plugin with your rationale; the user leaves \
 changes out, compares before/after, then keeps or reverts it there. Make one only when the user \
 turned on \"Agent control\" in the plugin; one proposal at a time (a new one replaces the one \
@@ -296,11 +299,131 @@ pub struct LiveAnalyzeArgs {
     pub sections: Option<bool>,
 }
 
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct LiveCompareReferenceArgs {
+    /// Path of one reference WAV. Without any path, the reference loaded
+    /// in the plugin.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Paths of several reference WAVs (with or instead of `path`).
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// "output" (default) or "input".
+    #[serde(default)]
+    pub tap: Option<String>,
+    /// Seconds of the most recent audio (default 20).
+    #[serde(default)]
+    pub seconds: Option<f64>,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct LiveSyncArgs {
     /// Why (logged with the change).
     pub rationale: String,
     pub rationale_kind: Kind,
+}
+
+#[cfg(unix)]
+fn parse_tap(t: Option<&str>) -> Result<mastering_protocol::bridge::Tap, CallToolResult> {
+    use mastering_protocol::bridge::Tap;
+    match t.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("output") => Ok(Tap::Output),
+        Some("input") => Ok(Tap::Input),
+        Some(t) => Err(fail(format!("tap \"{t}\": \"output\" or \"input\""))),
+    }
+}
+
+#[cfg(unix)]
+fn tap_name(t: mastering_protocol::bridge::Tap) -> &'static str {
+    match t {
+        mastering_protocol::bridge::Tap::Output => "output",
+        mastering_protocol::bridge::Tap::Input => "input",
+    }
+}
+
+/// Below this share of sounding blocks, a capture gets a warning.
+const PLAYED_SHARE_WARN: f64 = 0.9;
+
+/// How much of a captured window carried sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    pub sample_rate: f64,
+    pub seconds: f64,
+    pub played_seconds: f64,
+}
+
+impl Window {
+    /// Blocks of 100 ms whose peak is above -70 dBFS count as played.
+    #[must_use]
+    pub fn of(l: &[f32], r: &[f32], sample_rate: f64) -> Self {
+        const FLOOR: f32 = 3.162_278e-4; // -70 dBFS
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let block = ((sample_rate * 0.1).round() as usize).max(1);
+        let n = l.len().min(r.len());
+        let mut played = 0usize;
+        let mut start = 0;
+        while start < n {
+            let end = (start + block).min(n);
+            if l[start..end]
+                .iter()
+                .chain(&r[start..end])
+                .any(|x| x.abs() > FLOOR)
+            {
+                played += end - start;
+            }
+            start = end;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        Self {
+            sample_rate,
+            seconds: n as f64 / sample_rate,
+            played_seconds: played as f64 / sample_rate,
+        }
+    }
+
+    #[must_use]
+    pub fn share(&self) -> f64 {
+        if self.seconds > 0.0 {
+            self.played_seconds / self.seconds
+        } else {
+            0.0
+        }
+    }
+
+    fn annotate(&self, v: &mut Value) {
+        let share = self.share();
+        v["window"] = json!({
+            "seconds": self.seconds,
+            "played_seconds": self.played_seconds,
+            "played_share": share,
+        });
+        if share < PLAYED_SHARE_WARN {
+            v["warning"] = json!(format!(
+                "only {:.0} % of the {:.1} s analyzed carried sound (above -70 dBFS): the transport \
+                 was probably stopped for part of it, which lowers loudness and skews the figures. \
+                 Ask the user to play the passage and analyze again while it plays or right after.",
+                share * 100.0,
+                self.seconds
+            ));
+        }
+    }
+}
+
+/// Captures `seconds` of `tap` and analyzes it.
+#[cfg(unix)]
+fn capture_report(
+    c: &mut crate::live::LiveClient,
+    tap: mastering_protocol::bridge::Tap,
+    seconds: f64,
+) -> Result<(mastering_analysis::full::AnalysisReport, Window), crate::live::LiveError> {
+    let (path, _) = c.capture(tap, seconds)?;
+    let (audio, sr, _) = mastering_renderer::read_wav_channels(&path)
+        .map_err(|e| crate::live::LiveError::Protocol(format!("{}: {e}", path.display())))?;
+    let window = Window::of(&audio.left, &audio.right, sr);
+    Ok((
+        mastering_analysis::analyze(&audio.left, &audio.right, sr),
+        window,
+    ))
 }
 
 fn param_value(v: &Value) -> Result<ParamValue, String> {
@@ -1029,31 +1152,79 @@ impl SonderServer {
 
     #[cfg(unix)]
     #[tool(
-        description = "Analyze the last seconds the host played through the plugin (output by default, or input), with the same measurements and observations as analyze_audio. Recording starts at live_connect: if less was recorded, it waits while the host plays (up to the seconds asked). Ask the user to play the passage.",
+        description = "Analyze the last seconds the host played through the plugin (output by default, or input), with the same measurements and observations as analyze_audio. Recording starts at live_connect: if less was recorded, it waits while the host plays (up to the seconds asked). Ask the user to play the passage, then analyze while it plays or right after: the window holds whatever the host processed, silence included. played_share tells how much of it carried sound; a warning comes with a mostly silent window.",
         annotations(read_only_hint = true)
     )]
     fn live_analyze(&self, Parameters(a): Parameters<LiveAnalyzeArgs>) -> CallToolResult {
-        use mastering_protocol::bridge::Tap;
-        let tap = match a.tap.as_deref().map(str::to_ascii_lowercase).as_deref() {
-            None | Some("output") => Tap::Output,
-            Some("input") => Tap::Input,
-            Some(t) => return fail(format!("tap \"{t}\": \"output\" or \"input\"")),
+        let tap = match parse_tap(a.tap.as_deref()) {
+            Ok(t) => t,
+            Err(e) => return e,
         };
         let seconds = a.seconds.unwrap_or(20.0);
         let sections = a.sections.unwrap_or(false);
         self.with_live(|c| {
-            let (path, _) = c.capture(tap, seconds)?;
-            let (audio, sr, _) = mastering_renderer::read_wav_channels(&path).map_err(|e| {
-                crate::live::LiveError::Protocol(format!("{}: {e}", path.display()))
-            })?;
-            let report = mastering_analysis::analyze(&audio.left, &audio.right, sr);
-            Ok(json!({
-                "tap": if tap == Tap::Output { "output" } else { "input" },
+            let (report, window) = capture_report(c, tap, seconds)?;
+            let mut v = json!({
+                "tap": tap_name(tap),
                 "seconds": seconds,
-                "sample_rate": sr,
+                "sample_rate": window.sample_rate,
                 "analysis": analysis_json(&report, sections),
                 "observations": observe(&report, None),
-            }))
+            });
+            window.annotate(&mut v);
+            Ok(v)
+        })
+    }
+
+    #[cfg(unix)]
+    #[tool(
+        description = "Compare the last seconds the host played through the plugin (output by default) with one or several reference WAVs, at equal loudness, like analyze_reference but without a session or a bounce. Without paths, uses the reference loaded in the plugin (REF panel). Same window rules as live_analyze: the deltas describe that passage, not the whole song.",
+        annotations(read_only_hint = true)
+    )]
+    fn live_compare_reference(
+        &self,
+        Parameters(a): Parameters<LiveCompareReferenceArgs>,
+    ) -> CallToolResult {
+        let tap = match parse_tap(a.tap.as_deref()) {
+            Ok(t) => t,
+            Err(e) => return e,
+        };
+        let seconds = a.seconds.unwrap_or(20.0);
+        self.with_live(|c| {
+            let mut paths: Vec<PathBuf> =
+                a.path.iter().chain(&a.paths).map(PathBuf::from).collect();
+            if paths.is_empty() {
+                match c.reference()? {
+                    Some(r) => paths.push(PathBuf::from(r.path)),
+                    None => {
+                        return Err(crate::live::LiveError::NoInstance(
+                            "no reference given and none loaded in the plugin: give a path, \
+                             or ask the user to load one in the REF panel and share it"
+                                .into(),
+                        ));
+                    }
+                }
+            }
+            let mut refs = Vec::with_capacity(paths.len());
+            for p in &paths {
+                let (audio, sr, _) = mastering_renderer::read_wav_channels(p).map_err(|e| {
+                    crate::live::LiveError::Protocol(format!("{}: {e}", p.display()))
+                })?;
+                refs.push(mastering_analysis::analyze(&audio.left, &audio.right, sr));
+            }
+            let (report, window) = capture_report(c, tap, seconds)?;
+            let cmp = mastering_analysis::compare_reference(&report, &refs);
+            let mut v = serde_json::to_value(&cmp).expect("comparison serializes");
+            v["observations"] =
+                serde_json::to_value(observe_reference(&cmp)).expect("observations serialize");
+            v["references"] = json!(paths);
+            v["tap"] = json!(tap_name(tap));
+            v["seconds"] = json!(seconds);
+            v["note"] = json!(
+                "a reference shows a choice made on other music: use the differences to ask questions, not as settings to copy; the source side is only the passage played"
+            );
+            window.annotate(&mut v);
+            Ok(v)
         })
     }
 
@@ -1218,4 +1389,29 @@ sums it up.";
 #[must_use]
 pub fn all_keys() -> Vec<&'static str> {
     ALL_PARAMS.iter().map(|p| p.key).collect()
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::Window;
+
+    #[test]
+    fn silence_counts_as_not_played() {
+        let sr = 48_000.0;
+        let mut l = vec![0.0f32; 48_000];
+        for x in &mut l[..9_600] {
+            *x = 0.1;
+        }
+        let r = vec![0.0f32; 48_000];
+        let w = Window::of(&l, &r, sr);
+        assert!((w.seconds - 1.0).abs() < 1e-9);
+        assert!((w.share() - 0.2).abs() < 1e-9, "{w:?}");
+        let mut v = serde_json::json!({});
+        w.annotate(&mut v);
+        assert!(v["warning"].as_str().unwrap().contains("20 %"), "{v}");
+        let full = Window::of(&vec![0.1; 4_800], &vec![0.0; 4_800], sr);
+        let mut v = serde_json::json!({});
+        full.annotate(&mut v);
+        assert!(v.get("warning").is_none(), "{v}");
+    }
 }

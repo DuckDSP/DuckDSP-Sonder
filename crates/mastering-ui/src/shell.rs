@@ -178,7 +178,10 @@ fn ai_button(ui: &mut egui::Ui, p: &Painter, right: f32, y: f32, st: &mut UiStat
     st.ai_button = r;
     let resp = ui
         .interact(r, ui.id().with("sonder-ai"), Sense::click())
-        .on_hover_text("Intelligent mastering: an MCP agent proposes, you listen and decide");
+        .on_hover_text(
+            "Intelligent mastering: an MCP agent proposes, you listen and decide. \
+             Dot lit: an agent is connected and Sonder records what plays for its analysis.",
+        );
     if resp.clicked() {
         st.ai_open = !st.ai_open;
         st.ref_open = false;
