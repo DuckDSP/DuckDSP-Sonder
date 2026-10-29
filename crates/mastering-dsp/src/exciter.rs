@@ -16,6 +16,7 @@
 //! tone and output gain are smoothed. Bypassed and settled, nothing runs
 //! and the input passes untouched, bit for bit.
 
+use crate::det::Det;
 use mastering_protocol::{
     EXCITER_TONE_MAX_HZ, EXCITER_TONE_MIN_HZ, ExciterCharacter, ExciterField, ExciterOversampling,
     ExciterSettings, FilterType, ParamId, Slope,
@@ -43,9 +44,9 @@ const SWITCH_MS: f64 = 10.0;
 #[inline]
 pub fn curve(c: ExciterCharacter, u: f64) -> f64 {
     match c {
-        ExciterCharacter::Tape => u.tanh(),
+        ExciterCharacter::Tape => u.dtanh(),
         ExciterCharacter::Tube => {
-            let t = u.tanh();
+            let t = u.dtanh();
             t + 0.3 * t * t
         }
         ExciterCharacter::WarmClip => {
@@ -65,7 +66,7 @@ pub fn compensation(c: ExciterCharacter, g: f64) -> f64 {
     let a = EXCITER_REF_PEAK;
     let peak = match c {
         // The odd part sets the level.
-        ExciterCharacter::Tube => (g * a).tanh(),
+        ExciterCharacter::Tube => (g * a).dtanh(),
         _ => curve(c, g * a),
     };
     a / peak
@@ -260,7 +261,7 @@ impl Exciter {
             char_fade: LinearSmoother::new(0.0),
             drive_db: LinearSmoother::new(s.drive_db),
             mix: LinearSmoother::new(s.mix),
-            log_tone: LinearSmoother::new(tone(&s).ln()),
+            log_tone: LinearSmoother::new(tone(&s).dln()),
             output_db: LinearSmoother::new(s.output_db),
             wet: LinearSmoother::new(0.0),
             asleep: true,
@@ -276,7 +277,7 @@ impl Exciter {
         self.drive_db
             .set_target(finite_or(s.drive_db, 0.0, 24.0, 0.0));
         self.mix.set_target(finite_or(s.mix, 0.0, 1.0, 0.0));
-        self.log_tone.set_target(tone(s).ln());
+        self.log_tone.set_target(tone(s).dln());
         self.output_db
             .set_target(finite_or(s.output_db, -12.0, 12.0, 0.0));
         self.wet.set_target(if s.bypass { 0.0 } else { 1.0 });
@@ -355,7 +356,7 @@ impl Exciter {
     }
 
     fn update_tone(&mut self) {
-        let f = self.log_tone.current().exp();
+        let f = self.log_tone.current().dexp();
         for p in &mut self.paths {
             p.set_tone(self.sample_rate, f);
         }

@@ -27,6 +27,7 @@
 //! zero and settled does not run, and the module with no band running
 //! leaves its input untouched, bit for bit. Latency is zero.
 
+use crate::det::Det;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use mastering_protocol::{
@@ -91,13 +92,13 @@ fn sanitize(band: usize, p: &DynEqBand) -> DynEqBand {
 
 /// One-pole coefficient for a time constant (`exp(-1 / (tau * fs))`).
 fn coef(ms: f64, sample_rate: f64) -> f64 {
-    (-1.0 / (ms / 1000.0 * sample_rate)).exp()
+    (-1.0 / (ms / 1000.0 * sample_rate)).dexp()
 }
 
 #[inline]
 fn power_db(p: f64) -> f64 {
     if p > 0.0 {
-        (10.0 * p.log10()).max(FLOOR_DB)
+        (10.0 * p.dlog10()).max(FLOOR_DB)
     } else {
         FLOOR_DB
     }
@@ -175,8 +176,8 @@ impl Band {
             sample_rate: 48_000.0,
             settings: *p,
             shape: Shape::of(p),
-            log_freq: LinearSmoother::new(p.freq_hz.ln()),
-            log_q: LinearSmoother::new(p.q.ln()),
+            log_freq: LinearSmoother::new(p.freq_hz.dln()),
+            log_q: LinearSmoother::new(p.q.dln()),
             range: LinearSmoother::new(p.range_db),
             threshold: LinearSmoother::new(p.threshold_db),
             ratio: LinearSmoother::new(p.ratio),
@@ -225,8 +226,8 @@ impl Band {
         let [e, d] = coefs(
             self.shape.kind,
             self.sample_rate,
-            self.log_freq.current().exp(),
-            self.log_q.current().exp(),
+            self.log_freq.current().dexp(),
+            self.log_q.current().dexp(),
             self.range.current(),
         );
         self.eq.set_coefs(e);
@@ -235,8 +236,8 @@ impl Band {
 
     fn set(&mut self, p: &DynEqBand) {
         let p = sanitize(self.index, p);
-        self.log_freq.set_target(p.freq_hz.ln());
-        self.log_q.set_target(p.q.ln());
+        self.log_freq.set_target(p.freq_hz.dln());
+        self.log_q.set_target(p.q.dln());
         self.range.set_target(p.range_db);
         self.threshold.set_target(p.threshold_db);
         self.ratio.set_target(p.ratio);
@@ -261,8 +262,8 @@ impl Band {
         let p = sanitize(self.index, p);
         self.settings = p;
         self.shape = Shape::of(&p);
-        self.log_freq.snap(p.freq_hz.ln());
-        self.log_q.snap(p.q.ln());
+        self.log_freq.snap(p.freq_hz.dln());
+        self.log_q.snap(p.q.dln());
         self.range.snap(p.range_db);
         self.threshold.snap(p.threshold_db);
         self.ratio.snap(p.ratio);
@@ -391,8 +392,8 @@ impl Band {
         let k = if range.abs() < MIN_RANGE_DB {
             0.0
         } else {
-            let g = 10f64.powf(self.env.copysign(range) / 20.0);
-            (g - 1.0) / (10f64.powf(range / 20.0) - 1.0)
+            let g = 10f64.dpowf(self.env.copysign(range) / 20.0);
+            (g - 1.0) / (10f64.dpowf(range / 20.0) - 1.0)
         } * on
             * fade
             * wet;
@@ -556,17 +557,17 @@ pub fn dyn_eq_band_response_db(p: &DynEqBand, sample_rate: f64, freq: f64, gain_
     if range.abs() < MIN_RANGE_DB {
         return 0.0;
     }
-    let k = (10f64.powf(gain_db / 20.0) - 1.0) / (10f64.powf(range / 20.0) - 1.0);
+    let k = (10f64.dpowf(gain_db / 20.0) - 1.0) / (10f64.dpowf(range / 20.0) - 1.0);
     let [e, _] = coefs(p.kind, sample_rate, p.freq_hz, p.q, range);
     // H = 1 + k (E - 1), complex.
     let w = 2.0 * PI * freq / sample_rate;
-    let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
+    let (c1, s1, c2, s2) = (w.dcos(), w.dsin(), (2.0 * w).dcos(), (2.0 * w).dsin());
     let (nr, ni) = (e.b0 + e.b1 * c1 + e.b2 * c2, -(e.b1 * s1 + e.b2 * s2));
     let (dr, di) = (1.0 + e.a1 * c1 + e.a2 * c2, -(e.a1 * s1 + e.a2 * s2));
     let den = dr * dr + di * di;
     let (er, ei) = ((nr * dr + ni * di) / den, (ni * dr - nr * di) / den);
     let (hr, hi) = (1.0 + k * (er - 1.0), k * ei);
-    10.0 * (hr * hr + hi * hi).log10()
+    10.0 * (hr * hr + hi * hi).dlog10()
 }
 
 #[cfg(test)]

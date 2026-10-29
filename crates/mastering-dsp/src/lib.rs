@@ -8,11 +8,14 @@
 //!   adapter and the offline renderer drive the same code.
 //! - Non-finite input never propagates to the output.
 
+use det::Det;
+
 pub mod biquad;
 pub mod compressor;
 pub mod correlation;
 pub mod crossover;
 pub mod denormal;
+pub mod det;
 pub mod dynamic_eq;
 pub mod eq;
 pub mod exciter;
@@ -62,12 +65,12 @@ pub trait StereoProcessor: Send {
 #[inline]
 #[must_use]
 pub fn db_to_gain(db: f64) -> f64 {
-    10f64.powf(db / 20.0)
+    10f64.dpowf(db / 20.0)
 }
 
 /// Convert linear amplitude to decibels. Returns `-inf` for 0.
 #[inline]
 #[must_use]
 pub fn gain_to_db(gain: f64) -> f64 {
-    20.0 * gain.log10()
+    20.0 * gain.dlog10()
 }

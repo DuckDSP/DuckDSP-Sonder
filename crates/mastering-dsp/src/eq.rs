@@ -13,6 +13,7 @@
 //! an EQ without mid or side bands is unchanged to the bit. A change of
 //! channel crossfades like a change of shape.
 
+use crate::det::Det;
 use mastering_protocol::{
     EQ_BAND_COUNT, EQ_BYPASS, EqBand, EqChannel, EqField, FilterType, ParamId, Slope,
 };
@@ -128,9 +129,9 @@ impl Band {
         let shape = Shape::of(p);
         Self {
             index,
-            log_freq: LinearSmoother::new(p.freq_hz.ln()),
+            log_freq: LinearSmoother::new(p.freq_hz.dln()),
             gain_db: LinearSmoother::new(p.gain_db),
-            log_q: LinearSmoother::new(p.q.ln()),
+            log_q: LinearSmoother::new(p.q.dln()),
             on: LinearSmoother::new(if p.enabled { 1.0 } else { 0.0 }),
             active: Cascade::new(shape),
             next: Cascade::new(shape),
@@ -152,9 +153,9 @@ impl Band {
         design(
             shape.kind,
             sr,
-            self.log_freq.current().exp(),
+            self.log_freq.current().dexp(),
             self.gain_db.current(),
-            self.log_q.current().exp(),
+            self.log_q.current().dexp(),
             shape.slope,
         )
     }
@@ -190,16 +191,16 @@ impl Band {
     }
 
     fn set(&mut self, p: &EqBand, sr: f64) {
-        self.log_freq.set_target(p.freq_hz.ln());
+        self.log_freq.set_target(p.freq_hz.dln());
         self.gain_db.set_target(p.gain_db);
-        self.log_q.set_target(p.q.ln());
+        self.log_q.set_target(p.q.dln());
         let shape = Shape::of(p);
         let was_off = self.is_off();
         if was_off {
             // Inaudible: change everything at once.
-            self.log_freq.snap(p.freq_hz.ln());
+            self.log_freq.snap(p.freq_hz.dln());
             self.gain_db.snap(p.gain_db);
-            self.log_q.snap(p.q.ln());
+            self.log_q.snap(p.q.dln());
             self.active = Cascade::new(shape);
             self.fade.snap(0.0);
             self.pending = None;
@@ -217,9 +218,9 @@ impl Band {
     }
 
     fn snap(&mut self, p: &EqBand, sr: f64) {
-        self.log_freq.snap(p.freq_hz.ln());
+        self.log_freq.snap(p.freq_hz.dln());
         self.gain_db.snap(p.gain_db);
-        self.log_q.snap(p.q.ln());
+        self.log_q.snap(p.q.dln());
         self.on.snap(if p.enabled { 1.0 } else { 0.0 });
         self.active = Cascade::new(Shape::of(p));
         self.fade.snap(0.0);
@@ -424,7 +425,7 @@ pub fn eq_magnitude_db(bands: &[EqBand; EQ_BAND_COUNT], sample_rate: f64, freq: 
         .map(|(i, p)| {
             let p = sanitized(i, p);
             let d = design(p.kind, sample_rate, p.freq_hz, p.gain_db, p.q, p.slope);
-            20.0 * d.magnitude(sample_rate, freq).log10()
+            20.0 * d.magnitude(sample_rate, freq).dlog10()
         })
         .sum()
 }

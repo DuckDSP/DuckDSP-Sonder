@@ -7,6 +7,8 @@
 //! stereo signal, `−10·log10((l² + r² + 2lr) / (2·(l² + r²)))`: 0 dB for
 //! mono, 3 dB for unrelated channels, capped at [`MONO_LOSS_MAX_DB`].
 
+use crate::det::Det;
+
 /// Integration time constant, ms.
 pub const CORRELATION_TAU_MS: f64 = 300.0;
 /// Mono loss shown for opposite polarity (and anything beyond).
@@ -44,7 +46,7 @@ impl CorrelationMeter {
     }
 
     pub fn set_sample_rate(&mut self, sample_rate: f64) {
-        self.coef = 1.0 - (-1000.0 / (CORRELATION_TAU_MS * sample_rate)).exp();
+        self.coef = 1.0 - (-1000.0 / (CORRELATION_TAU_MS * sample_rate)).dexp();
     }
 
     pub fn reset(&mut self) {
@@ -87,6 +89,6 @@ impl CorrelationMeter {
         if ratio <= 0.0 {
             return MONO_LOSS_MAX_DB;
         }
-        (-10.0 * ratio.log10()).clamp(0.0, MONO_LOSS_MAX_DB)
+        (-10.0 * ratio.dlog10()).clamp(0.0, MONO_LOSS_MAX_DB)
     }
 }
