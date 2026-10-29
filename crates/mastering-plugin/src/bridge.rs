@@ -548,8 +548,10 @@ mod server {
         #[allow(clippy::cast_precision_loss)]
         let available = |n: u64| n.min(ring.max_window() as u64) as f64 / sr;
         if frames > ring.max_window() {
-            return Outcome::Err(BridgeError::CaptureUnavailable {
-                available_seconds: available(ring.written()),
+            #[allow(clippy::cast_precision_loss)]
+            let most = ring.max_window() as f64 / sr;
+            return Outcome::Err(BridgeError::BadRequest {
+                message: format!("a capture holds at most {most:.1} s at {sr} Hz"),
             });
         }
         let (mut l, mut r) = (vec![0f32; frames], vec![0f32; frames]);
@@ -900,7 +902,7 @@ mod server {
             );
             assert!(matches!(
                 ask(&mut c, 5, cap(Tap::Output, 1e6)),
-                Outcome::Err(BridgeError::CaptureUnavailable { .. })
+                Outcome::Err(BridgeError::BadRequest { .. })
             ));
             assert!(matches!(
                 ask(&mut c, 6, cap(Tap::Output, -1.0)),

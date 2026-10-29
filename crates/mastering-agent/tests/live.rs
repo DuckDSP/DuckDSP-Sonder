@@ -231,14 +231,16 @@ fn an_agent_drives_the_plugin_in_the_host() {
         "{changed}"
     );
 
-    // Analysis of what the host played (the fake host plays noise).
-    std::thread::sleep(Duration::from_millis(300));
-    let a = c.ok("live_analyze", json!({"seconds": 0.1}));
+    // Analysis of what the host played (the fake host plays noise),
+    // asked for more than was recorded since the connect: it waits.
+    let t = std::time::Instant::now();
+    let a = c.ok("live_analyze", json!({"seconds": 1.0}));
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
     assert_eq!(a["sample_rate"], json!(SR));
     assert!(a["analysis"]["levels"].is_object(), "{a}");
     assert!(a["observations"].is_array());
     let short = c.err("live_analyze", json!({"seconds": 600.0}));
-    assert!(short.contains("capture_unavailable"), "{short}");
+    assert!(short.contains("at most"), "{short}");
     c.ok("live_get_meters", json!({}));
 
     // Session <-> plugin.

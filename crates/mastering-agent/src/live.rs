@@ -237,14 +237,34 @@ impl LiveClient {
     /// The last `seconds` of a tap, as a WAV the plugin wrote; returns its
     /// path and sample rate.
     ///
+    /// The plugin records only once a client said hello: right after
+    /// `connect`, less than asked may be there. While the recording grows
+    /// (the host plays), this waits for it, up to `seconds` plus a margin;
+    /// it fails when nothing more arrives (transport stopped) or the ring
+    /// cannot hold that much.
+    ///
     /// # Errors
     /// Not enough audio recorded; I/O.
     pub fn capture(&mut self, tap: Tap, seconds: f64) -> Result<(PathBuf, f64), LiveError> {
-        match self.call(RequestBody::Capture { tap, seconds })? {
-            ResponseBody::Captured {
-                path, sample_rate, ..
-            } => Ok((PathBuf::from(path), sample_rate)),
-            other => Err(unexpected(&other)),
+        let deadline =
+            std::time::Instant::now() + Duration::from_secs_f64(seconds.clamp(0.0, 120.0) + 3.0);
+        let mut last_available = -1.0;
+        loop {
+            match self.call(RequestBody::Capture { tap, seconds }) {
+                Ok(ResponseBody::Captured {
+                    path, sample_rate, ..
+                }) => return Ok((PathBuf::from(path), sample_rate)),
+                Ok(other) => return Err(unexpected(&other)),
+                Err(LiveError::Refused(BridgeError::CaptureUnavailable { available_seconds }))
+                    if available_seconds > last_available
+                        && std::time::Instant::now() < deadline =>
+                {
+                    last_available = available_seconds;
+                    let missing = (seconds - available_seconds).max(0.0) + 0.1;
+                    std::thread::sleep(Duration::from_secs_f64(missing.min(1.0)));
+                }
+                Err(e) => return Err(e),
+            }
         }
     }
 }

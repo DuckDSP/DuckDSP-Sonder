@@ -1012,7 +1012,7 @@ impl SonderServer {
 
     #[cfg(unix)]
     #[tool(
-        description = "Analyze the last seconds the host played through the plugin (output by default, or input), with the same measurements and observations as analyze_audio. Ask the user to play the passage first.",
+        description = "Analyze the last seconds the host played through the plugin (output by default, or input), with the same measurements and observations as analyze_audio. Recording starts at live_connect: if less was recorded, it waits while the host plays (up to the seconds asked). Ask the user to play the passage.",
         annotations(read_only_hint = true)
     )]
     fn live_analyze(&self, Parameters(a): Parameters<LiveAnalyzeArgs>) -> CallToolResult {
