@@ -188,3 +188,55 @@ fn sample_rate_change_starts_the_meters_over() {
     e.prepare(96_000.0, 512);
     assert_eq!(e.take_meters().integrated_lufs, f32::NEG_INFINITY);
 }
+
+/// ADR 0006 É5: the output correlation equals the offline analysis to
+/// 0.01 on a steady signal; band correlations follow the imager's
+/// crossovers; mono loss reads 0 for mono and climbs high for opposite
+/// polarity (the 300 ms average still holds a trace of the mono part).
+#[test]
+fn correlation_and_mono_loss_follow_the_output() {
+    use mastering_protocol::ImagerField;
+
+    let n = (3.0 * SR) as usize;
+    let tone = |f: f64, a: f64| -> Vec<f32> {
+        (0..n)
+            .map(|i| (a * (std::f64::consts::TAU * f * i as f64 / SR).sin()) as f32)
+            .collect()
+    };
+    // Low band mono (60 Hz), high band opposite polarity (9 kHz).
+    let lo = tone(60.0, 0.3);
+    let hi = tone(9_000.0, 0.2);
+    let l: Vec<f32> = lo.iter().zip(&hi).map(|(a, b)| a + b).collect();
+    let r: Vec<f32> = lo.iter().zip(&hi).map(|(a, b)| a - b).collect();
+    let mut e = Engine::new();
+    e.prepare(SR, 512);
+    e.set_param(ParamId::imager(ImagerField::Xover1), 200.0);
+    e.set_param(ParamId::imager(ImagerField::Xover3), 6_000.0);
+    let (ol, or) = run(&mut e, &l, &r, 512);
+    let f = e.take_meters();
+    let tail = n / 2;
+    let offline = mastering_analysis::analyze(&ol[tail..], &or[tail..], SR)
+        .stereo
+        .correlation
+        .unwrap();
+    assert!(
+        (f64::from(f.correlation) - offline).abs() < 0.01,
+        "{} vs {offline}",
+        f.correlation
+    );
+    assert!(f.band_correlation[0] > 0.99, "{:?}", f.band_correlation);
+    assert!(f.band_correlation[3] < -0.99, "{:?}", f.band_correlation);
+
+    let mut e = Engine::new();
+    e.prepare(SR, 512);
+    run(&mut e, &lo, &lo, 512);
+    let f = e.take_meters();
+    assert!(
+        f.mono_loss_db.abs() < 1e-3 && f.correlation > 0.999,
+        "{f:?}"
+    );
+    let neg: Vec<f32> = lo.iter().map(|v| -v).collect();
+    run(&mut e, &lo, &neg, 512);
+    let f = e.take_meters();
+    assert!(f.correlation < -0.999 && f.mono_loss_db > 40.0, "{f:?}");
+}

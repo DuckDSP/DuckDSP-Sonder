@@ -213,6 +213,12 @@ pub struct MeterFrame {
     pub loudness_range_lu: f32,
     /// Output samples at or above full scale.
     pub clipped_samples: u32,
+    /// Output stereo correlation (−1 to 1, 1 for silence), whole band and
+    /// in the 4 imager bands; current values (ADR 0006 §3.4).
+    pub correlation: f32,
+    pub band_correlation: [f32; 4],
+    /// Level lost by summing the output to mono, positive dB.
+    pub mono_loss_db: f32,
 }
 
 impl Default for MeterFrame {
@@ -228,6 +234,9 @@ impl Default for MeterFrame {
             integrated_lufs: f32::NEG_INFINITY,
             loudness_range_lu: 0.0,
             clipped_samples: 0,
+            correlation: 1.0,
+            band_correlation: [1.0; 4],
+            mono_loss_db: 0.0,
         }
     }
 }
@@ -256,6 +265,8 @@ pub struct MeterCells {
     integrated: AtomicU32,
     range: AtomicU32,
     clipped: AtomicU32,
+    /// Correlation, the 4 band correlations, mono loss.
+    stereo: [AtomicU32; 6],
     /// Whether loudness values were ever published (0 bits would read
     /// as 0 LUFS otherwise).
     loudness_valid: AtomicU32,
@@ -288,6 +299,17 @@ impl MeterCells {
         self.range
             .store(f.loudness_range_lu.to_bits(), Ordering::Relaxed);
         self.clipped.fetch_add(f.clipped_samples, Ordering::Relaxed);
+        let stereo = [
+            f.correlation,
+            f.band_correlation[0],
+            f.band_correlation[1],
+            f.band_correlation[2],
+            f.band_correlation[3],
+            f.mono_loss_db,
+        ];
+        for (cell, v) in self.stereo.iter().zip(stereo) {
+            cell.store(v.to_bits(), Ordering::Relaxed);
+        }
         self.loudness_valid.store(1, Ordering::Release);
     }
 
@@ -311,6 +333,10 @@ impl MeterCells {
             f.short_term_lufs = get(&self.short_term);
             f.integrated_lufs = get(&self.integrated);
             f.loudness_range_lu = get(&self.range);
+            let s: [f32; 6] = std::array::from_fn(|i| get(&self.stereo[i]));
+            f.correlation = s[0];
+            f.band_correlation = [s[1], s[2], s[3], s[4]];
+            f.mono_loss_db = s[5];
         }
         f
     }

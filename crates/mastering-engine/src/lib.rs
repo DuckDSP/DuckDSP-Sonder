@@ -32,15 +32,16 @@
 //! only read the signal: the output does not depend on them.
 
 use mastering_analysis::{LoudnessMeter, MeterFrame};
+use mastering_dsp::crossover::BandSplitter4;
 use mastering_dsp::smoother::LinearSmoother;
 use mastering_dsp::{
-    Compressor, DynamicEq, GainStage, MultibandDynamics, ParametricEq, StereoProcessor,
-    TruePeakDetector, TruePeakLimiter,
+    Compressor, CorrelationMeter, DynamicEq, GainStage, MultibandDynamics, ParametricEq,
+    StereoImager, StereoProcessor, TruePeakDetector, TruePeakLimiter,
 };
 use mastering_protocol::{
     CHAIN_SLOTS, ChainModule, CompressorSettings, DYN_EQ_BAND_COUNT, DynEqBand, EQ_BAND_COUNT,
-    EngineState, EqBand, GLOBAL_BYPASS, LimiterField, LimiterSettings, ModuleId, MultibandSettings,
-    ParamId, TpOversampling, chain_order, ids,
+    EngineState, EqBand, GLOBAL_BYPASS, ImagerSettings, LimiterField, LimiterSettings, ModuleId,
+    MultibandSettings, ParamId, TpOversampling, chain_order, ids,
 };
 
 /// Order of the reorderable section.
@@ -58,6 +59,7 @@ pub struct Engine {
     eq: ParametricEq,
     dyn_eq: DynamicEq,
     mb: MultibandDynamics,
+    imager: StereoImager,
     comp: Compressor,
     limiter: TruePeakLimiter,
     output: GainStage,
@@ -98,6 +100,11 @@ struct Meters {
     limiter_gr_db: f32,
     true_peak: [TruePeakDetector; 2],
     loudness: LoudnessMeter,
+    /// Output correlation, whole band and in the imager's bands (split
+    /// at its crossovers, unsmoothed).
+    correlation: CorrelationMeter,
+    splitter: BandSplitter4,
+    band_correlation: [CorrelationMeter; 4],
 }
 
 /// A sample at or above full scale counts as clipped (same rule as
@@ -120,7 +127,14 @@ impl Meters {
                 TruePeakDetector::new(TpOversampling::X4),
             ],
             loudness: LoudnessMeter::new(sample_rate),
+            correlation: CorrelationMeter::new(sample_rate),
+            splitter: BandSplitter4::default(),
+            band_correlation: [CorrelationMeter::new(sample_rate); 4],
         }
+    }
+
+    fn set_crossovers(&mut self, freqs: [f64; 3]) {
+        self.splitter.set_freqs(self.loudness.sample_rate(), freqs);
     }
 
     fn input(&mut self, left: &[f32], right: &[f32]) {
@@ -146,6 +160,18 @@ impl Meters {
             (self.out_peak[ch], self.out_true_peak[ch]) = (peak, tp);
         }
         self.loudness.process(left, right);
+        for (&l, &r) in left.iter().zip(right) {
+            let (l, r) = (f64::from(l), f64::from(r));
+            self.correlation.push(l, r);
+            for (m, (bl, br)) in self
+                .band_correlation
+                .iter_mut()
+                .zip(self.splitter.split(l, r))
+            {
+                m.push(bl, br);
+            }
+        }
+        self.splitter.flush_denormals(1e-30);
     }
 
     #[allow(clippy::cast_possible_truncation)]
@@ -162,6 +188,12 @@ impl Meters {
             integrated_lufs: l.integrated_lufs() as f32,
             loudness_range_lu: l.loudness_range_lu() as f32,
             clipped_samples: self.clipped,
+            correlation: self.correlation.correlation() as f32,
+            band_correlation: self
+                .band_correlation
+                .each_ref()
+                .map(|m| m.correlation() as f32),
+            mono_loss_db: self.correlation.mono_loss_db() as f32,
         };
         self.in_peak = [0.0; 2];
         self.out_peak = [0.0; 2];
@@ -179,6 +211,11 @@ impl Meters {
             d.reset();
         }
         self.loudness.reset_windows();
+        self.correlation.reset();
+        self.splitter.reset();
+        for m in &mut self.band_correlation {
+            m.reset();
+        }
     }
 }
 
@@ -251,6 +288,7 @@ impl Engine {
             eq: ParametricEq::new(),
             dyn_eq: DynamicEq::new(),
             mb: MultibandDynamics::new(),
+            imager: StereoImager::new(),
             comp: Compressor::new(),
             limiter: TruePeakLimiter::new(),
             output: GainStage::new(),
@@ -282,12 +320,15 @@ impl Engine {
         let n = max_block_size.max(1);
         if sample_rate != self.meters.loudness.sample_rate() {
             self.meters = Meters::new(sample_rate);
+            self.meters
+                .set_crossovers(ImagerSettings::from_state(&self.current).crossovers());
         }
         self.dry_l = vec![0.0; n];
         self.dry_r = vec![0.0; n];
         self.eq.prepare(sample_rate, n);
         self.dyn_eq.prepare(sample_rate, n);
         self.mb.prepare(sample_rate, n);
+        self.imager.prepare(sample_rate, n);
         self.comp.prepare(sample_rate, n);
         self.limiter.prepare(sample_rate, n);
         self.output.prepare(sample_rate, n);
@@ -308,6 +349,7 @@ impl Engine {
         self.eq.reset();
         self.dyn_eq.reset();
         self.mb.reset();
+        self.imager.reset();
         self.comp.reset();
         self.limiter.reset();
         self.output.reset();
@@ -373,6 +415,11 @@ impl Engine {
             ModuleId::Multiband => self
                 .mb
                 .set_params(&MultibandSettings::from_state(&self.current)),
+            ModuleId::Imager => {
+                let s = ImagerSettings::from_state(&self.current);
+                self.imager.set_params(&s);
+                self.meters.set_crossovers(s.crossovers());
+            }
         }
     }
 
@@ -390,6 +437,9 @@ impl Engine {
             self.dyn_eq
                 .snap(&dyn_bands, c.get(ParamId::DYN_EQ_BYPASS) >= 0.5);
             self.mb.snap(&MultibandSettings::from_state(c));
+            let im = ImagerSettings::from_state(c);
+            self.imager.snap(&im);
+            self.meters.set_crossovers(im.crossovers());
             self.comp.snap(&CompressorSettings::from_state(c));
             self.limiter.snap(&LimiterSettings::from_state(c));
             self.order = chain_order(c);
@@ -421,6 +471,7 @@ impl Engine {
         self.eq.latency_samples()
             + self.dyn_eq.latency_samples()
             + self.mb.latency_samples()
+            + self.imager.latency_samples()
             + self.comp.latency_samples()
             + self.limiter.latency_samples()
             + self.output.latency_samples()
@@ -550,8 +601,9 @@ impl Engine {
                 ChainModule::DynamicEq => self.dyn_eq.process(left, right),
                 ChainModule::Compressor => self.comp.process(left, right),
                 ChainModule::Multiband => self.mb.process(left, right),
-                // Not built yet (ADR 0006, É5 and É6).
-                ChainModule::Imager | ChainModule::Exciter => {}
+                ChainModule::Imager => self.imager.process(left, right),
+                // Not built yet (ADR 0006, É6).
+                ChainModule::Exciter => {}
             }
         }
         self.meters.comp_gr_db = self.meters.comp_gr_db.max(self.comp.gain_reduction_db());

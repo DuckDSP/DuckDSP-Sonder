@@ -460,7 +460,10 @@ mod tests {
         let v4 = |p: &ParamSpec| {
             slot(p)
                 || p.key.ends_with(".channel")
-                || matches!(p.module, ModuleId::DynamicEq | ModuleId::Multiband)
+                || matches!(
+                    p.module,
+                    ModuleId::DynamicEq | ModuleId::Multiband | ModuleId::Imager
+                )
         };
         for p in ALL_PARAMS {
             let new = matches!(p.module, ModuleId::Compressor | ModuleId::Limiter);

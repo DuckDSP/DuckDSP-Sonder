@@ -53,6 +53,7 @@ pub const STATES: &[(&str, &str)] = &[
     ("eq-ms", include_str!("../corpus/states/eq-ms.json")),
     ("dyneq", include_str!("../corpus/states/dyneq.json")),
     ("multiband", include_str!("../corpus/states/multiband.json")),
+    ("imager", include_str!("../corpus/states/imager.json")),
 ];
 
 /// A named state: `"default"` or one of [`STATES`], optionally followed
@@ -558,6 +559,29 @@ fn phase4_cases(signals: &[(&str, Signal)]) -> Vec<Case> {
         (96_001, "chain.slot3", 3.0),
         (96_001, "chain.slot4", 2.0),
         (120_000, "mb.band_count", 1.0),
+    ];
+    out.push(automation);
+    // Stereo imager (É5).
+    for sig in ["pink", "loud-master", "sweep", "left-only", "anti-phase"] {
+        out.push(Case::new(&format!("{sig}/imager"), by_name(sig), "imager"));
+    }
+    out.push(Case::new("loud-master/imager@44100", by_name("loud-master"), "imager").at(44_100.0));
+    let mut automation = Case::new(
+        "loud-master/imager-automation",
+        by_name("loud-master"),
+        "imager",
+    );
+    automation.automation = vec![
+        (12_000, "imager.xover2_hz", 1000.0),
+        (30_000, "imager.band4.width_pct", 0.0),
+        (48_123, "imager.mono_bass", 0.0),
+        (54_000, "imager.mono_freq_hz", 250.0),
+        (60_000, "imager.bypass", 1.0),
+        (72_000, "imager.bypass", 0.0),
+        (84_000, "imager.band1.width_pct", 200.0),
+        (96_001, "chain.slot3", 4.0),
+        (96_001, "chain.slot6", 2.0),
+        (120_000, "imager.mono_bass", 1.0),
     ];
     out.push(automation);
     out

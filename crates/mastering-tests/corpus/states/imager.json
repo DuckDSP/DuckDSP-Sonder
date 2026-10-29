@@ -1,0 +1,15 @@
+{
+  "schema_version": 4,
+  "params": {
+    "imager.bypass": 0,
+    "imager.xover1_hz": 150,
+    "imager.xover2_hz": 2500,
+    "imager.xover3_hz": 7000,
+    "imager.band1.width_pct": 40,
+    "imager.band2.width_pct": 100,
+    "imager.band3.width_pct": 130,
+    "imager.band4.width_pct": 160,
+    "imager.mono_bass": 1,
+    "imager.mono_freq_hz": 110
+  }
+}
