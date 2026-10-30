@@ -1093,7 +1093,7 @@ pub struct GlobalTailParams {
     #[param(
         id = 0,
         name = "Bypass Level Match",
-        default = true,
+        default = false,
         flags = "automatable"
     )]
     pub bypass_match: BoolParam,

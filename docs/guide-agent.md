@@ -104,7 +104,7 @@ d'avoir joué une fois.
 ### Bypass global à volume égal
 
 `global.bypass` court-circuite toute la chaîne (fondu sans clic, latence
-inchangée). Avec `global.bypass_match` (activé par défaut), l'entrée est
+inchangée). Avec `global.bypass_match` (désactivé par défaut, bouton **Match** de l'en-tête), l'entrée est
 alors jouée à la loudness de la sortie traitée (pondération K, moyenne sur
 environ 3 s, ±24 dB au plus) : la comparaison avec / sans Sonder porte sur
 le traitement, pas sur le volume. L'agent peut basculer les deux comme

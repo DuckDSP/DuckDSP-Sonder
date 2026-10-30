@@ -317,11 +317,11 @@ pub const GLOBAL_BYPASS_MATCH: ParamSpec = ParamSpec {
     name: "Bypass Level Match",
     module: ModuleId::Global,
     unit: Unit::None,
-    kind: ParamKind::Bool { default: true },
+    kind: ParamKind::Bool { default: false },
     smoothing_ms: 50.0,
     automatable: true,
     since: 5,
-    description: "While the global bypass is on, play the dry input at the loudness of the processed output (K-weighted, about 3 s average, at most ±24 dB), so the comparison is not biased by level. Off: the dry input as it is.",
+    description: "While the global bypass is on, play the dry input at the loudness of the processed output (K-weighted, about 3 s average, at most ±24 dB), so the comparison is not biased by level; it can clip when the chain raises the level a lot. Off (default): the dry input as it is.",
 };
 
 pub const EQ_BYPASS: ParamSpec = ParamSpec {

@@ -125,6 +125,14 @@ fn defaults_pass_through_bit_exact() {
 }
 
 #[test]
+fn bypass_plays_the_input_level_by_default() {
+    assert_eq!(
+        EngineState::default().get(ParamId::GLOBAL_BYPASS_MATCH),
+        0.0
+    );
+}
+
+#[test]
 fn global_bypass_outputs_exact_input() {
     let input = signal(20_000);
     let mut s = busy_state();
@@ -151,6 +159,7 @@ fn matched_bypass_plays_the_input_at_the_output_loudness() {
     s.set(ParamId::OUTPUT_GAIN, -9.0);
     let processed = render(&mut engine_with(&s, 512), &input, 512, &vec![]);
     s.set(ParamId::GLOBAL_BYPASS, 1.0);
+    s.set(ParamId::GLOBAL_BYPASS_MATCH, 1.0);
     let mut e = engine_with(&s, 512);
     let bypassed = render(&mut e, &input, 512, &vec![]);
     let diff_db = 10.0 * (tail_ms(&bypassed[..n]) / tail_ms(&processed[..n])).log10();
@@ -171,6 +180,7 @@ fn matched_bypass_is_independent_of_block_size() {
     let input = signal(30_000);
     let mut s = busy_state();
     s.set(ParamId::GLOBAL_BYPASS, 1.0);
+    s.set(ParamId::GLOBAL_BYPASS_MATCH, 1.0);
     let events = vec![
         (9_000, ParamId::GLOBAL_BYPASS_MATCH, 0.0),
         (15_000, ParamId::GLOBAL_BYPASS_MATCH, 1.0),
@@ -193,6 +203,7 @@ fn matched_bypass_holds_its_gain_through_silence() {
     let mut s = EngineState::default();
     s.set(ParamId::OUTPUT_GAIN, -6.0);
     s.set(ParamId::GLOBAL_BYPASS, 1.0);
+    s.set(ParamId::GLOBAL_BYPASS_MATCH, 1.0);
     let mut e = engine_with(&s, 512);
     let out = render(&mut e, &(l, r), 512, &vec![]);
     assert!(out.iter().all(|x| x.is_finite()));
