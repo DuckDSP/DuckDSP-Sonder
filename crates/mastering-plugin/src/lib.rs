@@ -47,6 +47,10 @@ pub struct SonderDsp {
     needs_snap: bool,
     left: Box<[f32; SCRATCH_FRAMES]>,
     right: Box<[f32; SCRATCH_FRAMES]>,
+    /// The master (before level match and bypass) for the spectrum and
+    /// the agent's output capture.
+    master_l: Box<[f32; SCRATCH_FRAMES]>,
+    master_r: Box<[f32; SCRATCH_FRAMES]>,
     /// Last integrated-loudness reset request handled (generation).
     reset_seen: u32,
     /// Whether an editor is drawing (rings fed only then).
@@ -64,6 +68,8 @@ impl Default for SonderDsp {
             needs_snap: true,
             left: Box::new([0.0; SCRATCH_FRAMES]),
             right: Box::new([0.0; SCRATCH_FRAMES]),
+            master_l: Box::new([0.0; SCRATCH_FRAMES]),
+            master_r: Box::new([0.0; SCRATCH_FRAMES]),
             reset_seen: 0,
             feed: FeedGate::default(),
             sample_rate: 48_000.0,
@@ -162,12 +168,15 @@ impl PluginLogic for Sonder {
             if let Some(c) = capture {
                 c.input.push(l, r);
             }
-            state.engine.process(l, r);
+            let (ml, mr) = (&mut state.master_l[..n], &mut state.master_r[..n]);
+            state.engine.process_with_master(l, r, ml, mr);
+            // Spectrum and capture read the real master, not the level
+            // matched or bypassed signal the user hears.
             if feed {
-                analysis.post.push(l, r);
+                analysis.post.push(ml, mr);
             }
             if let Some(c) = capture {
-                c.output.push(l, r);
+                c.output.push(ml, mr);
             }
             // The user may listen to the reference instead; meters,
             // spectrum and captures stay on the mix.

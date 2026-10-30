@@ -110,8 +110,9 @@ chaîne est ramenée à la loudness de l'entrée (pondération K, moyenne sur
 environ 3 s, jamais remontée) : la comparaison avec / sans Sonder porte sur
 le traitement, pas sur le volume, sans écrêtage. L'agent peut basculer les
 deux comme n'importe quel paramètre (`live_set_parameters` ou une
-proposition). Attention : avec Match, `tap: "output"` capte la chaîne
-baissée ; pour mesurer la loudness finale, coupez Match avant l'analyse.
+proposition). Les mesures, le spectre et `tap: "output"` lisent toujours
+le vrai master, avant Match et avant le bypass : ce que l'utilisateur
+écoute pendant la comparaison ne fausse pas l'analyse.
 
 ### Analyse complète (`analyze_audio`, `live_analyze`, `measure_render`)
 
