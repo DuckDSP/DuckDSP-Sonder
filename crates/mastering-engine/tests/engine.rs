@@ -177,6 +177,32 @@ fn level_match_brings_the_chain_down_to_the_input_loudness() {
 }
 
 #[test]
+fn meters_and_master_ignore_the_level_match_and_the_bypass() {
+    // Chain at -9 dB: whatever the user hears (bypassed, or matched), the
+    // meters and the master copy describe the processed master.
+    let input = signal(48_000);
+    let mut s = EngineState::default();
+    s.set(ParamId::OUTPUT_GAIN, -9.0);
+    let mut plain = engine_with(&s, 512);
+    let processed = render(&mut plain, &input, 512, &vec![]);
+    let want = plain.take_meters().out_peak;
+    for (bypass, matched) in [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+        s.set(ParamId::GLOBAL_BYPASS, bypass);
+        s.set(ParamId::GLOBAL_BYPASS_MATCH, matched);
+        let mut e = engine_with(&s, 512);
+        let (mut l, mut r) = input.clone();
+        let (mut ml, mut mr) = (vec![0.0; l.len()], vec![0.0; l.len()]);
+        e.process_with_master(&mut l, &mut r, &mut ml, &mut mr);
+        assert_eq!(e.take_meters().out_peak, want, "{bypass} {matched}");
+        let n = ml.len();
+        assert!(
+            ml == processed[..n] && mr == processed[n..],
+            "{bypass} {matched}"
+        );
+    }
+}
+
+#[test]
 fn level_match_never_raises_a_quieter_chain() {
     let input = signal(2 * 48_000);
     let mut s = EngineState::default();

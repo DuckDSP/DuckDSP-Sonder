@@ -29,7 +29,9 @@
 //! block. Output is independent of block size: every module advances one
 //! step per sample.
 //!
-//! Meters (ADR 0004 §3.5): the engine measures its own input and output,
+//! Meters (ADR 0004 §3.5): the engine measures its own input and output
+//! (the master: after the output gain, before the level match and the
+//! global bypass, so they always describe the real master),
 //! so the plugin and the offline renderer read the same numbers. They
 //! only read the signal: the output does not depend on them.
 
@@ -89,6 +91,10 @@ pub struct Engine {
     dry_r: Vec<f32>,
     /// Delays the dry copy by the chain latency.
     dry_delay: DelayLine,
+    /// The master as it leaves the output gain, before the level match
+    /// and the bypass: what the meters (and the plugin's captures) read.
+    master_l: Vec<f32>,
+    master_r: Vec<f32>,
     /// Per-frame output gain and global wet, computed at input time
     /// (sized like the dry copy), then delayed by the chain latency.
     ctrl_gain: Vec<f32>,
@@ -397,6 +403,8 @@ impl Engine {
             dry_l: Vec::new(),
             dry_r: Vec::new(),
             dry_delay: DelayLine::default(),
+            master_l: Vec::new(),
+            master_r: Vec::new(),
             ctrl_gain: Vec::new(),
             ctrl_wet: Vec::new(),
             ctrl_delay: DelayLine::default(),
@@ -423,6 +431,8 @@ impl Engine {
         }
         self.dry_l = vec![0.0; n];
         self.dry_r = vec![0.0; n];
+        self.master_l = vec![0.0; n];
+        self.master_r = vec![0.0; n];
         self.eq.prepare(sample_rate, n);
         self.dyn_eq.prepare(sample_rate, n);
         self.mb.prepare(sample_rate, n);
@@ -603,13 +613,36 @@ impl Engine {
     /// Process in place. Any length; `left` and `right` must have the same
     /// length (the shorter one bounds the work otherwise). Real-time safe.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.process_with_master(left, right, &mut [], &mut []);
+    }
+
+    /// [`process`](Self::process), also copying the master (the chain
+    /// output before the level match and the global bypass, what the
+    /// meters read) into `master_l` / `master_r` where they are long
+    /// enough. Real-time safe.
+    pub fn process_with_master(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        master_l: &mut [f32],
+        master_r: &mut [f32],
+    ) {
         let n = left.len().min(right.len());
         let chunk = self.dry_l.len();
         let mut start = 0;
         while start < n {
             let end = (start + chunk).min(n);
             self.process_chunk(&mut left[start..end], &mut right[start..end]);
-            self.meters.output(&left[start..end], &right[start..end]);
+            let m = end - start;
+            self.meters.output(&self.master_l[..m], &self.master_r[..m]);
+            for (out, src) in [
+                (&mut *master_l, &self.master_l),
+                (&mut *master_r, &self.master_r),
+            ] {
+                if let Some(dst) = out.get_mut(start..end) {
+                    dst.copy_from_slice(&src[..m]);
+                }
+            }
             start = end;
         }
     }
@@ -656,6 +689,8 @@ impl Engine {
             let (k, w) = (self.ctrl_gain[i], self.ctrl_wet[i]);
             left[i] *= k;
             right[i] *= k;
+            self.master_l[i] = left[i];
+            self.master_r[i] = right[i];
             let (dl, dr) = (self.dry_l[i], self.dry_r[i]);
             let g = self.level_match.push((dl, dr), (left[i], right[i]));
             if matching {
