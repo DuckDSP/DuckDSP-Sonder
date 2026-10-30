@@ -1087,6 +1087,18 @@ pub struct DynEqBand4 {
     pub channel: EnumParam<EqChannelParam>,
 }
 
+/// Global parameters added after schema 4, host ids from 10.
+#[derive(Params)]
+pub struct GlobalTailParams {
+    #[param(
+        id = 0,
+        name = "Bypass Level Match",
+        default = true,
+        flags = "automatable"
+    )]
+    pub bypass_match: BoolParam,
+}
+
 /// Sonder's full parameter set.
 /// Exciter character, in protocol order (`ExciterCharacter`).
 #[derive(ParamEnum)]
@@ -1615,6 +1627,11 @@ pub struct SonderParams {
     #[nested(base = 7000)]
     pub exciter: ExciterParams,
 
+    /// Schema 5. Nested so it comes after the exciter, as in the
+    /// protocol's order (direct fields are listed before nested ones).
+    #[nested(base = 10)]
+    pub tail: GlobalTailParams,
+
     /// Saved with the host state so a later protocol version can
     /// migrate projects written by this one (see [`SchemaVersionCell`]).
     #[persist = "schema_version"]
@@ -1654,7 +1671,7 @@ pub(crate) use SonderParamsParamId as P;
 
 // The derive needs literal ids; these keep them tied to the protocol.
 const _: () = assert!(ids::OUTPUT_GAIN == 1 && ids::GLOBAL_BYPASS == 2);
-const _: () = assert!(ids::EQ_BYPASS == 100);
+const _: () = assert!(ids::EQ_BYPASS == 100 && ids::GLOBAL_BYPASS_MATCH == 10);
 const _: () = {
     assert!(ids::CHAIN_ORDER == 3 && ids::CHAIN_SLOT_BASE == 4 && CHAIN_SLOTS == 6);
     assert!(ids::COMP_BASE == 2000 && ids::LIMITER_BASE == 3000);
@@ -1771,6 +1788,10 @@ impl SonderParams {
         s.set(
             ParamId::GLOBAL_BYPASS,
             f64::from(u8::from(self.bypass.value())),
+        );
+        s.set(
+            ParamId::GLOBAL_BYPASS_MATCH,
+            f64::from(u8::from(self.tail.bypass_match.value())),
         );
         s.set(
             ParamId::EQ_BYPASS,

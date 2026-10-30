@@ -101,6 +101,18 @@ Comparer `tap: "input"` et `tap: "output"` sur le même passage montre ce que
 Sonder change. Comme les deux tampons sont remplis en même temps, il suffit
 d'avoir joué une fois.
 
+### Bypass global à volume égal
+
+`global.bypass` court-circuite toute la chaîne (fondu sans clic, latence
+inchangée). Avec `global.bypass_match` (activé par défaut), l'entrée est
+alors jouée à la loudness de la sortie traitée (pondération K, moyenne sur
+environ 3 s, ±24 dB au plus) : la comparaison avec / sans Sonder porte sur
+le traitement, pas sur le volume. L'agent peut basculer les deux comme
+n'importe quel paramètre (`live_set_parameters` ou une proposition).
+Attention : pendant le bypass, `tap: "output"` capte l'entrée ainsi
+compensée ; pour mesurer le traitement, rétablissez le bypass avant
+l'analyse.
+
 ### Analyse complète (`analyze_audio`, `live_analyze`, `measure_render`)
 
 - Loudness BS.1770 : intégrée, court terme, LRA.

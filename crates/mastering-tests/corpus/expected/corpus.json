@@ -4545,7 +4545,7 @@
       }
     },
     "loud-master/limiter-automation": {
-      "definition": "LoudMaster { peak_dbfs: -0.3 } | master-chain | 48000 Hz | 192000 frames | block 512 | @24000 limiter.bypass=1 | @48123 limiter.bypass=0 | @72000 limiter.ceiling_db=-3 | @96001 limiter.tp_oversampling=1 | @110000 limiter.input_db=12 | @120000 output.gain_db=6 | @144000 limiter.release_ms=10 | @150000 limiter.auto_release=0 | @168000 global.bypass=1 | @180000 global.bypass=0",
+      "definition": "LoudMaster { peak_dbfs: -0.3 } | master-chain+global.bypass_match=0 | 48000 Hz | 192000 frames | block 512 | @24000 limiter.bypass=1 | @48123 limiter.bypass=0 | @72000 limiter.ceiling_db=-3 | @96001 limiter.tp_oversampling=1 | @110000 limiter.input_db=12 | @120000 output.gain_db=6 | @144000 limiter.release_ms=10 | @150000 limiter.auto_release=0 | @168000 global.bypass=1 | @180000 global.bypass=0",
       "metrics": {
         "integrated_lufs": -6.486690225998804,
         "loudness_range_lu": 0.21999999999999886,
@@ -5961,7 +5961,7 @@
       }
     },
     "pink/automation": {
-      "definition": "Pink { peak_dbfs: -6.0 } | eight-bands | 48000 Hz | 192000 frames | block 512 | @24000 output.gain_db=-6 | @48123 eq.band5.enabled=0 | @72000 eq.band3.gain_db=6 | @96001 eq.bypass=1 | @120000 eq.bypass=0 | @144000 global.bypass=1 | @168000 global.bypass=0",
+      "definition": "Pink { peak_dbfs: -6.0 } | eight-bands+global.bypass_match=0 | 48000 Hz | 192000 frames | block 512 | @24000 output.gain_db=-6 | @48123 eq.band5.enabled=0 | @72000 eq.band3.gain_db=6 | @96001 eq.bypass=1 | @120000 eq.bypass=0 | @144000 global.bypass=1 | @168000 global.bypass=0",
       "metrics": {
         "integrated_lufs": -19.38629532071783,
         "loudness_range_lu": 0.2700000000000031,
@@ -7259,7 +7259,7 @@
       }
     },
     "pink/global-bypass": {
-      "definition": "Pink { peak_dbfs: -6.0 } | eight-bands+global.bypass=1 | 48000 Hz | 192000 frames | block 512",
+      "definition": "Pink { peak_dbfs: -6.0 } | eight-bands+global.bypass=1+global.bypass_match=0 | 48000 Hz | 192000 frames | block 512",
       "metrics": {
         "integrated_lufs": -16.30093917792944,
         "loudness_range_lu": 0.00999999999999801,

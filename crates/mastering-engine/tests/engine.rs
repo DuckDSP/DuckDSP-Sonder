@@ -129,9 +129,77 @@ fn global_bypass_outputs_exact_input() {
     let input = signal(20_000);
     let mut s = busy_state();
     s.set(ParamId::GLOBAL_BYPASS, 1.0);
+    s.set(ParamId::GLOBAL_BYPASS_MATCH, 0.0);
     let mut e = engine_with(&s, 256);
     let out = render(&mut e, &input, 256, &vec![]);
     assert_eq!(out, delayed(&input));
+}
+
+/// Mean square over the second half of a rendered channel.
+fn tail_ms(x: &[f32]) -> f64 {
+    let t = &x[x.len() / 2..];
+    t.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / t.len() as f64
+}
+
+#[test]
+fn matched_bypass_plays_the_input_at_the_output_loudness() {
+    // Chain at -9 dB: bypassed with the match on, the input comes out at
+    // the processed level (within 0.5 dB), as a scaled copy of the input.
+    let n = 4 * 48_000;
+    let input = signal(n);
+    let mut s = EngineState::default();
+    s.set(ParamId::OUTPUT_GAIN, -9.0);
+    let processed = render(&mut engine_with(&s, 512), &input, 512, &vec![]);
+    s.set(ParamId::GLOBAL_BYPASS, 1.0);
+    let mut e = engine_with(&s, 512);
+    let bypassed = render(&mut e, &input, 512, &vec![]);
+    let diff_db = 10.0 * (tail_ms(&bypassed[..n]) / tail_ms(&processed[..n])).log10();
+    assert!(diff_db.abs() < 0.5, "matched level off by {diff_db} dB");
+    assert!(
+        (e.bypass_match_db() + 9.0).abs() < 0.5,
+        "{}",
+        e.bypass_match_db()
+    );
+    // Off: the input as it is.
+    e.set_param(ParamId::GLOBAL_BYPASS_MATCH, 0.0);
+    assert_eq!(e.bypass_match_db(), 0.0);
+}
+
+#[test]
+fn matched_bypass_is_independent_of_block_size() {
+    let input = signal(30_000);
+    let mut s = busy_state();
+    s.set(ParamId::GLOBAL_BYPASS, 1.0);
+    let events = vec![
+        (9_000, ParamId::GLOBAL_BYPASS_MATCH, 0.0),
+        (15_000, ParamId::GLOBAL_BYPASS_MATCH, 1.0),
+        (21_000, ParamId::GLOBAL_BYPASS, 0.0),
+    ];
+    let reference = render(&mut engine_with(&s, 4096), &input, 4096, &events);
+    for block in [1, 64, 127, 1000] {
+        let out = render(&mut engine_with(&s, 4096), &input, block, &events);
+        assert!(out == reference, "block {block} differs");
+    }
+}
+
+#[test]
+fn matched_bypass_holds_its_gain_through_silence() {
+    let n = 2 * 48_000;
+    let (mut l, mut r) = signal(n);
+    for x in l[n / 2..].iter_mut().chain(r[n / 2..].iter_mut()) {
+        *x = 0.0;
+    }
+    let mut s = EngineState::default();
+    s.set(ParamId::OUTPUT_GAIN, -6.0);
+    s.set(ParamId::GLOBAL_BYPASS, 1.0);
+    let mut e = engine_with(&s, 512);
+    let out = render(&mut e, &(l, r), 512, &vec![]);
+    assert!(out.iter().all(|x| x.is_finite()));
+    assert!(
+        (e.bypass_match_db() + 6.0).abs() < 0.5,
+        "{}",
+        e.bypass_match_db()
+    );
 }
 
 #[test]

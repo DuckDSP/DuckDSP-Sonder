@@ -186,3 +186,4 @@ comment = "Low-ratio slow compression that holds the mix together, safety limite
 7004 = 3000.0  # exciter.tone_hz
 7005 = 0.0  # exciter.output_db
 7006 = 2.0  # exciter.oversampling
+10 = 1.0  # global.bypass_match

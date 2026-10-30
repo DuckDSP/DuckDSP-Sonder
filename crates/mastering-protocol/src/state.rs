@@ -108,7 +108,7 @@ mod json {
     /// keys it dropped. Pure functions, each covered by a test.
     type Migration = fn(&mut BTreeMap<String, f64>) -> Vec<String>;
     const MIGRATIONS: [Migration; (PARAM_SCHEMA_VERSION - 1) as usize] =
-        [v1_to_v2, v2_to_v3, v3_to_v4];
+        [v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5];
 
     /// v1 → v2: EQ added. v1 keys keep their meaning; new keys take
     /// their defaults by being absent.
@@ -151,6 +151,13 @@ mod json {
             );
         }
         dropped
+    }
+
+    /// v4 → v5: `global.bypass_match` added (default on). v4 keys keep
+    /// their meaning; a v4 file cannot carry the new key, so it is
+    /// dropped and reported if present.
+    fn v4_to_v5(params: &mut BTreeMap<String, f64>) -> Vec<String> {
+        drop_added_after(params, 4)
     }
 
     /// Remove the keys a file at schema `version` cannot carry; return them.
