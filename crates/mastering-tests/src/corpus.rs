@@ -286,7 +286,11 @@ pub fn cases() -> Vec<Case> {
             master,
             "phase1-reference+output.gain_db=6",
         ),
-        Case::new("pink/global-bypass", pink, "eight-bands+global.bypass=1"),
+        Case::new(
+            "pink/global-bypass",
+            pink,
+            "eight-bands+global.bypass=1+global.bypass_match=0",
+        ),
         Case::new("pink/eq-bypass", pink, "eight-bands+eq.bypass=1"),
         Case::new("pink/phase1-reference@44100", pink, "phase1-reference").at(44_100.0),
         Case::new("pink/phase1-reference@96000", pink, "phase1-reference").at(96_000.0),
@@ -310,7 +314,7 @@ pub fn cases() -> Vec<Case> {
 
     // Parameter changes during the render: gain steps (ramped), a band
     // switched off and on, the EQ and the whole chain bypassed.
-    let mut automation = Case::new("pink/automation", pink, "eight-bands");
+    let mut automation = Case::new("pink/automation", pink, "eight-bands+global.bypass_match=0");
     automation.automation = vec![
         (24_000, "output.gain_db", -6.0),
         (48_123, "eq.band5.enabled", 0.0),
@@ -464,7 +468,11 @@ fn limiter_cases(signals: &[(&str, Signal)]) -> Vec<Case> {
         }
         out.push(c);
     }
-    let mut automation = Case::new("loud-master/limiter-automation", master, "master-chain");
+    let mut automation = Case::new(
+        "loud-master/limiter-automation",
+        master,
+        "master-chain+global.bypass_match=0",
+    );
     automation.automation = vec![
         (24_000, "limiter.bypass", 1.0),
         (48_123, "limiter.bypass", 0.0),

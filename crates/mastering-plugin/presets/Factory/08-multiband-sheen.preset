@@ -186,3 +186,4 @@ comment = "Three-band compression that holds the lows and smooths the mids, a to
 7004 = 5000.0  # exciter.tone_hz
 7005 = 0.0  # exciter.output_db
 7006 = 2.0  # exciter.oversampling
+10 = 1.0  # global.bypass_match

@@ -1087,6 +1087,18 @@ pub struct DynEqBand4 {
     pub channel: EnumParam<EqChannelParam>,
 }
 
+/// Global parameters added after schema 4, host ids from 10.
+#[derive(Params)]
+pub struct GlobalTailParams {
+    #[param(
+        id = 0,
+        name = "Bypass Level Match",
+        default = true,
+        flags = "automatable"
+    )]
+    pub bypass_match: BoolParam,
+}
+
 /// Sonder's full parameter set.
 /// Exciter character, in protocol order (`ExciterCharacter`).
 #[derive(ParamEnum)]
@@ -1558,14 +1570,6 @@ pub struct SonderParams {
     #[param(id = 2, name = "Bypass", flags = "automatable | bypass")]
     pub bypass: BoolParam,
 
-    #[param(
-        id = 10,
-        name = "Bypass Level Match",
-        default = true,
-        flags = "automatable"
-    )]
-    pub bypass_match: BoolParam,
-
     #[param(id = 100, name = "EQ Bypass", flags = "automatable")]
     pub eq_bypass: BoolParam,
 
@@ -1622,6 +1626,11 @@ pub struct SonderParams {
     pub imager: ImagerParams,
     #[nested(base = 7000)]
     pub exciter: ExciterParams,
+
+    /// Schema 5. Nested so it comes after the exciter, as in the
+    /// protocol's order (direct fields are listed before nested ones).
+    #[nested(base = 10)]
+    pub tail: GlobalTailParams,
 
     /// Saved with the host state so a later protocol version can
     /// migrate projects written by this one (see [`SchemaVersionCell`]).
@@ -1782,7 +1791,7 @@ impl SonderParams {
         );
         s.set(
             ParamId::GLOBAL_BYPASS_MATCH,
-            f64::from(u8::from(self.bypass_match.value())),
+            f64::from(u8::from(self.tail.bypass_match.value())),
         );
         s.set(
             ParamId::EQ_BYPASS,
