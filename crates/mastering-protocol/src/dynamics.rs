@@ -472,6 +472,7 @@ mod tests {
             let new = matches!(p.module, ModuleId::Compressor | ModuleId::Limiter);
             assert_eq!(p.since == 3, new, "{}", p.key);
             assert_eq!(p.since == 4, v4(p), "{}", p.key);
+            assert_eq!(p.since == 5, p.key == "global.bypass_match", "{}", p.key);
             assert!((1..=PARAM_SCHEMA_VERSION).contains(&p.since), "{}", p.key);
         }
         // Only the chain slots are not automatable.

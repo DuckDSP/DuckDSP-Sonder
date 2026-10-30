@@ -61,7 +61,8 @@ pub use state::{LoadedPreset, LoadedState, Preset, StateError};
 /// - 3: phase 2 (chain order, compressor, limiter).
 /// - 4: phase 4 (chain slots replace `chain.order`; EQ band channel;
 ///   advanced modules).
-pub const PARAM_SCHEMA_VERSION: u32 = 4;
+/// - 5: global bypass level match (`global.bypass_match`).
+pub const PARAM_SCHEMA_VERSION: u32 = 5;
 
 /// Unit of a parameter's plain value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +239,8 @@ pub mod ids {
     pub const CHAIN_ORDER: u32 = 3;
     /// `chain.slot1`..`chain.slot6`: 4 to 9 (ADR 0006 §3.1).
     pub const CHAIN_SLOT_BASE: u32 = 4;
+    /// `global.bypass_match` (schema 5).
+    pub const GLOBAL_BYPASS_MATCH: u32 = 10;
     pub const COMP_BASE: u32 = 2000;
     pub const LIMITER_BASE: u32 = 3000;
     pub const EQ_BYPASS: u32 = 100;
@@ -308,6 +311,19 @@ pub const GLOBAL_BYPASS: ParamSpec = ParamSpec {
     description: "Bypass the whole chain with a click-free crossfade. Latency is kept constant.",
 };
 
+pub const GLOBAL_BYPASS_MATCH: ParamSpec = ParamSpec {
+    key: "global.bypass_match",
+    host_id: ids::GLOBAL_BYPASS_MATCH,
+    name: "Bypass Level Match",
+    module: ModuleId::Global,
+    unit: Unit::None,
+    kind: ParamKind::Bool { default: true },
+    smoothing_ms: 50.0,
+    automatable: true,
+    since: 5,
+    description: "While the global bypass is on, play the dry input at the loudness of the processed output (K-weighted, about 3 s average, at most ±24 dB), so the comparison is not biased by level. Off: the dry input as it is.",
+};
+
 pub const EQ_BYPASS: ParamSpec = ParamSpec {
     key: "eq.bypass",
     host_id: ids::EQ_BYPASS,
@@ -339,7 +355,10 @@ const MB_BANDS_FIRST: usize = MB_FIRST + MB_HEADER_PARAMS;
 /// Number of parameters.
 const IMAGER_FIRST: usize = MB_BANDS_FIRST + MB_BANDS * MB_BAND_PARAMS;
 const EXCITER_FIRST: usize = IMAGER_FIRST + IMAGER_PARAMS;
-pub const PARAM_COUNT: usize = EXCITER_FIRST + EXCITER_PARAMS;
+/// Parameters added after schema 4 follow, so earlier dense indices
+/// do not move.
+const BYPASS_MATCH_INDEX: usize = EXCITER_FIRST + EXCITER_PARAMS;
+pub const PARAM_COUNT: usize = BYPASS_MATCH_INDEX + 1;
 
 const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     let mut out = [OUTPUT_GAIN; PARAM_COUNT];
@@ -406,6 +425,7 @@ const fn build_all() -> [ParamSpec; PARAM_COUNT] {
         out[EXCITER_FIRST + f] = exciter::PARAMS[f];
         f += 1;
     }
+    out[BYPASS_MATCH_INDEX] = GLOBAL_BYPASS_MATCH;
     out
 }
 
@@ -422,6 +442,8 @@ impl ParamId {
     pub const OUTPUT_GAIN: Self = Self(0);
     pub const GLOBAL_BYPASS: Self = Self(1);
     pub const EQ_BYPASS: Self = Self(2);
+    #[allow(clippy::cast_possible_truncation)]
+    pub const GLOBAL_BYPASS_MATCH: Self = Self(BYPASS_MATCH_INDEX as u16);
 
     /// Parameter `field` of 0-based EQ band `band`.
     ///

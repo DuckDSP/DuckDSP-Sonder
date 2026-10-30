@@ -9,6 +9,9 @@
 //! [`mastering_protocol::chain_order`]), the true-peak limiter, then the
 //! output gain, wrapped by the global bypass (a crossfade between the
 //! chain output and the dry input, delayed by the chain latency).
+//! With `global.bypass_match` on, the dry input is brought to the
+//! loudness of the chain output (see [`LevelMatch`]), so bypassing
+//! compares the processing, not the level.
 //! Changing the order fades the section's output out (5 ms), swaps, and
 //! fades it back in.
 //!
@@ -30,8 +33,10 @@
 //! so the plugin and the offline renderer read the same numbers. They
 //! only read the signal: the output does not depend on them.
 
+use mastering_analysis::kweight::KWeighting;
 use mastering_analysis::{LoudnessMeter, MeterFrame};
 use mastering_dsp::crossover::BandSplitter4;
+use mastering_dsp::det::Det;
 use mastering_dsp::smoother::LinearSmoother;
 use mastering_dsp::{
     Compressor, CorrelationMeter, DynamicEq, Exciter, GainStage, MultibandDynamics, ParametricEq,
@@ -39,8 +44,9 @@ use mastering_dsp::{
 };
 use mastering_protocol::{
     CHAIN_SLOTS, ChainModule, CompressorSettings, DYN_EQ_BAND_COUNT, DynEqBand, EQ_BAND_COUNT,
-    EngineState, EqBand, ExciterSettings, GLOBAL_BYPASS, ImagerSettings, LimiterField,
-    LimiterSettings, ModuleId, MultibandSettings, ParamId, TpOversampling, chain_order, ids,
+    EngineState, EqBand, ExciterSettings, GLOBAL_BYPASS, GLOBAL_BYPASS_MATCH, ImagerSettings,
+    LimiterField, LimiterSettings, ModuleId, MultibandSettings, ParamId, TpOversampling,
+    chain_order, ids,
 };
 
 /// Order of the reorderable section.
@@ -72,6 +78,10 @@ pub struct Engine {
     order_fade: LinearSmoother,
     /// 1.0 = chain output, 0.0 = global bypass (dry input).
     wet: LinearSmoother,
+    /// Gain that brings the dry input to the chain output's loudness.
+    level_match: LevelMatch,
+    /// 1.0 = level match on, 0.0 = off (`global.bypass_match`).
+    match_mix: LinearSmoother,
     current: EngineState,
     /// Dry copy of the input, for the global bypass crossfade. Sized in
     /// `prepare`; longer blocks are processed in chunks.
@@ -250,6 +260,79 @@ fn output_gain_db(s: &EngineState) -> f64 {
     }
 }
 
+/// Averaging time of the level match: long enough to follow the song's
+/// loudness rather than its notes.
+pub const LEVEL_MATCH_TIME_S: f64 = 3.0;
+/// Largest correction of the level match, either way.
+pub const LEVEL_MATCH_MAX_DB: f64 = 24.0;
+/// Below this K-weighted mean square (about -70 LUFS) the dry input is
+/// treated as silence and the gain is held.
+const LEVEL_MATCH_FLOOR: f64 = 1e-7;
+
+/// Loudness match between the dry input and the chain output, for the
+/// global bypass. Both are K-weighted (BS.1770) and averaged with a
+/// one-pole of [`LEVEL_MATCH_TIME_S`]; the gain is the square root of the
+/// ratio, clamped to ±[`LEVEL_MATCH_MAX_DB`], and held while the input is
+/// silent. It runs whether bypassed or not (the chain always runs), so
+/// the gain is ready the moment the bypass is pressed. Per sample, so
+/// independent of block size.
+#[derive(Debug, Clone)]
+struct LevelMatch {
+    k_dry: KWeighting,
+    k_wet: KWeighting,
+    p_dry: f64,
+    p_wet: f64,
+    /// One-pole coefficient.
+    a: f64,
+    gain: f64,
+}
+
+impl LevelMatch {
+    fn new(sample_rate: f64) -> Self {
+        Self {
+            k_dry: KWeighting::new(sample_rate),
+            k_wet: KWeighting::new(sample_rate),
+            p_dry: 0.0,
+            p_wet: 0.0,
+            a: (-1.0 / (LEVEL_MATCH_TIME_S * sample_rate)).dexp(),
+            gain: 1.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.k_dry.reset();
+        self.k_wet.reset();
+        self.p_dry = 0.0;
+        self.p_wet = 0.0;
+        self.gain = 1.0;
+    }
+
+    /// Push one frame of each signal; return the gain for the dry one.
+    fn push(&mut self, dry: (f32, f32), wet: (f32, f32)) -> f64 {
+        let (dl, dr) = self
+            .k_dry
+            .process_sample(f64::from(dry.0), f64::from(dry.1));
+        let (wl, wr) = self
+            .k_wet
+            .process_sample(f64::from(wet.0), f64::from(wet.1));
+        let b = 1.0 - self.a;
+        self.p_dry = self.a * self.p_dry + b * (dl * dl + dr * dr);
+        self.p_wet = self.a * self.p_wet + b * (wl * wl + wr * wr);
+        if self.p_dry > LEVEL_MATCH_FLOOR {
+            let max = MAX_MATCH_GAIN;
+            self.gain = (self.p_wet / self.p_dry).sqrt().clamp(1.0 / max, max);
+        }
+        self.gain
+    }
+
+    fn gain_db(&self) -> f64 {
+        20.0 * self.gain.dlog10()
+    }
+}
+
+/// `LEVEL_MATCH_MAX_DB` as a linear factor (10^(24/20)).
+const MAX_MATCH_GAIN: f64 = 15.848_931_924_611_133;
+
 /// Fixed stereo delay, for the dry path. Allocated in `resize`.
 #[derive(Debug, Clone, Default)]
 struct DelayLine {
@@ -307,6 +390,8 @@ impl Engine {
             desired_order: order,
             order_fade: LinearSmoother::new(1.0),
             wet: LinearSmoother::new(wet_for(current.get(ParamId::GLOBAL_BYPASS))),
+            level_match: LevelMatch::new(DEFAULT_SAMPLE_RATE),
+            match_mix: LinearSmoother::new(current.get(ParamId::GLOBAL_BYPASS_MATCH)),
             current,
             dry_l: Vec::new(),
             dry_r: Vec::new(),
@@ -330,6 +415,7 @@ impl Engine {
     pub fn prepare(&mut self, sample_rate: f64, max_block_size: usize) {
         let n = max_block_size.max(1);
         if sample_rate != self.meters.loudness.sample_rate() {
+            self.level_match = LevelMatch::new(sample_rate);
             self.meters = Meters::new(sample_rate);
             self.meters
                 .set_crossovers(ImagerSettings::from_state(&self.current).crossovers());
@@ -351,6 +437,8 @@ impl Engine {
         self.ctrl_delay.resize(d);
         self.order_fade.set_ramp(sample_rate, ORDER_FADE_MS);
         self.wet.set_ramp(sample_rate, GLOBAL_BYPASS.smoothing_ms);
+        self.match_mix
+            .set_ramp(sample_rate, GLOBAL_BYPASS_MATCH.smoothing_ms);
         self.reset();
     }
 
@@ -372,6 +460,9 @@ impl Engine {
         self.order_fade.snap(1.0);
         let w = self.wet.target();
         self.wet.snap(w);
+        let m = self.match_mix.target();
+        self.match_mix.snap(m);
+        self.level_match.reset();
         self.settle_controls();
         self.meters.reset();
     }
@@ -397,11 +488,12 @@ impl Engine {
         let v = self.current.get(id);
         let spec = id.spec();
         match spec.module {
-            ModuleId::Global if id != ParamId::GLOBAL_BYPASS => {
+            ModuleId::Global if id == ParamId::GLOBAL_BYPASS => self.wet.set_target(wet_for(v)),
+            ModuleId::Global if id == ParamId::GLOBAL_BYPASS_MATCH => self.match_mix.set_target(v),
+            ModuleId::Global => {
                 // A chain slot.
                 self.set_order(chain_order(&self.current));
             }
-            ModuleId::Global => self.wet.set_target(wet_for(v)),
             ModuleId::Compressor => self
                 .comp
                 .set_params(&CompressorSettings::from_state(&self.current)),
@@ -464,6 +556,7 @@ impl Engine {
             self.order_fade.snap(1.0);
             self.output.snap(output_gain_db(c), false);
             self.wet.snap(wet_for(c.get(ParamId::GLOBAL_BYPASS)));
+            self.match_mix.snap(c.get(ParamId::GLOBAL_BYPASS_MATCH));
             self.settle_controls();
             return;
         }
@@ -550,20 +643,41 @@ impl Engine {
         // The chain always runs, bypassed or not, so its filters and ramps
         // stay in time and un-bypassing never clicks.
         self.run_chain(left, right);
+        // The match always measures, so its state never depends on where
+        // blocks fall around a toggle of `global.bypass_match`.
+        let matching = self.match_mix.is_ramping() || self.match_mix.current() != 0.0;
         for i in 0..n {
             let (k, w) = (self.ctrl_gain[i], self.ctrl_wet[i]);
-            if w == 0.0 {
-                // Bypassed: the input, delayed like the chain.
-                left[i] = self.dry_l[i];
-                right[i] = self.dry_r[i];
-                continue;
-            }
             left[i] *= k;
             right[i] *= k;
-            if w != 1.0 {
-                left[i] = self.dry_l[i] + w * (left[i] - self.dry_l[i]);
-                right[i] = self.dry_r[i] + w * (right[i] - self.dry_r[i]);
+            let (mut dl, mut dr) = (self.dry_l[i], self.dry_r[i]);
+            let g = self.level_match.push((dl, dr), (left[i], right[i]));
+            if matching {
+                let m = self.match_mix.next_value();
+                #[allow(clippy::cast_possible_truncation)]
+                let g = (1.0 + m * (g - 1.0)) as f32;
+                dl *= g;
+                dr *= g;
             }
+            if w == 0.0 {
+                // Bypassed: the input, delayed like the chain.
+                left[i] = dl;
+                right[i] = dr;
+            } else if w != 1.0 {
+                left[i] = dl + w * (left[i] - dl);
+                right[i] = dr + w * (right[i] - dr);
+            }
+        }
+    }
+
+    /// Current level match gain in dB: what the global bypass adds to the
+    /// dry input while `global.bypass_match` is on (0 when off).
+    #[must_use]
+    pub fn bypass_match_db(&self) -> f64 {
+        if self.match_mix.target() == 0.0 {
+            0.0
+        } else {
+            self.level_match.gain_db()
         }
     }
 

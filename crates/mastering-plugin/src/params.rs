@@ -1558,6 +1558,14 @@ pub struct SonderParams {
     #[param(id = 2, name = "Bypass", flags = "automatable | bypass")]
     pub bypass: BoolParam,
 
+    #[param(
+        id = 10,
+        name = "Bypass Level Match",
+        default = true,
+        flags = "automatable"
+    )]
+    pub bypass_match: BoolParam,
+
     #[param(id = 100, name = "EQ Bypass", flags = "automatable")]
     pub eq_bypass: BoolParam,
 
@@ -1654,7 +1662,7 @@ pub(crate) use SonderParamsParamId as P;
 
 // The derive needs literal ids; these keep them tied to the protocol.
 const _: () = assert!(ids::OUTPUT_GAIN == 1 && ids::GLOBAL_BYPASS == 2);
-const _: () = assert!(ids::EQ_BYPASS == 100);
+const _: () = assert!(ids::EQ_BYPASS == 100 && ids::GLOBAL_BYPASS_MATCH == 10);
 const _: () = {
     assert!(ids::CHAIN_ORDER == 3 && ids::CHAIN_SLOT_BASE == 4 && CHAIN_SLOTS == 6);
     assert!(ids::COMP_BASE == 2000 && ids::LIMITER_BASE == 3000);
@@ -1771,6 +1779,10 @@ impl SonderParams {
         s.set(
             ParamId::GLOBAL_BYPASS,
             f64::from(u8::from(self.bypass.value())),
+        );
+        s.set(
+            ParamId::GLOBAL_BYPASS_MATCH,
+            f64::from(u8::from(self.bypass_match.value())),
         );
         s.set(
             ParamId::EQ_BYPASS,
