@@ -160,6 +160,7 @@ fn matched_bypass_plays_the_input_at_the_output_loudness() {
         "{}",
         e.bypass_match_db()
     );
+    assert!((f64::from(e.take_meters().bypass_match_db) + 9.0).abs() < 0.5);
     // Off: the input as it is.
     e.set_param(ParamId::GLOBAL_BYPASS_MATCH, 0.0);
     assert_eq!(e.bypass_match_db(), 0.0);

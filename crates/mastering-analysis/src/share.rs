@@ -224,6 +224,9 @@ pub struct MeterFrame {
     pub dyn_eq_db: [f32; 4],
     /// Gain reduction of each multiband band, positive dB (maximum).
     pub mb_gr_db: [f32; 4],
+    /// Gain the global bypass level match puts on the dry input, dB
+    /// (latest value; 0 when the match is off).
+    pub bypass_match_db: f32,
 }
 
 impl Default for MeterFrame {
@@ -244,6 +247,7 @@ impl Default for MeterFrame {
             mono_loss_db: 0.0,
             dyn_eq_db: [0.0; 4],
             mb_gr_db: [0.0; 4],
+            bypass_match_db: 0.0,
         }
     }
 }
@@ -276,6 +280,7 @@ pub struct MeterCells {
     stereo: [AtomicU32; 6],
     dyn_eq: [AtomicU32; 4],
     mb_gr: [AtomicU32; 4],
+    bypass_match: AtomicU32,
     /// Whether loudness values were ever published (0 bits would read
     /// as 0 LUFS otherwise).
     loudness_valid: AtomicU32,
@@ -305,6 +310,8 @@ impl MeterCells {
         for (cell, v) in self.mb_gr.iter().zip(f.mb_gr_db) {
             cell.fetch_max(peak_bits(v), Ordering::Relaxed);
         }
+        self.bypass_match
+            .store(f.bypass_match_db.to_bits(), Ordering::Relaxed);
         self.momentary
             .store(f.momentary_lufs.to_bits(), Ordering::Relaxed);
         self.short_term
@@ -346,6 +353,7 @@ impl MeterCells {
             mb_gr_db: std::array::from_fn(|i| {
                 f32::from_bits(self.mb_gr[i].swap(0, Ordering::Relaxed))
             }),
+            bypass_match_db: f32::from_bits(self.bypass_match.load(Ordering::Relaxed)),
             ..MeterFrame::default()
         };
         if self.loudness_valid.load(Ordering::Acquire) != 0 {

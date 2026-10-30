@@ -67,6 +67,7 @@ turned on \"Agent control\" in the plugin; one proposal at a time (a new one rep
 waiting). Before the next, call live_get_history to see what the user kept, left out or \
 reverted, and build on that. To try settings offline first, live_pull_to_session, work in the \
 session, then live_push_session.
+Where it peaks: every analysis has peaks.bands (per band of BANDS: peak, RMS, crest, the 3 loudest moments with their time) and peaks.events (the 10 loudest true peaks, each with its time, the dominant band and every band's peak there). Use them to find the band and the moment at fault before reaching for a setting, then loop that passage. Gain reduction per module comes from live_get_meters (maxima since the previous call: read it while the passage plays).
 Attack and release: live_list_instances and live_get_meters give the host tempo (tempo_bpm) \
 when known; every analysis also estimates it (analysis.tempo: bpm and confidence, can land on \
 half or double the felt tempo; prefer the host's). A release near a note value (quarter = 60000/BPM ms, eighth = half) recovers in \
@@ -1259,7 +1260,7 @@ impl SonderServer {
 
     #[cfg(unix)]
     #[tool(
-        description = "Meters of the plugin in the host since the last call: momentary, short-term and integrated loudness, true peak, limiter gain reduction, correlation, whether the transport plays.",
+        description = "Meters of the plugin in the host since the last call: momentary, short-term and integrated loudness, true peak, gain reduction (limiter, compressor, each multiband band, each dynamic EQ band: maxima since the last call), correlation, whether the transport plays, whether the global bypass is on and the level match gain on the dry input, and how many seconds are recorded for live_analyze (captured_seconds).",
         annotations(read_only_hint = true)
     )]
     fn live_get_meters(&self) -> CallToolResult {

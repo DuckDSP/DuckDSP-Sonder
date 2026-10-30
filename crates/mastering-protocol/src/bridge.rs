@@ -258,6 +258,28 @@ pub struct LiveMeters {
     /// Host tempo, BPM, when the host gives one.
     #[serde(default)]
     pub tempo_bpm: Option<f64>,
+    /// Compressor gain reduction, dB, maximum since the previous reading.
+    #[serde(default)]
+    pub comp_gr_db: f64,
+    /// Multiband gain reduction per band (low to high), dB, maximum
+    /// since the previous reading.
+    #[serde(default)]
+    pub multiband_gr_db: [f64; 4],
+    /// Dynamic EQ gain change per band, dB, maximum since the previous
+    /// reading.
+    #[serde(default)]
+    pub dyn_eq_db: [f64; 4],
+    /// Global bypass on (`global.bypass`).
+    #[serde(default)]
+    pub bypassed: bool,
+    /// Gain the bypass level match puts on the dry input, dB (0 when
+    /// `global.bypass_match` is off).
+    #[serde(default)]
+    pub bypass_match_db: f64,
+    /// Audio already recorded for `live_analyze`, seconds (output tap;
+    /// silence included while the transport is stopped).
+    #[serde(default)]
+    pub captured_seconds: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -328,6 +350,26 @@ pub fn from_line<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, String> {
 mod tests {
     use super::*;
     use crate::api::apply_changes;
+
+    /// Meters from a plugin built before the module gain reductions and
+    /// the bypass state still read, with those fields at zero.
+    #[test]
+    fn older_meters_still_parse() {
+        let old = r#"{"lufs_momentary":-14,"lufs_short_term":-14,"lufs_integrated":-15,"true_peak_dbtp":-1,"limiter_gr_db":2,"correlation":0.8,"playing":true}"#;
+        let m: LiveMeters = serde_json::from_str(old).unwrap();
+        assert!(m.playing && !m.bypassed);
+        assert_eq!(m.multiband_gr_db, [0.0; 4]);
+        assert_eq!(m.captured_seconds, 0.0);
+        let new = LiveMeters {
+            comp_gr_db: 3.0,
+            dyn_eq_db: [0.0, 1.5, 0.0, 0.0],
+            bypassed: true,
+            bypass_match_db: -4.0,
+            captured_seconds: 12.5,
+            ..m
+        };
+        assert_eq!(round_trip(&new), new);
+    }
 
     fn round_trip<T>(msg: &T) -> T
     where

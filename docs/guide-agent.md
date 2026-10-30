@@ -91,7 +91,7 @@ Pièges à connaître :
 |---|---|---|---|
 | `live_list_instances` | sortie | dernière seconde | instances, fréquence, agent control, lecture en cours, pic de sortie |
 | `live_get_parameters` | aucun | instantané | tous les réglages du plugin (unités réelles) |
-| `live_get_meters` | sortie (correlation, loudness, true peak) et limiteur | **depuis l'appel précédent** | loudness momentanée, court terme, intégrée ; true peak ; réduction du limiteur ; corrélation ; lecture en cours |
+| `live_get_meters` | sortie (correlation, loudness, true peak) et modules | **depuis l'appel précédent** | loudness momentanée, court terme, intégrée ; true peak ; réduction de gain du limiteur, du compresseur, de chaque bande du multibande et de l'EQ dynamique (maxima) ; corrélation ; lecture en cours ; bypass global et gain de compensation ; secondes déjà enregistrées pour `live_analyze` (`captured_seconds`) |
 | `live_analyze` | sortie par défaut, ou `tap: "input"` | `seconds` dernières secondes (20 par défaut) | même analyse que `analyze_audio`, plus des observations, la part jouée de la fenêtre et un avertissement si elle est surtout silencieuse |
 | `live_compare_reference` | sortie par défaut, ou `tap: "input"` | idem | comparaison à loudness égale avec la référence du plugin (ou des fichiers donnés) |
 | `live_get_history` | aucun | journal | propositions et décisions (voir §6) |
@@ -127,6 +127,14 @@ l'analyse.
   « sort » du reste du spectre dans ses moments forts (`relative_peak_db`).
   Au-delà de 6 dB, l'observation `band_moves` suggère un EQ dynamique ou le
   multibande (heuristique : à confirmer à l'oreille).
+- **Crêtes** (`peaks`) : pour chacune des cinq bandes, crête, RMS, facteur
+  de crête et les 3 moments les plus forts (à 50 ms près, espacés d'au
+  moins 1 s) ; et les 10 plus fortes crêtes true peak du passage, chacune
+  avec son instant, la bande qui domine et la crête de chaque bande à cet
+  endroit. L'agent sait ainsi quelle zone et quel moment fautent sans
+  essayer des réglages à l'aveugle. Les bandes sont séparées par des filtres
+  qui se recouvrent : une note au milieu d'une bande y lit 1 à 1,5 dB de
+  moins.
 - Tempo estimé (`tempo` : BPM et confiance), depuis l'enveloppe des
   attaques ; il peut tomber sur la moitié ou le double du tempo ressenti. En
   direct, le tempo de Logic est aussi transmis (`tempo_bpm`) et l'agent s'en

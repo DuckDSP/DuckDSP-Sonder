@@ -212,6 +212,7 @@ impl Meters {
             mono_loss_db: self.correlation.mono_loss_db() as f32,
             dyn_eq_db: self.dyn_eq_db,
             mb_gr_db: self.mb_gr_db,
+            bypass_match_db: 0.0,
         };
         self.in_peak = [0.0; 2];
         self.out_peak = [0.0; 2];
@@ -471,7 +472,12 @@ impl Engine {
     /// time and restart from zero; loudness values are the current ones.
     /// Real-time safe.
     pub fn take_meters(&mut self) -> MeterFrame {
-        self.meters.take()
+        #[allow(clippy::cast_possible_truncation)]
+        let bypass_match_db = self.bypass_match_db() as f32;
+        MeterFrame {
+            bypass_match_db,
+            ..self.meters.take()
+        }
     }
 
     /// Start the integrated loudness and the loudness range over (the

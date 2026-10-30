@@ -678,7 +678,7 @@ mod server {
                 state: encode_state(&s.current_state()),
             }),
             RequestBody::GetMeters => K(ResponseBody::Meters {
-                meters: live_meters(&s.meters.take(), s.playing(), s.tempo()),
+                meters: live_meters(s),
             }),
             RequestBody::GetHistory => K(ResponseBody::History {
                 entries: s.history(),
@@ -872,7 +872,16 @@ mod server {
         }
     }
 
-    fn live_meters(m: &MeterFrame, playing: bool, tempo_bpm: Option<f64>) -> LiveMeters {
+    fn live_meters(s: &BridgeShared) -> LiveMeters {
+        let m = &s.meters.take();
+        let sr = s.sample_rate();
+        let out = &s.enable_capture().output;
+        #[allow(clippy::cast_precision_loss)]
+        let captured_seconds = if sr > 0.0 {
+            out.written().min(out.max_window() as u64) as f64 / sr
+        } else {
+            0.0
+        };
         let finite = |v: f32| if v.is_finite() { f64::from(v) } else { -120.0 };
         LiveMeters {
             lufs_momentary: finite(m.momentary_lufs),
@@ -881,8 +890,14 @@ mod server {
             true_peak_dbtp: db(m.out_true_peak[0].max(m.out_true_peak[1])),
             limiter_gr_db: f64::from(m.limiter_gr_db),
             correlation: f64::from(m.correlation),
-            playing,
-            tempo_bpm,
+            playing: s.playing(),
+            tempo_bpm: s.tempo(),
+            comp_gr_db: f64::from(m.comp_gr_db),
+            multiband_gr_db: m.mb_gr_db.map(f64::from),
+            dyn_eq_db: m.dyn_eq_db.map(f64::from),
+            bypassed: s.current_state().get(ParamId::GLOBAL_BYPASS) >= 0.5,
+            bypass_match_db: f64::from(m.bypass_match_db),
+            captured_seconds,
         }
     }
 
