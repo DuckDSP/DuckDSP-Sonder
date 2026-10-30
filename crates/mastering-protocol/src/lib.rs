@@ -321,7 +321,7 @@ pub const GLOBAL_BYPASS_MATCH: ParamSpec = ParamSpec {
     smoothing_ms: 50.0,
     automatable: true,
     since: 5,
-    description: "While the global bypass is on, play the dry input at the loudness of the processed output (K-weighted, about 3 s average, at most ±24 dB), so the comparison is not biased by level; it can clip when the chain raises the level a lot. Off (default): the dry input as it is.",
+    description: "Level match: the chain output is brought down to the loudness of the input (K-weighted, about 3 s average, at most 24 dB, never raised), so switching the global bypass compares the processing, not the level. The bypass itself plays the input as it is. Off (default): the chain at its own level.",
 };
 
 pub const EQ_BYPASS: ParamSpec = ParamSpec {

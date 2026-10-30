@@ -150,19 +150,17 @@ fn tail_ms(x: &[f32]) -> f64 {
 }
 
 #[test]
-fn matched_bypass_plays_the_input_at_the_output_loudness() {
-    // Chain at -9 dB: bypassed with the match on, the input comes out at
-    // the processed level (within 0.5 dB), as a scaled copy of the input.
+fn level_match_brings_the_chain_down_to_the_input_loudness() {
+    // Chain at +9 dB with the match on: the chain comes out at the input
+    // level (within 0.5 dB); bypassed, the input exactly.
     let n = 4 * 48_000;
     let input = signal(n);
     let mut s = EngineState::default();
-    s.set(ParamId::OUTPUT_GAIN, -9.0);
-    let processed = render(&mut engine_with(&s, 512), &input, 512, &vec![]);
-    s.set(ParamId::GLOBAL_BYPASS, 1.0);
+    s.set(ParamId::OUTPUT_GAIN, 9.0);
     s.set(ParamId::GLOBAL_BYPASS_MATCH, 1.0);
     let mut e = engine_with(&s, 512);
-    let bypassed = render(&mut e, &input, 512, &vec![]);
-    let diff_db = 10.0 * (tail_ms(&bypassed[..n]) / tail_ms(&processed[..n])).log10();
+    let matched = render(&mut e, &input, 512, &vec![]);
+    let diff_db = 10.0 * (tail_ms(&matched[..n]) / tail_ms(&input.0)).log10();
     assert!(diff_db.abs() < 0.5, "matched level off by {diff_db} dB");
     assert!(
         (e.bypass_match_db() + 9.0).abs() < 0.5,
@@ -170,13 +168,29 @@ fn matched_bypass_plays_the_input_at_the_output_loudness() {
         e.bypass_match_db()
     );
     assert!((f64::from(e.take_meters().bypass_match_db) + 9.0).abs() < 0.5);
-    // Off: the input as it is.
+    s.set(ParamId::GLOBAL_BYPASS, 1.0);
+    let bypassed = render(&mut engine_with(&s, 512), &input, 512, &vec![]);
+    assert_eq!(bypassed, delayed(&input));
+    // Off: the chain at its own level.
     e.set_param(ParamId::GLOBAL_BYPASS_MATCH, 0.0);
     assert_eq!(e.bypass_match_db(), 0.0);
 }
 
 #[test]
-fn matched_bypass_is_independent_of_block_size() {
+fn level_match_never_raises_a_quieter_chain() {
+    let input = signal(2 * 48_000);
+    let mut s = EngineState::default();
+    s.set(ParamId::OUTPUT_GAIN, -6.0);
+    let plain = render(&mut engine_with(&s, 512), &input, 512, &vec![]);
+    s.set(ParamId::GLOBAL_BYPASS_MATCH, 1.0);
+    let mut e = engine_with(&s, 512);
+    let matched = render(&mut e, &input, 512, &vec![]);
+    assert_eq!(matched, plain);
+    assert_eq!(e.bypass_match_db(), 0.0);
+}
+
+#[test]
+fn level_match_is_independent_of_block_size() {
     let input = signal(30_000);
     let mut s = busy_state();
     s.set(ParamId::GLOBAL_BYPASS, 1.0);
@@ -194,15 +208,14 @@ fn matched_bypass_is_independent_of_block_size() {
 }
 
 #[test]
-fn matched_bypass_holds_its_gain_through_silence() {
+fn level_match_holds_its_gain_through_silence() {
     let n = 2 * 48_000;
     let (mut l, mut r) = signal(n);
     for x in l[n / 2..].iter_mut().chain(r[n / 2..].iter_mut()) {
         *x = 0.0;
     }
     let mut s = EngineState::default();
-    s.set(ParamId::OUTPUT_GAIN, -6.0);
-    s.set(ParamId::GLOBAL_BYPASS, 1.0);
+    s.set(ParamId::OUTPUT_GAIN, 6.0);
     s.set(ParamId::GLOBAL_BYPASS_MATCH, 1.0);
     let mut e = engine_with(&s, 512);
     let out = render(&mut e, &(l, r), 512, &vec![]);

@@ -104,14 +104,14 @@ d'avoir joué une fois.
 ### Bypass global à volume égal
 
 `global.bypass` court-circuite toute la chaîne (fondu sans clic, latence
-inchangée). Avec `global.bypass_match` (désactivé par défaut, bouton **Match** de l'en-tête), l'entrée est
-alors jouée à la loudness de la sortie traitée (pondération K, moyenne sur
-environ 3 s, ±24 dB au plus) : la comparaison avec / sans Sonder porte sur
-le traitement, pas sur le volume. L'agent peut basculer les deux comme
-n'importe quel paramètre (`live_set_parameters` ou une proposition).
-Attention : pendant le bypass, `tap: "output"` capte l'entrée ainsi
-compensée ; pour mesurer le traitement, rétablissez le bypass avant
-l'analyse.
+inchangée) et joue l'entrée telle quelle. Avec `global.bypass_match`
+(désactivé par défaut, bouton **Match** de l'en-tête), la sortie de la
+chaîne est ramenée à la loudness de l'entrée (pondération K, moyenne sur
+environ 3 s, jamais remontée) : la comparaison avec / sans Sonder porte sur
+le traitement, pas sur le volume, sans écrêtage. L'agent peut basculer les
+deux comme n'importe quel paramètre (`live_set_parameters` ou une
+proposition). Attention : avec Match, `tap: "output"` capte la chaîne
+baissée ; pour mesurer la loudness finale, coupez Match avant l'analyse.
 
 ### Analyse complète (`analyze_audio`, `live_analyze`, `measure_render`)
 

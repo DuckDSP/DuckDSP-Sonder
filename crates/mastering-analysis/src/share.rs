@@ -224,8 +224,8 @@ pub struct MeterFrame {
     pub dyn_eq_db: [f32; 4],
     /// Gain reduction of each multiband band, positive dB (maximum).
     pub mb_gr_db: [f32; 4],
-    /// Gain the global bypass level match puts on the dry input, dB
-    /// (latest value; 0 when the match is off).
+    /// Gain the level match puts on the chain output, dB (latest value;
+    /// 0 or below; 0 when the match is off).
     pub bypass_match_db: f32,
 }
 

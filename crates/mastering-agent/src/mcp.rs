@@ -1260,7 +1260,7 @@ impl SonderServer {
 
     #[cfg(unix)]
     #[tool(
-        description = "Meters of the plugin in the host since the last call: momentary, short-term and integrated loudness, true peak, gain reduction (limiter, compressor, each multiband band, each dynamic EQ band: maxima since the last call), correlation, whether the transport plays, whether the global bypass is on and the level match gain on the dry input, and how many seconds are recorded for live_analyze (captured_seconds).",
+        description = "Meters of the plugin in the host since the last call: momentary, short-term and integrated loudness, true peak, gain reduction (limiter, compressor, each multiband band, each dynamic EQ band: maxima since the last call), correlation, whether the transport plays, whether the global bypass is on and the level match gain on the chain output (global.bypass_match brings the chain down to the input loudness), and how many seconds are recorded for live_analyze (captured_seconds).",
         annotations(read_only_hint = true)
     )]
     fn live_get_meters(&self) -> CallToolResult {

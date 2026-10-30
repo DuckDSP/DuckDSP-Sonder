@@ -120,8 +120,8 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
         );
     }
 
-    // Level match of the bypass: off, the bypass plays the input as it
-    // is; on, at the output's loudness (can clip a loud master).
+    // Level match: on, the chain is brought down to the input's loudness
+    // so the bypass compares at equal level; the bypass stays the input.
     let match_r = Rect::from_min_size(
         pos2(bypass_r.left() - space::S - 64.0, y - h / 2.0),
         vec2(64.0, h),
@@ -130,8 +130,8 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
     let level_match = ui
         .interact(match_r, ui.id().with("sonder-bypass-match"), Sense::click())
         .on_hover_text(
-            "Bypass à volume égal : l'entrée est jouée à la loudness de la sortie \
-             (peut écrêter sur un master fort). Éteint : l'entrée telle quelle.",
+            "Volume égal : la chaîne est ramenée à la loudness de l'entrée, \
+             pour comparer avec le bypass sans écart de volume.",
         );
     pill(p, match_r, "Match", matched, color::METER_OVER);
     if level_match.clicked() {

@@ -272,8 +272,8 @@ pub struct LiveMeters {
     /// Global bypass on (`global.bypass`).
     #[serde(default)]
     pub bypassed: bool,
-    /// Gain the bypass level match puts on the dry input, dB (0 when
-    /// `global.bypass_match` is off).
+    /// Gain the level match puts on the chain output, dB (0 or below; 0
+    /// when `global.bypass_match` is off).
     #[serde(default)]
     pub bypass_match_db: f64,
     /// Audio already recorded for `live_analyze`, seconds (output tap;
