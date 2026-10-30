@@ -186,4 +186,4 @@ comment = "Dynamic EQ that only acts when it is needed: sibilance around 6.5 kHz
 7004 = 3000.0  # exciter.tone_hz
 7005 = 0.0  # exciter.output_db
 7006 = 2.0  # exciter.oversampling
-10 = 1.0  # global.bypass_match
+10 = 0.0  # global.bypass_match

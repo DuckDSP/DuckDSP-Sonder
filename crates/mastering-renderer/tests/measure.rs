@@ -96,7 +96,7 @@ fn measure_cli_full_prints_the_analysis() {
         .unwrap();
     assert!(out.status.success());
     let got: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(got["version"], 2);
+    assert_eq!(got["version"], 3);
     assert_same(&got["levels"], &json_of(&measure(&audio, SR)));
     assert_eq!(
         got["spectrum"]["freqs_hz"].as_array().unwrap().len(),

@@ -9,9 +9,9 @@
 //! [`mastering_protocol::chain_order`]), the true-peak limiter, then the
 //! output gain, wrapped by the global bypass (a crossfade between the
 //! chain output and the dry input, delayed by the chain latency).
-//! With `global.bypass_match` on, the dry input is brought to the
-//! loudness of the chain output (see [`LevelMatch`]), so bypassing
-//! compares the processing, not the level.
+//! With `global.bypass_match` on, the chain output is brought down to
+//! the loudness of the input (see [`LevelMatch`]), so bypassing compares
+//! the processing, not the level, and the bypass stays the input as is.
 //! Changing the order fades the section's output out (5 ms), swaps, and
 //! fades it back in.
 //!
@@ -78,7 +78,7 @@ pub struct Engine {
     order_fade: LinearSmoother,
     /// 1.0 = chain output, 0.0 = global bypass (dry input).
     wet: LinearSmoother,
-    /// Gain that brings the dry input to the chain output's loudness.
+    /// Loudness ratio of the chain output over the input.
     level_match: LevelMatch,
     /// 1.0 = level match on, 0.0 = off (`global.bypass_match`).
     match_mix: LinearSmoother,
@@ -212,6 +212,7 @@ impl Meters {
             mono_loss_db: self.correlation.mono_loss_db() as f32,
             dyn_eq_db: self.dyn_eq_db,
             mb_gr_db: self.mb_gr_db,
+            bypass_match_db: 0.0,
         };
         self.in_peak = [0.0; 2];
         self.out_peak = [0.0; 2];
@@ -269,10 +270,10 @@ pub const LEVEL_MATCH_MAX_DB: f64 = 24.0;
 /// treated as silence and the gain is held.
 const LEVEL_MATCH_FLOOR: f64 = 1e-7;
 
-/// Loudness match between the dry input and the chain output, for the
-/// global bypass. Both are K-weighted (BS.1770) and averaged with a
+/// Loudness match between the dry input and the chain output, for
+/// `global.bypass_match`. Both are K-weighted (BS.1770) and averaged with a
 /// one-pole of [`LEVEL_MATCH_TIME_S`]; the gain is the square root of the
-/// ratio, clamped to ±[`LEVEL_MATCH_MAX_DB`], and held while the input is
+/// ratio (output over input), clamped to ±[`LEVEL_MATCH_MAX_DB`], and held while the input is
 /// silent. It runs whether bypassed or not (the chain always runs), so
 /// the gain is ready the moment the bypass is pressed. Per sample, so
 /// independent of block size.
@@ -307,7 +308,7 @@ impl LevelMatch {
         self.gain = 1.0;
     }
 
-    /// Push one frame of each signal; return the gain for the dry one.
+    /// Push one frame of each signal; return the output-over-input gain.
     fn push(&mut self, dry: (f32, f32), wet: (f32, f32)) -> f64 {
         let (dl, dr) = self
             .k_dry
@@ -471,7 +472,12 @@ impl Engine {
     /// time and restart from zero; loudness values are the current ones.
     /// Real-time safe.
     pub fn take_meters(&mut self) -> MeterFrame {
-        self.meters.take()
+        #[allow(clippy::cast_possible_truncation)]
+        let bypass_match_db = self.bypass_match_db() as f32;
+        MeterFrame {
+            bypass_match_db,
+            ..self.meters.take()
+        }
     }
 
     /// Start the integrated loudness and the loudness range over (the
@@ -650,14 +656,16 @@ impl Engine {
             let (k, w) = (self.ctrl_gain[i], self.ctrl_wet[i]);
             left[i] *= k;
             right[i] *= k;
-            let (mut dl, mut dr) = (self.dry_l[i], self.dry_r[i]);
+            let (dl, dr) = (self.dry_l[i], self.dry_r[i]);
             let g = self.level_match.push((dl, dr), (left[i], right[i]));
             if matching {
+                // The chain brought down to the input's loudness, never
+                // raised (a quieter chain stays as it is: no clipping).
                 let m = self.match_mix.next_value();
                 #[allow(clippy::cast_possible_truncation)]
-                let g = (1.0 + m * (g - 1.0)) as f32;
-                dl *= g;
-                dr *= g;
+                let g = (1.0 + m * ((1.0 / g).min(1.0) - 1.0)) as f32;
+                left[i] *= g;
+                right[i] *= g;
             }
             if w == 0.0 {
                 // Bypassed: the input, delayed like the chain.
@@ -670,14 +678,15 @@ impl Engine {
         }
     }
 
-    /// Current level match gain in dB: what the global bypass adds to the
-    /// dry input while `global.bypass_match` is on (0 when off).
+    /// Current level match gain in dB: what `global.bypass_match` puts
+    /// on the chain output to bring it to the input's loudness (0 or
+    /// below; 0 when off).
     #[must_use]
     pub fn bypass_match_db(&self) -> f64 {
         if self.match_mix.target() == 0.0 {
             0.0
         } else {
-            self.level_match.gain_db()
+            (-self.level_match.gain_db()).min(0.0)
         }
     }
 

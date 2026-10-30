@@ -120,9 +120,31 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
         );
     }
 
+    // Level match: on, the chain is brought down to the input's loudness
+    // so the bypass compares at equal level; the bypass stays the input.
+    let match_r = Rect::from_min_size(
+        pos2(bypass_r.left() - space::S - 64.0, y - h / 2.0),
+        vec2(64.0, h),
+    );
+    let matched = params.get_plain(ParamId::GLOBAL_BYPASS_MATCH) >= 0.5;
+    let level_match = ui
+        .interact(match_r, ui.id().with("sonder-bypass-match"), Sense::click())
+        .on_hover_text(
+            "Volume égal : la chaîne est ramenée à la loudness de l'entrée, \
+             pour comparer avec le bypass sans écart de volume.",
+        );
+    pill(p, match_r, "Match", matched, color::METER_OVER);
+    if level_match.clicked() {
+        set_once(
+            params,
+            ParamId::GLOBAL_BYPASS_MATCH,
+            if matched { 0.0 } else { 1.0 },
+        );
+    }
+
     // AI and reference panels (ADR 0007 É7, É8), set apart from the
     // global controls.
-    let rule_x = bypass_r.left() - space::L;
+    let rule_x = match_r.left() - space::L;
     if st.agent.is_some() || st.reference.is_some() {
         p.line_segment(
             [pos2(rule_x, y - 14.0), pos2(rule_x, y + 14.0)],

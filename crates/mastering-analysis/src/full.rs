@@ -17,10 +17,11 @@
 
 use realfft::RealFftPlanner;
 
+use crate::peaks::{Peaks, peaks};
 use crate::report::{Report, measure};
 
 /// Version of [`AnalysisReport`]'s format. Bump on any change.
-pub const ANALYSIS_VERSION: u32 = 2;
+pub const ANALYSIS_VERSION: u32 = 3;
 /// Lowest spectrum band centre.
 const MIN_FREQ: f64 = 20.0;
 /// Highest spectrum band centre (or 0.45 fs, below).
@@ -168,6 +169,9 @@ pub struct AnalysisReport {
     pub band_dynamics: Vec<BandDynamics>,
     /// Estimated tempo, from the onset envelope.
     pub tempo: Option<Tempo>,
+    /// Peaks per band and the loudest true peaks with their dominant
+    /// band (version 3).
+    pub peaks: Peaks,
 }
 
 /// A tempo estimate. Like any estimate it can land on half or double
@@ -452,6 +456,7 @@ pub fn analyze(left: &[f32], right: &[f32], sample_rate: f64) -> AnalysisReport 
         sections,
         band_dynamics: band_dynamics(left, right, sample_rate),
         tempo: tempo(left, right, sample_rate),
+        peaks: peaks(left, right, sample_rate),
     }
 }
 

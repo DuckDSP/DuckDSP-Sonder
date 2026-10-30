@@ -22,6 +22,7 @@ mod histogram;
 pub mod kweight;
 pub mod loudness;
 pub mod peak;
+pub mod peaks;
 pub mod reference;
 pub mod report;
 pub mod share;
