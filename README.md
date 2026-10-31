@@ -6,7 +6,8 @@ professionnel, pilotable à la main dans le DAW ou par un assistant IA via un
 serveur MCP local. Tout le traitement est déterministe et reste sur la
 machine.
 
-> Statut : projet privé en développement actif, non distribué. Les phases 0
+> Statut : projet en développement actif, encore privé et non distribué,
+> appelé à devenir open source. Les phases 0
 > à 5 du cahier des charges sont terminées ; la phase 6 (stabilisation) est
 > la prochaine. Formats : **AU v2 (Logic Pro, macOS Apple Silicon)** en
 > priorité, VST3 aussi compilé.
@@ -66,9 +67,10 @@ Pour aller plus loin : [`docs/architecture.md`](docs/architecture.md),
 
 ## Licence
 
-Tous droits réservés (`UNLICENSED`). Le code est visible à titre de
-consultation uniquement ; aucune réutilisation ni redistribution sans
-accord écrit de l'auteur.
+Le projet a vocation à devenir open source ; la licence sera choisie au
+moment de l'ouverture du dépôt. D'ici là, tous droits réservés
+(`UNLICENSED`) : le code est visible à titre de consultation uniquement,
+sans réutilisation ni redistribution sans accord écrit de l'auteur.
 
 ## Crédits
 
