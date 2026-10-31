@@ -8,7 +8,7 @@ offline, on WAV files, and never modifies the source.
 
 ```sh
 source "$HOME/.cargo/env"
-cd ~/AI/mastering/sonder
+cd /path/to/sonder
 cargo build --release -p mastering-agent --features mcp --bin sonder-mcp
 # → target/release/sonder-mcp
 ```
@@ -22,7 +22,7 @@ preset browser lists them. Masters are written in the session's `exports/`.
 ## Claude Code
 
 ```sh
-claude mcp add sonder -- ~/AI/mastering/sonder/target/release/sonder-mcp
+claude mcp add sonder -- /path/to/sonder/target/release/sonder-mcp
 ```
 
 (add `--scope user` to have it in every project). Check with `claude mcp list`
@@ -34,7 +34,7 @@ In `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.sonder]
-command = "/Users/<you>/AI/mastering/sonder/target/release/sonder-mcp"
+command = "/path/to/sonder/target/release/sonder-mcp"
 args = []
 ```
 

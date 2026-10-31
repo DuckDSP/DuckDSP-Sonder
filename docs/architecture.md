@@ -1,4 +1,4 @@
-# Architecture et interfaces (proposition phase 0)
+# Architecture et interfaces (proposition initiale, phase 0 — voir les ADR pour l’état actuel)
 
 Seuls `mastering-protocol`, `mastering-dsp` et `mastering-plugin` existent
 aujourd'hui. Les autres crates sont des interfaces à valider avant
