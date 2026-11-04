@@ -79,6 +79,7 @@ pub struct BridgeShared {
     /// Output peak (linear, f32 bits) since the announcement's last
     /// refresh, and the dBFS value of the last full second.
     announce_peak: std::sync::atomic::AtomicU32,
+    #[cfg_attr(not(unix), allow(dead_code))]
     last_peak_db: AtomicU64,
     /// Newest last, with the time each was applied.
     journal: Mutex<Vec<(Instant, HistoryEntry)>>,
@@ -124,6 +125,7 @@ impl std::fmt::Debug for BridgeShared {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl BridgeShared {
     // ---- audio thread -------------------------------------------------
 

@@ -358,6 +358,7 @@ fn tap_name(t: mastering_protocol::bridge::Tap) -> &'static str {
 }
 
 /// Below this share of sounding blocks, a capture gets a warning.
+#[cfg_attr(not(unix), allow(dead_code))]
 const PLAYED_SHARE_WARN: f64 = 0.9;
 
 /// How much of a captured window carried sound.
@@ -406,6 +407,7 @@ impl Window {
         }
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn annotate(&self, v: &mut Value) {
         let share = self.share();
         v["window"] = json!({
@@ -573,8 +575,12 @@ impl SonderServer {
     /// the client.
     #[must_use]
     pub fn new(sessions_dir: Option<PathBuf>, presets_dir: Option<PathBuf>) -> Self {
+        #[cfg(unix)]
+        let tool_router = Self::tool_router() + Self::live_tool_router();
+        #[cfg(not(unix))]
+        let tool_router = Self::tool_router();
         Self {
-            tool_router: Self::tool_router(),
+            tool_router,
             session: Arc::new(Mutex::new(None)),
             #[cfg(unix)]
             live: Arc::new(Mutex::new(None)),
@@ -1168,7 +1174,22 @@ impl SonderServer {
         })
     }
 
-    #[cfg(unix)]
+    #[tool(
+        description = "The session's report: settings, measurements of the source and every render, snapshots, and the history with each rationale. Also written to report.md in the session folder."
+    )]
+    fn get_processing_report(&self) -> CallToolResult {
+        self.with(|s| {
+            let path = s.write_report().map_err(|e| agent_error(&e))?;
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            Ok(json!({ "file": path, "markdown": text }))
+        })
+    }
+}
+
+/// Mode B tools (ADR 0007): Unix only, the bridge uses Unix sockets.
+#[cfg(unix)]
+#[tool_router(router = live_tool_router)]
+impl SonderServer {
     #[tool(
         description = "Sonder instances open in a host (Logic): id, sample rate, whether the user allowed agent control, whether it plays and its output peak over the last second (refreshed about once a second). With one Sonder per track, the master is usually the loudest one playing: ask the user to play, then pick it, or ask which. Mode B: these tools act on the plugin while the user listens, not on a file.",
         annotations(read_only_hint = true)
@@ -1190,7 +1211,6 @@ impl SonderServer {
         }))
     }
 
-    #[cfg(unix)]
     #[tool(
         description = "Connect to a Sonder instance open in the host (the only one if no id is given). Starts recording its input and output for live_analyze."
     )]
@@ -1216,7 +1236,6 @@ impl SonderServer {
         }
     }
 
-    #[cfg(unix)]
     #[tool(
         description = "Current settings of the connected plugin instance (plain units and readable text), optionally for one module or only those changed from default.",
         annotations(read_only_hint = true)
@@ -1233,7 +1252,6 @@ impl SonderServer {
         })
     }
 
-    #[cfg(unix)]
     #[tool(
         description = "Propose settings to the plugin in the host, all or nothing, with a rationale and its kind. Applied at once so the user hears them, and shown in the plugin with the rationale: the user keeps them (all or some), compares with before, or reverts. Only when the user allowed agent control in the plugin. live_get_history tells what the user decided."
     )]
@@ -1258,7 +1276,6 @@ impl SonderServer {
         })
     }
 
-    #[cfg(unix)]
     #[tool(
         description = "Meters of the plugin in the host since the last call: momentary, short-term and integrated loudness, true peak, gain reduction (limiter, compressor, each multiband band, each dynamic EQ band: maxima since the last call), correlation, whether the transport plays, whether the global bypass is on and the level match gain on the chain output (global.bypass_match brings the chain down to the input loudness), and how many seconds are recorded for live_analyze (captured_seconds).",
         annotations(read_only_hint = true)
@@ -1267,7 +1284,6 @@ impl SonderServer {
         self.with_live(crate::live::LiveClient::meters)
     }
 
-    #[cfg(unix)]
     #[tool(
         description = "Analyze the last seconds the host played through the plugin (output by default, or input), with the same measurements and observations as analyze_audio. Recording starts at live_connect: if less was recorded, it waits while the host plays (up to the seconds asked). Ask the user to play the passage, then analyze while it plays or right after: the window holds whatever the host processed, silence included. played_share tells how much of it carried sound; a warning comes with a mostly silent window.",
         annotations(read_only_hint = true)
@@ -1293,7 +1309,6 @@ impl SonderServer {
         })
     }
 
-    #[cfg(unix)]
     #[tool(
         description = "Compare the last seconds the host played through the plugin (output by default) with one or several reference WAVs, at equal loudness, like analyze_reference but without a session or a bounce. Without paths, uses the reference loaded in the plugin (REF panel). Same window rules as live_analyze: the deltas describe that passage, not the whole song.",
         annotations(read_only_hint = true)
@@ -1345,7 +1360,6 @@ impl SonderServer {
         })
     }
 
-    #[cfg(unix)]
     #[tool(
         description = "Copy the plugin's current settings into the open session (logged with the rationale), to render and compare them offline."
     )]
@@ -1375,7 +1389,6 @@ impl SonderServer {
         })
     }
 
-    #[cfg(unix)]
     #[tool(
         description = "Send the open session's settings to the plugin in the host (only the differences travel). Needs agent control on in the plugin; the user hears the result at once."
     )]
@@ -1405,7 +1418,6 @@ impl SonderServer {
         })
     }
 
-    #[cfg(unix)]
     #[tool(
         description = "What happened to your proposals in the plugin, newest first: listening (the user has not decided), kept (with the changes the user left out: on=false), reverted, or replaced by a newer proposal; also the user's own changes made through the bridge. Check it before the next proposal.",
         annotations(read_only_hint = true)
@@ -1414,7 +1426,6 @@ impl SonderServer {
         self.with_live(|c| Ok(json!({ "entries": c.history()? })))
     }
 
-    #[cfg(unix)]
     #[tool(
         description = "The reference track loaded in the plugin, when the user shared it with you (Share button in the REF panel) or you loaded it: name, path, duration, rate, integrated loudness, and whether the user is listening to it. null otherwise. Use analyze_reference with its path to compare.",
         annotations(read_only_hint = true)
@@ -1423,7 +1434,6 @@ impl SonderServer {
         self.with_live(|c| Ok(json!({ "reference": c.reference()? })))
     }
 
-    #[cfg(unix)]
     #[tool(
         description = "Load a WAV file as the plugin's reference track (the user then hears it with the REF button, level-matched), or unload it when path is omitted. Ask the user before replacing a reference they chose."
     )]
@@ -1433,20 +1443,9 @@ impl SonderServer {
     ) -> CallToolResult {
         self.with_live(|c| Ok(json!({ "reference": c.set_reference(a.path)? })))
     }
-
-    #[tool(
-        description = "The session's report: settings, measurements of the source and every render, snapshots, and the history with each rationale. Also written to report.md in the session folder."
-    )]
-    fn get_processing_report(&self) -> CallToolResult {
-        self.with(|s| {
-            let path = s.write_report().map_err(|e| agent_error(&e))?;
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            Ok(json!({ "file": path, "markdown": text }))
-        })
-    }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for SonderServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
