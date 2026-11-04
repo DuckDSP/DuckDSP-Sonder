@@ -69,8 +69,9 @@ jobs:
           Expand-Archive pluginval.zip -DestinationPath pv
           .\pv\pluginval.exe --strictness-level 10 --skip-gui-tests --validate-in-process --validate target\bundles\Sonder.vst3
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      # Inno Setup installer (VST3 only, per-user, unsigned for now).
-      - run: cargo truce package -p mastering-plugin --formats vst3 --user --no-sign
+      # Inno Setup installer (VST3 only, scope chosen at install, unsigned for now).
+      # Not --user: cargo-truce 6.3.0 then looks for a "-user" file ISCC never writes.
+      - run: cargo truce package -p mastering-plugin --formats vst3 --no-sign
       - uses: actions/upload-artifact@v4
         with:
           name: sonder-windows-installer
