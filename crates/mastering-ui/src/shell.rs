@@ -146,22 +146,26 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
     // Listening on (ADR 0008): always in sight, since the output (and a
     // bounce) is not the master. A click turns it off.
     let mut left_of = match_r.left();
-    if let Listen::Delta(tap) = st.listen {
+    let listening = match st.listen {
+        Listen::Delta(tap) => Some((
+            format!("Δ {}", tap_page(tap).name()),
+            "Écoute delta : vous n'entendez que ce que ce module change. \
+             La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
+        )),
+        Listen::Solo(m) => Some((
+            format!("S {}", Page::of_module(m).name()),
+            "Solo : vous entendez la chaîne jusqu'à ce module, sans les suivants \
+             ni le limiteur. La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
+        )),
+        Listen::Off => None,
+    };
+    if let Some((label, hint)) = listening {
         let w = 96.0;
         let lr = Rect::from_min_size(pos2(left_of - space::S - w, y - h / 2.0), vec2(w, h));
         let resp = ui
             .interact(lr, ui.id().with("sonder-listen"), Sense::click())
-            .on_hover_text(
-                "Écoute delta : vous n'entendez que ce que ce module change. \
-                 La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
-            );
-        pill(
-            p,
-            lr,
-            &format!("Δ {}", tap_page(tap).name()),
-            true,
-            color::METER_HOT,
-        );
+            .on_hover_text(hint);
+        pill(p, lr, &label, true, color::METER_HOT);
         if resp.clicked() {
             st.listen = Listen::Off;
         }
@@ -602,6 +606,14 @@ impl Page {
     }
 }
 
+/// Whether the card of `page` is lit for delta and for solo.
+fn listen_state(l: Listen, page: Page) -> (bool, bool) {
+    (
+        l == Listen::Delta(page.tap()),
+        matches!(l, Listen::Solo(m) if Page::of_module(m) == page),
+    )
+}
+
 fn tap_page(t: ListenTap) -> Page {
     match t {
         ListenTap::Module(m) => Page::of_module(m),
@@ -616,6 +628,12 @@ pub fn delta_rect(card: Rect) -> Rect {
         pos2(card.right() - 14.0, card.center().y + 11.0),
         vec2(20.0, 16.0),
     )
+}
+
+/// Solo button of a section card, left of the delta button.
+#[must_use]
+pub fn solo_rect(card: Rect) -> Rect {
+    delta_rect(card).translate(vec2(-22.0, 0.0))
 }
 
 /// Order of the reorderable section (`chain.slot1`..`chain.slot6`).
@@ -807,7 +825,19 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
         let delta = ui
             .interact(dr, id.with("delta"), Sense::click())
             .on_hover_text("Delta : écouter seulement ce que ce module change");
-        if delta.clicked() {
+        let solo = if movable {
+            let sr = solo_rect(card);
+            st.solo_rects[slot] = sr;
+            ui.interact(sr, id.with("solo"), Sense::click())
+                .on_hover_text("Solo : écouter la chaîne jusqu'à ce module")
+                .clicked()
+        } else {
+            false
+        };
+        if solo && let Some(&m) = order.get(slot) {
+            let want = Listen::Solo(m);
+            st.listen = if st.listen == want { Listen::Off } else { want };
+        } else if delta.clicked() {
             let want = Listen::Delta(page.tap());
             st.listen = if st.listen == want { Listen::Off } else { want };
         } else if pw.clicked() {
@@ -857,7 +887,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
             slot < CHAIN_SLOTS,
             params,
             !st.ai_open && !st.ref_open && st.page == page,
-            st.listen == Listen::Delta(page.tap()),
+            listen_state(st.listen, page),
         );
     }
     if let (Some((slot, dx)), Some(to)) = (dragged, target) {
@@ -883,7 +913,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
             true,
             params,
             !st.ai_open && !st.ref_open && st.page == pages[slot],
-            st.listen == Listen::Delta(pages[slot].tap()),
+            listen_state(st.listen, pages[slot]),
         );
     }
 }
@@ -895,7 +925,7 @@ fn draw_card(
     movable: bool,
     params: &dyn ParamAccess,
     selected: bool,
-    delta: bool,
+    (delta, solo): (bool, bool),
 ) {
     let y = card.center().y;
     let accent = page.accent();
@@ -965,6 +995,20 @@ fn draw_card(
         size::CAPTION,
         if delta { color::BG } else { color::TEXT_FAINT },
     );
+    if movable {
+        let sr = solo_rect(card);
+        if solo {
+            p.rect_filled(sr, CornerRadius::same(radius::CONTROL), color::METER_HOT);
+        }
+        text(
+            p,
+            sr.center(),
+            Align2::CENTER_CENTER,
+            "S",
+            size::CAPTION,
+            if solo { color::BG } else { color::TEXT_FAINT },
+        );
+    }
     if movable {
         // Grip: drag the card to move the module in the chain.
         for row in 0..3 {

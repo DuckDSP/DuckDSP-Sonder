@@ -2107,3 +2107,25 @@ fn delta_buttons_toggle_listening_without_touching_the_host() {
     assert!(host.calls().is_empty(), "not a parameter");
     assert_eq!(h.st.page, page, "the delta button does not open the page");
 }
+
+#[test]
+fn solo_buttons_toggle_listening_and_exclude_delta() {
+    use mastering_protocol::{ChainModule, Listen, ListenTap};
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    host.clear();
+    h.click(&host, h.st.solo_rect(0).center());
+    assert_eq!(h.st.listen, Listen::Solo(ChainModule::Eq));
+    h.click(&host, h.st.delta_rect(2).center());
+    assert_eq!(
+        h.st.listen,
+        Listen::Delta(ListenTap::Module(ChainModule::Compressor)),
+        "one listening control at a time"
+    );
+    h.click(&host, h.st.solo_rect(2).center());
+    h.click(&host, h.st.solo_rect(2).center());
+    assert_eq!(h.st.listen, Listen::Off);
+    assert_eq!(h.st.solo_rect(6), egui::Rect::NOTHING, "no limiter solo");
+    assert!(host.calls().is_empty(), "not a parameter");
+}

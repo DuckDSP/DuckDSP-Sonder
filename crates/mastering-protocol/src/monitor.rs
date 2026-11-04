@@ -66,6 +66,9 @@ pub enum Listen {
     /// Only what the tapped stage changes: its input minus its output,
     /// aligned in time.
     Delta(ListenTap),
+    /// The chain up to the end of this module (the stages after it
+    /// silent in the ear, the limiter included), aligned in time.
+    Solo(ChainModule),
 }
 
 impl Listen {
@@ -75,6 +78,7 @@ impl Listen {
         match self {
             Self::Off => 0,
             Self::Delta(t) => 0x100 | t.index(),
+            Self::Solo(m) => 0x200 | ListenTap::Module(m).index(),
         }
     }
 
@@ -83,6 +87,10 @@ impl Listen {
     pub fn decode(v: u32) -> Self {
         match v >> 8 {
             1 => ListenTap::from_index(v & 0xff).map_or(Self::Off, Self::Delta),
+            2 => match ListenTap::from_index(v & 0xff) {
+                Some(ListenTap::Module(m)) => Self::Solo(m),
+                _ => Self::Off,
+            },
             _ => Self::Off,
         }
     }
@@ -93,6 +101,7 @@ impl Listen {
         match self {
             Self::Off => None,
             Self::Delta(t) => Some(format!("delta:{}", t.key())),
+            Self::Solo(m) => Some(format!("solo:{}", ListenTap::Module(m).key())),
         }
     }
 
@@ -114,6 +123,11 @@ mod tests {
             let l = Listen::Delta(t);
             assert_eq!(Listen::decode(l.encode()), l);
         }
+        for m in ChainModule::ALL {
+            let l = Listen::Solo(m);
+            assert_eq!(Listen::decode(l.encode()), l);
+        }
+        assert_eq!(Listen::decode(0x206), Listen::Off, "no limiter solo");
         assert_eq!(Listen::decode(0x1ff), Listen::Off);
         assert_eq!(Listen::decode(0x900), Listen::Off);
     }

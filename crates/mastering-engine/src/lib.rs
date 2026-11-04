@@ -33,7 +33,7 @@
 //! [`Engine::set_listen`], not a parameter. The last stage, after the
 //! meters, level match and global bypass: the output plays the delta of
 //! one stage (its input minus its output, aligned in time) instead of
-//! the master. Switching fades out (10 ms), changes the tap, waits the
+//! the master, or solo: the chain up to the end of one module. Switching fades out (10 ms), changes the tap, waits the
 //! chain latency so the tap's delay is full, and fades in. The meters
 //! never hear it.
 //!
@@ -810,8 +810,14 @@ impl Engine {
             }
             #[allow(clippy::cast_possible_truncation)]
             let m = self.listen_mix.next_value() as f32;
-            left[i] += m * (self.tap_l[i] - left[i]);
-            right[i] += m * (self.tap_r[i] - right[i]);
+            if m == 1.0 {
+                // Settled: the listening signal exactly.
+                left[i] = self.tap_l[i];
+                right[i] = self.tap_r[i];
+            } else {
+                left[i] += m * (self.tap_l[i] - left[i]);
+                right[i] += m * (self.tap_r[i] - right[i]);
+            }
         }
     }
 
@@ -866,7 +872,7 @@ impl Engine {
             pos = end;
         }
         match self.listen {
-            Listen::Delta(ListenTap::Module(_)) => {
+            Listen::Delta(ListenTap::Module(_)) | Listen::Solo(_) => {
                 self.tap_delay
                     .process(&mut self.tap_l[..n], &mut self.tap_r[..n]);
             }
@@ -890,9 +896,10 @@ impl Engine {
 
     /// `at`: where `left` starts in the chunk (for the tap buffers).
     fn run_section(&mut self, left: &mut [f32], right: &mut [f32], at: usize) {
-        let tapped = match self.listen {
-            Listen::Delta(ListenTap::Module(m)) => Some(m),
-            _ => None,
+        let (tapped, solo) = match self.listen {
+            Listen::Delta(ListenTap::Module(m)) => (Some(m), None),
+            Listen::Solo(m) => (None, Some(m)),
+            _ => (None, None),
         };
         let span = at..at + left.len();
         for m in self.order {
@@ -907,6 +914,10 @@ impl Engine {
                 ChainModule::Multiband => self.mb.process(left, right),
                 ChainModule::Imager => self.imager.process(left, right),
                 ChainModule::Exciter => self.exciter.process(left, right),
+            }
+            if solo == Some(m) {
+                self.tap_l[span.clone()].copy_from_slice(left);
+                self.tap_r[span.clone()].copy_from_slice(right);
             }
             if tapped == Some(m) {
                 subtract(
