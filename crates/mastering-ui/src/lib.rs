@@ -188,6 +188,9 @@ pub struct UiState {
     pub(crate) comp_extra: [egui::Rect; 3],
     /// Threshold proposed by Learn, waiting for the user to apply it.
     pub(crate) comp_learn: Option<f64>,
+    /// « + Add » of the chain, last frame (`NOTHING` when every module
+    /// is in the chain).
+    pub(crate) add_button: egui::Rect,
     /// Listening pill after the editor title, last frame.
     pub(crate) listen_pill: egui::Rect,
     /// Channel matrix of the ear (ADR 0008), like `listen`. Off on open.
@@ -372,6 +375,12 @@ impl UiState {
         self.comp_hear
     }
 
+    /// « + Add » of the chain, last frame.
+    #[must_use]
+    pub fn add_button_rect(&self) -> egui::Rect {
+        self.add_button
+    }
+
     /// Learn, Adaptive release and Auto gain buttons of the compressor
     /// page, last frame.
     #[must_use]
@@ -511,6 +520,7 @@ impl Default for UiState {
             comp_hear: egui::Rect::NOTHING,
             comp_extra: [egui::Rect::NOTHING; 3],
             comp_learn: None,
+            add_button: egui::Rect::NOTHING,
             listen_pill: egui::Rect::NOTHING,
             monitor: mastering_protocol::Monitor::default(),
             monitor_rects: [egui::Rect::NOTHING; 3],

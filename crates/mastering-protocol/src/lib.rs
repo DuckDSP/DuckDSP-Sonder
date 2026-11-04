@@ -66,7 +66,7 @@ pub use state::{LoadedPreset, LoadedState, Preset, StateError};
 /// - 4: phase 4 (chain slots replace `chain.order`; EQ band channel;
 ///   advanced modules).
 /// - 5: global bypass level match (`global.bypass_match`).
-pub const PARAM_SCHEMA_VERSION: u32 = 6;
+pub const PARAM_SCHEMA_VERSION: u32 = 7;
 
 /// Unit of a parameter's plain value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,6 +253,9 @@ pub mod ids {
     /// Compressor adaptive release and auto gain (schema 6).
     pub const COMP_ADAPTIVE_RELEASE: u32 = 18;
     pub const COMP_AUTO_GAIN: u32 = 19;
+    /// Whether each section module is in the chain (schema 7), 20 to 25
+    /// in `ChainModule` order.
+    pub const IN_CHAIN_BASE: u32 = 20;
     pub const COMP_BASE: u32 = 2000;
     pub const LIMITER_BASE: u32 = 3000;
     pub const EQ_BYPASS: u32 = 100;
@@ -367,6 +370,32 @@ pub const TRIMS: [ParamSpec; CHAIN_SLOTS] = [
     trim("trim.mb_db", 3, "Multiband Trim"),
     trim("trim.imager_db", 4, "Imager Trim"),
     trim("trim.exciter_db", 5, "Exciter Trim"),
+];
+
+const fn in_chain(key: &'static str, n: u32, name: &'static str) -> ParamSpec {
+    ParamSpec {
+        key,
+        host_id: ids::IN_CHAIN_BASE + n,
+        name,
+        module: ModuleId::Global,
+        unit: Unit::None,
+        kind: ParamKind::Bool { default: true },
+        smoothing_ms: 0.0,
+        automatable: true,
+        since: 7,
+        description: "Whether the module is in the chain (+ Add / Remove). Removed, it is hidden and processed as bypassed: latency and settings are kept. On by default.",
+    }
+}
+
+/// Chain membership of the section's modules, in [`ChainModule`] order.
+/// The limiter is always in the chain, always last.
+pub const IN_CHAIN: [ParamSpec; CHAIN_SLOTS] = [
+    in_chain("eq.in_chain", 0, "EQ In Chain"),
+    in_chain("dyneq.in_chain", 1, "Dynamic EQ In Chain"),
+    in_chain("comp.in_chain", 2, "Compressor In Chain"),
+    in_chain("mb.in_chain", 3, "Multiband In Chain"),
+    in_chain("imager.in_chain", 4, "Imager In Chain"),
+    in_chain("exciter.in_chain", 5, "Exciter In Chain"),
 ];
 
 /// Bit depth of the plugin's dither. Stored enum value: never reorder.
@@ -484,7 +513,8 @@ const TRIM_FIRST: usize = BYPASS_MATCH_INDEX + 1;
 const DITHER_INDEX: usize = TRIM_FIRST + CHAIN_SLOTS;
 const COMP_ADAPTIVE_INDEX: usize = DITHER_INDEX + 1;
 const COMP_AUTO_GAIN_INDEX: usize = COMP_ADAPTIVE_INDEX + 1;
-pub const PARAM_COUNT: usize = COMP_AUTO_GAIN_INDEX + 1;
+const IN_CHAIN_FIRST: usize = COMP_AUTO_GAIN_INDEX + 1;
+pub const PARAM_COUNT: usize = IN_CHAIN_FIRST + CHAIN_SLOTS;
 
 const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     let mut out = [OUTPUT_GAIN; PARAM_COUNT];
@@ -560,6 +590,11 @@ const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     out[DITHER_INDEX] = DITHER;
     out[COMP_ADAPTIVE_INDEX] = COMP_ADAPTIVE_RELEASE;
     out[COMP_AUTO_GAIN_INDEX] = COMP_AUTO_GAIN;
+    let mut n = 0;
+    while n < CHAIN_SLOTS {
+        out[IN_CHAIN_FIRST + n] = IN_CHAIN[n];
+        n += 1;
+    }
     out
 }
 
@@ -586,6 +621,21 @@ impl ParamId {
     #[must_use]
     pub const fn trim(m: ChainModule) -> Self {
         Self((TRIM_FIRST + m as usize) as u16)
+    }
+
+    /// Whether section module `m` is in the chain (schema 7).
+    #[must_use]
+    pub const fn in_chain(m: ChainModule) -> Self {
+        Self((IN_CHAIN_FIRST + m as usize) as u16)
+    }
+
+    /// The section module whose chain membership this is.
+    #[must_use]
+    pub fn in_chain_module(self) -> Option<ChainModule> {
+        let i = self.index();
+        (IN_CHAIN_FIRST..IN_CHAIN_FIRST + CHAIN_SLOTS)
+            .contains(&i)
+            .then(|| ChainModule::ALL[i - IN_CHAIN_FIRST])
     }
 
     /// The section module whose trim this is.

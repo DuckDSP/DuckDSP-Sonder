@@ -668,7 +668,22 @@ impl Engine {
             self.solo.update(m, &self.current);
         }
         if let Some(m) = id.trim_module() {
-            self.trims[m as usize].set_target(trim_gain(v));
+            self.trims[m as usize].set_target(trim_target(&self.current, m));
+            return;
+        }
+        if let Some(m) = id.in_chain_module() {
+            // Removed: processed as bypassed (same fade, same latency),
+            // its trim faded out.
+            self.trims[m as usize].set_target(trim_target(&self.current, m));
+            let c = &self.current;
+            match m {
+                ChainModule::Eq => self.eq.set_bypass(eq_off(c)),
+                ChainModule::DynamicEq => self.dyn_eq.set_bypass(dyn_eq_off(c)),
+                ChainModule::Compressor => self.comp.set_params(&CompressorSettings::from_state(c)),
+                ChainModule::Multiband => self.mb.set_params(&MultibandSettings::from_state(c)),
+                ChainModule::Imager => self.imager.set_params(&ImagerSettings::from_state(c)),
+                ChainModule::Exciter => self.exciter.set_params(&ExciterSettings::from_state(c)),
+            }
             return;
         }
         if id == ParamId::DITHER {
@@ -693,13 +708,17 @@ impl Engine {
                 }
             }
             ModuleId::Output => self.output.set_gain_db(output_gain_db(&self.current)),
-            ModuleId::Eq if spec.host_id == ids::EQ_BYPASS => self.eq.set_bypass(v >= 0.5),
+            ModuleId::Eq if spec.host_id == ids::EQ_BYPASS => {
+                self.eq.set_bypass(eq_off(&self.current))
+            }
             ModuleId::Eq => {
                 let band = ((spec.host_id - ids::EQ_BAND_BASE) / ids::EQ_BAND_STRIDE) as usize;
                 self.eq
                     .set_band(band, &EqBand::from_state(&self.current, band));
             }
-            ModuleId::DynamicEq if id == ParamId::DYN_EQ_BYPASS => self.dyn_eq.set_bypass(v >= 0.5),
+            ModuleId::DynamicEq if id == ParamId::DYN_EQ_BYPASS => {
+                self.dyn_eq.set_bypass(dyn_eq_off(&self.current));
+            }
             ModuleId::DynamicEq => {
                 let band = ((spec.host_id - ids::DYN_EQ_BAND_BASE) / ids::EQ_BAND_STRIDE) as usize;
                 self.dyn_eq
@@ -727,11 +746,10 @@ impl Engine {
             self.current = *s;
             let c = &self.current;
             let bands: [EqBand; EQ_BAND_COUNT] = std::array::from_fn(|b| EqBand::from_state(c, b));
-            self.eq.snap(&bands, c.get(ParamId::EQ_BYPASS) >= 0.5);
+            self.eq.snap(&bands, eq_off(c));
             let dyn_bands: [DynEqBand; DYN_EQ_BAND_COUNT] =
                 std::array::from_fn(|b| DynEqBand::from_state(c, b));
-            self.dyn_eq
-                .snap(&dyn_bands, c.get(ParamId::DYN_EQ_BYPASS) >= 0.5);
+            self.dyn_eq.snap(&dyn_bands, dyn_eq_off(c));
             self.mb.snap(&MultibandSettings::from_state(c));
             let im = ImagerSettings::from_state(c);
             self.imager.snap(&im);
@@ -746,7 +764,7 @@ impl Engine {
             self.wet.snap(wet_for(c.get(ParamId::GLOBAL_BYPASS)));
             self.match_mix.snap(c.get(ParamId::GLOBAL_BYPASS_MATCH));
             for m in ChainModule::ALL {
-                self.trims[m as usize].snap(trim_gain(c.get(ParamId::trim(m))));
+                self.trims[m as usize].snap(trim_target(c, m));
             }
             self.dither_depth = mastering_protocol::DitherDepth::from_plain(c.get(ParamId::DITHER));
             self.settle_controls();
@@ -1174,6 +1192,25 @@ impl Engine {
             *l *= f;
             *r *= f;
         }
+    }
+}
+
+/// EQ off: bypassed or removed from the chain.
+fn eq_off(c: &EngineState) -> bool {
+    c.get(ParamId::EQ_BYPASS) >= 0.5 || !c.in_chain(ChainModule::Eq)
+}
+
+/// Dynamic EQ off: bypassed or removed from the chain.
+fn dyn_eq_off(c: &EngineState) -> bool {
+    c.get(ParamId::DYN_EQ_BYPASS) >= 0.5 || !c.in_chain(ChainModule::DynamicEq)
+}
+
+/// Trim gain of module `m`: unity while it is out of the chain.
+fn trim_target(c: &EngineState, m: ChainModule) -> f64 {
+    if c.in_chain(m) {
+        trim_gain(c.get(ParamId::trim(m)))
+    } else {
+        1.0
     }
 }
 
