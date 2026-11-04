@@ -267,7 +267,6 @@ pub(crate) fn value_box(p: &Painter, c: Pos2, w: f32, val: &str) -> Rect {
     r
 }
 
-
 /// Horizontal dashed line.
 pub(crate) fn dashed(p: &Painter, y: f32, x0: f32, x1: f32, stroke: Stroke) {
     p.extend(Shape::dashed_line(
