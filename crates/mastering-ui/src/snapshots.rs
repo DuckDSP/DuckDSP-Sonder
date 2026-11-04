@@ -1,4 +1,5 @@
-//! A/B comparison and the plugin's own undo / redo (ADR 0004 É11).
+//! Snapshots A–D (ADR 0009, extension of the A/B of ADR 0004 É11) and
+//! the plugin's own undo / redo.
 //!
 //! Restores go through the host as one gesture ([`apply_where`]), so a
 //! switch or an undo is one entry in the host's own history and goes
@@ -12,7 +13,7 @@
 
 use std::collections::VecDeque;
 
-use mastering_protocol::{EngineState, ParamId};
+use mastering_protocol::{EngineState, ParamId, SNAPSHOT_SLOTS, SnapshotBank};
 
 use crate::ParamAccess;
 use crate::presets::{apply_where, same_setting};
@@ -26,9 +27,34 @@ pub const UNDO_DEPTH: usize = 100;
 struct Step {
     before: EngineState,
     after: EngineState,
+    /// A switch to this snapshot slot, or an edit.
+    snapshot: Option<usize>,
+}
+
+/// One line of the visible history, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryItem {
+    pub label: String,
+    /// Done (on the undo side), or undone (redo side).
+    pub done: bool,
 }
 
 impl Step {
+    /// What the step did, for the history list.
+    fn label(&self) -> String {
+        if let Some(i) = self.snapshot {
+            return format!("Snapshot {}", mastering_protocol::SNAPSHOT_NAMES[i]);
+        }
+        let changed: Vec<ParamId> = ParamId::all()
+            .filter(|&id| self.before.get(id) != self.after.get(id))
+            .collect();
+        match changed.as_slice() {
+            [] => "Réglage".to_owned(),
+            [one] => one.spec().name.to_owned(),
+            [first, rest @ ..] => format!("{} (+{})", first.spec().name, rest.len()),
+        }
+    }
+
     fn apply(&self, params: &dyn ParamAccess, backwards: bool) {
         let target = if backwards { &self.before } else { &self.after };
         apply_where(params, target, |id: ParamId| {
@@ -37,14 +63,15 @@ impl Step {
     }
 }
 
-/// The A/B slot not being edited, which one is live, and the undo / redo
-/// stacks.
+/// The snapshot slots, which one is live, and the undo / redo stacks.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshots {
-    /// The slot not being edited (the live one is the host's state).
-    other: Option<EngineState>,
-    /// Whether B is live.
-    b_live: bool,
+    /// The slots (the live one is the host's state).
+    bank: SnapshotBank,
+    /// The bank was read from the host's session state.
+    loaded: bool,
+    /// The bank changed since the host last got it.
+    dirty: bool,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
     /// State at the last settle: the "before" of the next change.
@@ -54,10 +81,38 @@ pub struct Snapshots {
 }
 
 impl Snapshots {
-    /// Whether B is the live slot.
+    /// The live slot, 0 to 3.
     #[must_use]
-    pub fn b_live(&self) -> bool {
-        self.b_live
+    pub fn active(&self) -> usize {
+        self.bank.active
+    }
+
+    /// Whether slot `i` holds a setting of its own (the live one always
+    /// does).
+    #[must_use]
+    pub fn filled(&self, i: usize) -> bool {
+        i == self.bank.active || self.bank.slots[i].is_some()
+    }
+
+    /// The bank as saved with the session.
+    #[must_use]
+    pub fn bank(&self) -> &SnapshotBank {
+        &self.bank
+    }
+
+    /// Once, when the editor opens: the bank saved with the session.
+    pub fn load(&mut self, bank: Option<SnapshotBank>) {
+        if !self.loaded {
+            self.loaded = true;
+            if let Some(b) = bank {
+                self.bank = b;
+            }
+        }
+    }
+
+    /// The bank, when it changed since the last call (to save it).
+    pub fn take_changed(&mut self) -> Option<SnapshotBank> {
+        std::mem::take(&mut self.dirty).then_some(self.bank)
     }
 
     #[must_use]
@@ -94,6 +149,7 @@ impl Snapshots {
             self.record(Step {
                 before,
                 after: *now,
+                snapshot: None,
             });
         }
     }
@@ -124,15 +180,23 @@ impl Snapshots {
         }
     }
 
-    /// Switch to the other slot. The first switch to B starts B as a
-    /// copy of A. A switch is an undo step like any edit.
-    pub fn switch(&mut self, params: &dyn ParamAccess, now: &EngineState) {
-        let target = self.other.replace(*now).unwrap_or(*now);
-        self.b_live = !self.b_live;
+    /// Switch to slot `to`. The live setting stays in the slot it
+    /// leaves; an empty slot starts as a copy of it. A switch is one host
+    /// gesture and one undo step, like any edit.
+    pub fn switch(&mut self, params: &dyn ParamAccess, now: &EngineState, to: usize) {
+        if to >= SNAPSHOT_SLOTS || to == self.bank.active {
+            return;
+        }
+        self.bank.slots[self.bank.active] = Some(*now);
+        let target = self.bank.slots[to].unwrap_or(*now);
+        self.bank.slots[to] = Some(target);
+        self.bank.active = to;
+        self.dirty = true;
         if !same_setting(&target, now) {
             let step = Step {
                 before: *now,
                 after: target,
+                snapshot: Some(to),
             };
             step.apply(params, false);
             self.record(step);
@@ -140,9 +204,62 @@ impl Snapshots {
         }
     }
 
-    /// Copy the live slot into the other one (A→B, or B→A when B is live).
-    pub fn copy_to_other(&mut self, now: &EngineState) {
-        self.other = Some(*now);
+    /// The history, oldest first: the steps done, then those undone.
+    #[must_use]
+    pub fn history(&self) -> Vec<HistoryItem> {
+        let done = self.undo.iter().map(|s| HistoryItem {
+            label: s.label(),
+            done: true,
+        });
+        let undone = self.redo.iter().rev().map(|s| HistoryItem {
+            label: s.label(),
+            done: false,
+        });
+        done.chain(undone).collect()
+    }
+
+    /// Go to the point of the history where `done` steps are done (0 =
+    /// before the oldest kept): the steps between are undone or redone
+    /// together, as one host gesture.
+    pub fn jump(&mut self, params: &dyn ParamAccess, done: usize) {
+        let mut target = crate::presets::read_state(params);
+        let mut touched = [false; mastering_protocol::PARAM_COUNT];
+        let mut mark = |step: &Step, backwards: bool, target: &mut EngineState| {
+            let to = if backwards { &step.before } else { &step.after };
+            for id in ParamId::all() {
+                if step.before.get(id) != step.after.get(id) {
+                    target.set(id, to.get(id));
+                    touched[id.index()] = true;
+                }
+            }
+        };
+        let mut moved = false;
+        while self.undo.len() > done {
+            let Some(step) = self.undo.pop_back() else {
+                break;
+            };
+            mark(&step, true, &mut target);
+            self.redo.push(step);
+            moved = true;
+        }
+        while self.undo.len() < done {
+            let Some(step) = self.redo.pop() else { break };
+            mark(&step, false, &mut target);
+            self.undo.push_back(step);
+            moved = true;
+        }
+        if moved {
+            apply_where(params, &target, |id| touched[id.index()]);
+            self.committed = None;
+        }
+    }
+
+    /// Copy the live setting into slot `to`.
+    pub fn copy_to(&mut self, now: &EngineState, to: usize) {
+        if to < SNAPSHOT_SLOTS && to != self.bank.active {
+            self.bank.slots[to] = Some(*now);
+            self.dirty = true;
+        }
     }
 }
 
@@ -163,6 +280,54 @@ mod tests {
         fn request_resize(&self, _: u32, _: u32) -> bool {
             true
         }
+    }
+
+    #[test]
+    fn history_lists_and_jumps() {
+        let mut s = Snapshots::default();
+        let mut state = EngineState::default();
+        s.settle(&state);
+        for i in 0..3 {
+            s.touch();
+            state.set(ParamId::OUTPUT_GAIN, -(i as f64 + 1.0));
+            s.settle(&state);
+        }
+        let h = s.history();
+        assert_eq!(h.len(), 3);
+        assert!(h.iter().all(|i| i.done));
+        assert_eq!(h[0].label, ParamId::OUTPUT_GAIN.spec().name);
+        s.jump(&Null, 1);
+        let h = s.history();
+        assert_eq!(h.iter().filter(|i| i.done).count(), 1);
+        assert!(!h[2].done);
+        s.jump(&Null, 3);
+        assert!(!s.can_redo());
+    }
+
+    #[test]
+    fn slots_keep_their_settings() {
+        let mut s = Snapshots::default();
+        // Loaded once only.
+        s.load(None);
+        s.load(Some(SnapshotBank {
+            active: 1,
+            ..SnapshotBank::default()
+        }));
+        assert_eq!(s.active(), 0);
+        let a = EngineState::default();
+        let mut b = a;
+        b.set(ParamId::OUTPUT_GAIN, -4.0);
+        // Empty C starts as a copy of A.
+        s.switch(&Null, &a, 2);
+        assert_eq!(s.active(), 2);
+        assert!(s.filled(0) && s.filled(2) && !s.filled(1));
+        // Edit C into b, copy it to D, back to A.
+        s.copy_to(&b, 3);
+        s.switch(&Null, &b, 0);
+        assert_eq!(s.bank().slots[2], Some(b));
+        assert_eq!(s.bank().slots[3], Some(b));
+        assert!(s.take_changed().is_some());
+        assert!(s.take_changed().is_none());
     }
 
     #[test]

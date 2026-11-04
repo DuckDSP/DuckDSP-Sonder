@@ -155,6 +155,10 @@ struct Meters {
     mb_gr_db: [f32; 4],
     true_peak: [TruePeakDetector; 2],
     loudness: LoudnessMeter,
+    /// The same measures on the input (Levels in/out side by side).
+    in_true_peak: [f32; 2],
+    in_true_peak_det: [TruePeakDetector; 2],
+    in_loudness: LoudnessMeter,
     /// Output correlation, whole band and in the imager's bands (split
     /// at its crossovers, unsmoothed).
     correlation: CorrelationMeter,
@@ -184,6 +188,12 @@ impl Meters {
                 TruePeakDetector::new(TpOversampling::X4),
             ],
             loudness: LoudnessMeter::new(sample_rate),
+            in_true_peak: [0.0; 2],
+            in_true_peak_det: [
+                TruePeakDetector::new(TpOversampling::X4),
+                TruePeakDetector::new(TpOversampling::X4),
+            ],
+            in_loudness: LoudnessMeter::new(sample_rate),
             correlation: CorrelationMeter::new(sample_rate),
             splitter: BandSplitter4::default(),
             band_correlation: [CorrelationMeter::new(sample_rate); 4],
@@ -196,8 +206,15 @@ impl Meters {
 
     fn input(&mut self, left: &[f32], right: &[f32]) {
         for (ch, x) in [left, right].into_iter().enumerate() {
-            self.in_peak[ch] = x.iter().fold(self.in_peak[ch], |m, s| m.max(s.abs()));
+            let (mut peak, mut tp) = (self.in_peak[ch], self.in_true_peak[ch]);
+            for &s in x {
+                let a = s.abs();
+                peak = peak.max(a);
+                tp = tp.max(self.in_true_peak_det[ch].process_sample(s)).max(a);
+            }
+            (self.in_peak[ch], self.in_true_peak[ch]) = (peak, tp);
         }
+        self.in_loudness.process(left, right);
     }
 
     /// `left` and `right` are finite (the chain only sees sanitized
@@ -256,8 +273,14 @@ impl Meters {
             bypass_match_db: 0.0,
             listen: 0,
             monitor: 0,
+            in_true_peak: self.in_true_peak,
+            in_momentary_lufs: self.in_loudness.momentary_lufs() as f32,
+            in_short_term_lufs: self.in_loudness.short_term_lufs() as f32,
+            in_integrated_lufs: self.in_loudness.integrated_lufs() as f32,
+            in_loudness_range_lu: self.in_loudness.loudness_range_lu() as f32,
         };
         self.in_peak = [0.0; 2];
+        self.in_true_peak = [0.0; 2];
         self.out_peak = [0.0; 2];
         self.out_true_peak = [0.0; 2];
         self.clipped = 0;
@@ -271,10 +294,11 @@ impl Meters {
     /// Host stop or relocation: filters and sliding windows restart,
     /// integrated loudness and range keep counting (ADR 0004 §3.3).
     fn reset(&mut self) {
-        for d in &mut self.true_peak {
+        for d in self.true_peak.iter_mut().chain(&mut self.in_true_peak_det) {
             d.reset();
         }
         self.loudness.reset_windows();
+        self.in_loudness.reset_windows();
         self.correlation.reset();
         self.splitter.reset();
         for m in &mut self.band_correlation {
@@ -610,6 +634,7 @@ impl Engine {
     /// user's reset button). Real-time safe.
     pub fn reset_integrated(&mut self) {
         self.meters.loudness.reset();
+        self.meters.in_loudness.reset();
     }
 
     /// Set one parameter (plain value). Out-of-range and non-finite values

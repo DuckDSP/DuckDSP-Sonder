@@ -61,6 +61,16 @@ impl ParamAccess for HostParams<'_> {
     fn save_scale(&self, scale: f32) {
         self.0.params().schema_version.set_ui_scale(scale);
     }
+
+    fn saved_snapshots(&self) -> Option<mastering_protocol::SnapshotBank> {
+        self.0.params().snapshots.get()
+    }
+
+    fn save_snapshots(&self, bank: &mastering_protocol::SnapshotBank) {
+        let p = self.0.params();
+        let _ = p.snapshots.bridge.set(p.bridge.0.clone());
+        p.snapshots.set(*bank);
+    }
 }
 
 /// The AI panel reads and records through the instance's bridge

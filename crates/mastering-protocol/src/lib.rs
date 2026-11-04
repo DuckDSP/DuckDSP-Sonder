@@ -19,6 +19,7 @@ pub mod exciter;
 pub mod imager;
 pub mod monitor;
 pub mod multiband;
+pub mod snapshots;
 pub mod state;
 
 pub use api::{
@@ -51,6 +52,7 @@ pub use multiband::{
     MB_BAND_PARAMS, MB_BANDS, MB_CROSSOVERS, MB_HEADER_PARAMS, MbBand, MbBandCount, MbBandField,
     MbField, MultibandSettings,
 };
+pub use snapshots::{SNAPSHOT_NAMES, SNAPSHOT_SLOTS, SnapshotBank};
 pub use state::EngineState;
 #[cfg(feature = "serde")]
 pub use state::{LoadedPreset, LoadedState, Preset, StateError};

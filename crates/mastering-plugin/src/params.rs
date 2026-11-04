@@ -95,6 +95,53 @@ impl PersistField for SchemaVersionCell {
     }
 }
 
+/// Snapshots A–D (ADR 0009), saved with the session state (persist key
+/// `snapshots`, the bank's JSON), not in presets. Written by the editor
+/// off the audio thread; the live slot also goes to the bridge, for the
+/// agent to read.
+#[derive(Debug, Default)]
+pub struct SnapshotCell {
+    bank: std::sync::Mutex<Option<mastering_protocol::SnapshotBank>>,
+    /// The bridge, told the live slot.
+    pub bridge: std::sync::OnceLock<std::sync::Arc<crate::bridge::BridgeShared>>,
+}
+
+impl SnapshotCell {
+    #[must_use]
+    pub fn get(&self) -> Option<mastering_protocol::SnapshotBank> {
+        *self
+            .bank
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn set(&self, bank: mastering_protocol::SnapshotBank) {
+        *self
+            .bank
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bank);
+        if let Some(b) = self.bridge.get() {
+            b.set_snapshot(bank.active);
+        }
+    }
+}
+
+impl PersistField for SnapshotCell {
+    fn persist_write(&self, buf: &mut Vec<u8>) {
+        self.get()
+            .map(|b| b.to_json())
+            .unwrap_or_default()
+            .write_field(buf);
+    }
+    fn persist_read(&self, cursor: &mut StateCursor) {
+        if let Some(json) = String::read_field(cursor)
+            && let Some(bank) = mastering_protocol::SnapshotBank::from_json(&json)
+        {
+            self.set(bank);
+        }
+    }
+}
+
 /// Filter type, in protocol order.
 #[derive(ParamEnum)]
 pub enum FilterTypeParam {
@@ -1661,6 +1708,10 @@ pub struct SonderParams {
     #[persist = "bridge"]
     pub bridge: crate::bridge::BridgeCell,
 
+    /// Snapshots A–D (ADR 0009): session state, not parameters.
+    #[persist = "snapshots"]
+    pub snapshots: SnapshotCell,
+
     /// This instance's bridge listener, started at the first `reset`
     /// (macOS only); dropped with the parameters.
     #[skip]
@@ -1708,6 +1759,12 @@ impl SonderParams {
     /// only: elsewhere (tests, CI) the bridge is driven directly. Called
     /// from `reset`, off the audio thread.
     pub fn start_bridge(&self) {
+        // The bridge reads the live snapshot slot (ADR 0009).
+        if self.snapshots.bridge.set(self.bridge.0.clone()).is_ok()
+            && let Some(b) = self.snapshots.get()
+        {
+            self.bridge.set_snapshot(b.active);
+        }
         #[cfg(target_os = "macos")]
         {
             let mut slot = self.bridge_server.lock().unwrap_or_else(|e| e.into_inner());

@@ -74,6 +74,8 @@ pub struct BridgeShared {
     queued_gen: AtomicU64,
     drained_gen: AtomicU64,
     agent_control: AtomicBool,
+    /// Live snapshot slot (0 to 3), as the editor last saved it.
+    snapshot: std::sync::atomic::AtomicUsize,
     /// Output peak (linear, f32 bits) since the announcement's last
     /// refresh, and the dBFS value of the last full second.
     announce_peak: std::sync::atomic::AtomicU32,
@@ -104,6 +106,7 @@ impl Default for BridgeShared {
             queued_gen: AtomicU64::new(0),
             drained_gen: AtomicU64::new(0),
             agent_control: AtomicBool::new(false),
+            snapshot: std::sync::atomic::AtomicUsize::new(0),
             announce_peak: std::sync::atomic::AtomicU32::new(0),
             last_peak_db: AtomicU64::new(f64::NAN.to_bits()),
             journal: Mutex::new(Vec::new()),
@@ -171,6 +174,15 @@ impl BridgeShared {
 
     pub fn set_agent_control(&self, on: bool) {
         self.agent_control.store(on, Ordering::Relaxed);
+    }
+
+    /// Live snapshot slot (ADR 0009), 0 to 3.
+    pub fn snapshot(&self) -> usize {
+        self.snapshot.load(Ordering::Relaxed)
+    }
+
+    pub fn set_snapshot(&self, slot: usize) {
+        self.snapshot.store(slot, Ordering::Relaxed);
     }
 
     /// Connected client and for how long (seconds), while one is.
@@ -902,6 +914,15 @@ mod server {
             monitor: mastering_protocol::Monitor::decode(m.monitor)
                 .describe()
                 .map(str::to_owned),
+            in_lufs_momentary: finite(m.in_momentary_lufs),
+            in_lufs_short_term: finite(m.in_short_term_lufs),
+            in_lufs_integrated: finite(m.in_integrated_lufs),
+            in_true_peak_dbtp: db(m.in_true_peak[0].max(m.in_true_peak[1])),
+            in_loudness_range_lu: f64::from(m.in_loudness_range_lu),
+            loudness_range_lu: f64::from(m.loudness_range_lu),
+            snapshot: mastering_protocol::SNAPSHOT_NAMES
+                .get(s.snapshot())
+                .map(|n| (*n).to_owned()),
         }
     }
 

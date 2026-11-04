@@ -240,3 +240,28 @@ fn correlation_and_mono_loss_follow_the_output() {
     let f = e.take_meters();
     assert!(f.correlation < -0.999 && f.mono_loss_db > 40.0, "{f:?}");
 }
+
+#[test]
+fn input_is_measured_like_the_output() {
+    // Neutral chain except the output gain (−6 dB): the input reads the
+    // output's loudness and true peak, 6 dB higher.
+    let mut e = Engine::new();
+    e.set_param(ParamId::OUTPUT_GAIN, -6.0);
+    let (l, r) = faded_tone(997.0, 0.5, 0.3, 5.0);
+    run(&mut e, &l, &r, 512);
+    let m = e.take_meters();
+    let d = |a: f32, b: f32| (a - b - 6.0).abs();
+    assert!(d(m.in_integrated_lufs, m.integrated_lufs) < 0.05);
+    assert!(d(m.in_short_term_lufs, m.short_term_lufs) < 0.05);
+    assert!(d(m.in_momentary_lufs, m.momentary_lufs) < 0.05);
+    let tp = |x: [f32; 2]| amp_to_db(f64::from(x[0].max(x[1]))) as f32;
+    assert!(d(tp(m.in_true_peak), tp(m.out_true_peak)) < 0.05);
+    assert!(m.in_true_peak[0] >= m.in_peak[0]);
+    // The user's reset clears both integrated loudnesses.
+    e.reset_integrated();
+    run(&mut e, &l[..4800], &r[..4800], 512);
+    let m = e.take_meters();
+    // Less than one 400 ms block since: no integrated loudness on
+    // either side.
+    assert!(!m.in_integrated_lufs.is_finite() && !m.integrated_lufs.is_finite());
+}

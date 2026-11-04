@@ -70,6 +70,12 @@ pub trait ParamAccess {
         1.0
     }
     fn save_scale(&self, _scale: f32) {}
+    /// Snapshots A–D saved with the session state (not parameters, not
+    /// in presets), read when the editor opens.
+    fn saved_snapshots(&self) -> Option<mastering_protocol::SnapshotBank> {
+        None
+    }
+    fn save_snapshots(&self, _bank: &mastering_protocol::SnapshotBank) {}
 }
 
 /// Layout size at 100 % zoom, in logical points.
@@ -217,6 +223,11 @@ pub struct UiState {
     pub snapshots: snapshots::Snapshots,
     /// Header A/B, copy, undo and redo buttons, last frame.
     pub(crate) header_buttons: [egui::Rect; 4],
+    /// The copy button is armed: the next slot clicked receives the live
+    /// setting.
+    pub(crate) snapshot_copy: bool,
+    /// Header history button, last frame.
+    pub(crate) history_button: egui::Rect,
     /// The instance's bridge, when the plugin has one (ADR 0007 É7).
     pub agent: Option<AgentHandle>,
     /// The AI panel is shown in place of the module.
@@ -399,10 +410,28 @@ impl UiState {
         self.preset_save
     }
 
-    /// Header A/B, copy, undo and redo buttons of the last frame.
+    /// Header snapshot slots A–D (the whole segmented control), copy,
+    /// undo and redo buttons of the last frame.
     #[must_use]
     pub fn header_button_rects(&self) -> [egui::Rect; 4] {
         self.header_buttons
+    }
+
+    /// Header history button, last frame.
+    #[must_use]
+    pub fn history_rect(&self) -> egui::Rect {
+        self.history_button
+    }
+
+    /// Snapshot slot `i` (A to D) in the header, last frame.
+    #[must_use]
+    pub fn snapshot_slot_rect(&self, i: usize) -> egui::Rect {
+        let r = self.header_buttons[0];
+        let w = r.width() / mastering_protocol::SNAPSHOT_SLOTS as f32;
+        egui::Rect::from_min_size(
+            egui::pos2(r.left() + w * i as f32, r.top()),
+            egui::vec2(w, r.height()),
+        )
     }
 
     /// Controls of the AI panel in the last frame.
@@ -484,6 +513,8 @@ impl Default for UiState {
             preset_save: None,
             snapshots: snapshots::Snapshots::default(),
             header_buttons: [egui::Rect::NOTHING; 4],
+            snapshot_copy: false,
+            history_button: egui::Rect::NOTHING,
             agent: None,
             ai_open: false,
             ai: ai_view::AiState::default(),
@@ -559,6 +590,12 @@ impl ParamAccess for Tracked<'_> {
     fn save_scale(&self, scale: f32) {
         self.inner.save_scale(scale);
     }
+    fn saved_snapshots(&self) -> Option<mastering_protocol::SnapshotBank> {
+        self.inner.saved_snapshots()
+    }
+    fn save_snapshots(&self, bank: &mastering_protocol::SnapshotBank) {
+        self.inner.save_snapshots(bank);
+    }
 }
 
 /// Draw the whole editor into `ui` (the window's root).
@@ -578,6 +615,7 @@ pub fn draw(
         touched: std::cell::Cell::new(false),
     };
     let params: &dyn ParamAccess = &tracked;
+    st.snapshots.load(host.saved_snapshots());
     st.controls.clear();
     st.knobs.begin_frame();
     follow_window_size(ui, params, st);
@@ -597,6 +635,9 @@ pub fn draw(
     if st.open_edits.is_empty() {
         // Between gestures: record the last one as an undo step.
         st.snapshots.settle(&presets::read_state(host));
+    }
+    if let Some(bank) = st.snapshots.take_changed() {
+        host.save_snapshots(&bank);
     }
     if analysis.spectrum.is_some() {
         // The analyser moves: about 60 frames per second while shown.
