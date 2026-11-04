@@ -13,8 +13,19 @@ use egui::{
     Visuals,
 };
 
-/// Inter Medium 4.1 (SIL Open Font License 1.1).
+/// Inter Medium 4.1 (SIL Open Font License 1.1): titles.
 pub const INTER: &[u8] = include_bytes!("../assets/Inter-Medium.ttf");
+/// Inter Regular (SIL Open Font License 1.1), as in Knock: labels and
+/// body text.
+pub const INTER_REGULAR: &[u8] = include_bytes!("../assets/Inter-Regular.ttf");
+
+/// Text at or above this size is set in Inter Medium (titles); smaller
+/// text in Inter Regular.
+pub const MEDIUM_FROM: f32 = 16.0;
+
+fn medium_family() -> FontFamily {
+    FontFamily::Name("inter-medium".into())
+}
 
 /// Colour tokens. Surfaces go from darkest (`BG`) to lightest
 /// (`RAISED`); text from `TEXT` (values, titles) to `TEXT_FAINT`
@@ -93,7 +104,11 @@ pub mod size {
 
 #[must_use]
 pub fn label_font(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
+    if size >= MEDIUM_FROM {
+        FontId::new(size, medium_family())
+    } else {
+        FontId::new(size, FontFamily::Proportional)
+    }
 }
 
 #[must_use]
@@ -106,8 +121,14 @@ pub fn value_font(size: f32) -> FontId {
 #[must_use]
 pub fn fonts(mono: &'static [u8]) -> FontDefinitions {
     let mut defs = FontDefinitions::default();
-    defs.font_data
-        .insert("inter".into(), Arc::new(FontData::from_static(INTER)));
+    defs.font_data.insert(
+        "inter".into(),
+        Arc::new(FontData::from_static(INTER_REGULAR)),
+    );
+    defs.font_data.insert(
+        "inter-medium".into(),
+        Arc::new(FontData::from_static(INTER)),
+    );
     defs.font_data
         .insert("sonder-mono".into(), Arc::new(FontData::from_static(mono)));
     for (family, name) in [
@@ -119,6 +140,10 @@ pub fn fonts(mono: &'static [u8]) -> FontDefinitions {
             .or_default()
             .insert(0, name.into());
     }
+    let fallback = defs.families[&FontFamily::Proportional].clone();
+    let mut medium = vec!["inter-medium".to_owned()];
+    medium.extend(fallback.into_iter().filter(|n| n != "inter"));
+    defs.families.insert(medium_family(), medium);
     defs
 }
 
