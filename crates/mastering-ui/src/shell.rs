@@ -12,8 +12,8 @@ use mastering_protocol::{
 
 use crate::mock::MockLayout;
 use crate::paint::{
-    METER_FLOOR, chevron, editor_title, glow, gradient_v, meter_bar, panel, pill, rounded, spaced,
-    text, value, y_of,
+    METER_FLOOR, chevron, editor_title, glow, meter_bar, panel, pill, rounded, spaced, text, value,
+    y_of,
 };
 use crate::panels::format_level;
 use crate::theme::{color, radius, size, space};
@@ -835,14 +835,11 @@ fn draw_card(
     let accent = page.accent();
     let on = params.get_plain(page.bypass()) < 0.5;
     let rad = CornerRadius::same(radius::CONTROL + 2);
+    // Flat card, as in Knock: a tint and an accent border when selected,
+    // no gradient and no side stripe.
     if selected {
         p.rect_filled(card, rad, color::PANEL);
-        gradient_v(
-            p,
-            card.shrink(1.0),
-            accent.gamma_multiply(0.16),
-            accent.gamma_multiply(0.04),
-        );
+        p.rect_filled(card.shrink(1.0), rad, accent.gamma_multiply(0.10));
         p.rect_stroke(
             card,
             rad,
@@ -858,20 +855,9 @@ fn draw_card(
             egui::StrokeKind::Inside,
         );
     }
-    p.rect_filled(
-        Rect::from_min_size(card.min + vec2(1.0, 1.0), vec2(3.0, card.height() - 2.0)),
-        CornerRadius {
-            nw: radius::CONTROL + 1,
-            sw: radius::CONTROL + 1,
-            ne: 0,
-            se: 0,
-        },
-        if on { accent } else { color::GRID_STRONG },
-    );
     // Power: a lit dot when on, a ring when bypassed.
     let dot = power_rect(card).center();
     if on {
-        glow(p, dot, 4.5, accent);
         p.circle_filled(dot, 4.5, accent);
     } else {
         p.circle_stroke(dot, 4.0, Stroke::new(1.5_f32, color::TEXT_FAINT));

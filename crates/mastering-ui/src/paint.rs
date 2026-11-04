@@ -50,15 +50,6 @@ pub(crate) fn rounded(p: &Painter, r: Rect, rad: u8, fill: Color32, border: Colo
 
 pub(crate) fn panel(p: &Painter, r: Rect) {
     rounded(p, r, radius::PANEL, color::PANEL, color::BORDER);
-    // A faint light along the top edge.
-    let inset = f32::from(radius::PANEL);
-    p.line_segment(
-        [
-            r.left_top() + vec2(inset, 1.0),
-            r.right_top() + vec2(-inset, 1.0),
-        ],
-        Stroke::new(1.0_f32, Color32::from_white_alpha(10)),
-    );
 }
 
 pub(crate) fn well(p: &Painter, r: Rect) {
@@ -182,7 +173,6 @@ pub(crate) fn glow(p: &Painter, c: Pos2, r: f32, col: Color32) {
 /// Power dot: lit in `accent` when on.
 pub(crate) fn power(p: &Painter, c: Pos2, on: bool, accent: Color32) {
     if on {
-        glow(p, c, 7.0, accent);
         p.circle_filled(c, 7.0, accent);
         p.circle_stroke(c, 7.0, Stroke::new(1.0_f32, Color32::from_white_alpha(60)));
     } else {
