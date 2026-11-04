@@ -1234,8 +1234,16 @@ mod realtime {
                     // Audio starts once the editor is drawing, and runs
                     // long enough (offline, faster than real time) for
                     // frames to land in the middle of it.
+                    // Bounded: an editor thread that died or never got
+                    // scheduled fails the test instead of hanging CI.
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
                     while frames_wait.load(Ordering::Relaxed) < 5 {
-                        std::thread::yield_now();
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "the editor thread drew {} frames in 30 s",
+                            frames_wait.load(Ordering::Relaxed)
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(1));
                     }
                     start_w.store(frames_wait.load(Ordering::Relaxed), Ordering::Relaxed);
                 })
