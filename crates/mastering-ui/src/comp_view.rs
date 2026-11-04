@@ -382,6 +382,21 @@ fn controls_row(
         size::BODY,
         color::TEXT,
     );
+    // Hear: what the detector hears (ADR 0008), not a parameter.
+    let hr = Rect::from_min_size(pos2(x + w - 52.0, row.top() + 9.0), vec2(52.0, 22.0));
+    st.comp_hear = hr;
+    let hearing = st.listen == mastering_protocol::Listen::Sidechain;
+    let hear = ui
+        .interact(hr, ui.id().with("sonder-sc-hear"), Sense::click())
+        .on_hover_text("Écouter le sidechain : ce que le détecteur entend, filtre compris");
+    pill(p, hr, "Hear", hearing, color::METER_HOT);
+    if hear.clicked() {
+        st.listen = if hearing {
+            mastering_protocol::Listen::Off
+        } else {
+            mastering_protocol::Listen::Sidechain
+        };
+    }
     // Click: on/off, one edit.
     let pr = Rect::from_min_size(pos2(x, row.top() + 34.0), vec2(w, 30.0));
     let resp = ui.interact(pr, ui.id().with("sonder-sc-hpf"), Sense::click());

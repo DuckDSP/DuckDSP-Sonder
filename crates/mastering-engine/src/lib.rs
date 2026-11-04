@@ -934,7 +934,7 @@ impl Engine {
             pos = end;
         }
         match self.listen {
-            Listen::Delta(ListenTap::Module(_)) | Listen::Solo(_) => {
+            Listen::Delta(ListenTap::Module(_)) | Listen::Solo(_) | Listen::Sidechain => {
                 self.tap_delay
                     .process(&mut self.tap_l[..n], &mut self.tap_r[..n]);
             }
@@ -972,6 +972,14 @@ impl Engine {
             match m {
                 ChainModule::Eq => self.eq.process(left, right),
                 ChainModule::DynamicEq => self.dyn_eq.process(left, right),
+                ChainModule::Compressor if self.listen == Listen::Sidechain => {
+                    self.comp.process_with_sidechain(
+                        left,
+                        right,
+                        &mut self.tap_l[span.clone()],
+                        &mut self.tap_r[span.clone()],
+                    );
+                }
                 ChainModule::Compressor => self.comp.process(left, right),
                 ChainModule::Multiband => self.mb.process(left, right),
                 ChainModule::Imager => self.imager.process(left, right),

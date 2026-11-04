@@ -290,3 +290,26 @@ fn monitor_switch_has_no_click_and_back_is_exact() {
     assert!(step < 0.05, "{step}");
     assert_eq!(&l[3 * N / 4..], &master[3 * N / 4..N]);
 }
+
+#[test]
+fn hear_plays_the_compressor_sidechain() {
+    // Filter off: the sidechain is the compressor's input (here the
+    // input, the EQ before it being neutral), delayed by the chain.
+    let input = signal(N, 0.5);
+    let s = squashing();
+    let mut e = engine(&s);
+    let y = render(&mut e, &input, 0, Listen::Sidechain);
+    let d = e.latency_samples() as usize;
+    let (l, _) = y.split_at(N);
+    assert_eq!(&l[3 * N / 4..], &input.0[3 * N / 4 - d..N - d]);
+    // Filter on at its top (500 Hz): the 110 Hz left tone is cut
+    // (12 dB/oct, about −13 dB).
+    let mut f = s;
+    f.set(ParamId::comp(CompField::ScHpfOn), 1.0);
+    f.set(ParamId::comp(CompField::ScHpfFreq), 500.0);
+    let mut e = engine(&f);
+    let y = render(&mut e, &input, 0, Listen::Sidechain);
+    let p = peak(&y[3 * N / 4..N]);
+    assert!(p < 0.05 && p > 0.0, "{p}");
+    assert_eq!(e.take_meters().listen, Listen::Sidechain.encode());
+}

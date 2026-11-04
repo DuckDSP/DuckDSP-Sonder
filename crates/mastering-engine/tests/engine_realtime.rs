@@ -72,6 +72,7 @@ fn set_param_apply_state_process_and_reset_never_allocate() {
             47 => e.set_listen(Listen::Solo(
                 mastering_protocol::ChainModule::ALL[(i / 50) % 6],
             )),
+            49 => e.set_listen(Listen::Sidechain),
             48 => e.set_listen(Listen::Off),
             46 => e.set_monitor(mastering_protocol::Monitor::decode((i / 50) as u32 % 8)),
             _ => {}

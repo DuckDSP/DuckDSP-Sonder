@@ -157,6 +157,11 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
             "Solo : vous entendez la chaîne jusqu'à ce module, sans les suivants \
              ni le limiteur. La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
         )),
+        Listen::Sidechain => Some((
+            "HEAR SC".to_owned(),
+            "Écoute du sidechain du compresseur : ce que son détecteur entend. \
+             La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
+        )),
         Listen::Off => None,
     };
     // Mono / Side / Swap add to the pill (or make it on their own).

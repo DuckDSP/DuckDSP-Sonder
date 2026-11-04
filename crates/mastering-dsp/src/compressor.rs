@@ -166,6 +166,8 @@ pub struct Compressor {
     /// Bypassed and settled at the end of the last block: the detector
     /// state is stale and restarts from rest.
     asleep: bool,
+    /// Sidechain of the last sample (after its filter), for listening.
+    last_sc: [f64; 2],
 }
 
 impl Default for Compressor {
@@ -199,6 +201,7 @@ impl Compressor {
             gr: [0.0; 2],
             gr_max: 0.0,
             asleep: s.bypass,
+            last_sc: [0.0; 2],
         };
         c.prepare(48_000.0, 0);
         c
@@ -326,6 +329,7 @@ impl Compressor {
         // Sidechain: the filter always runs, so switching it on is clean.
         let (fl, fr) = self.sc_filter.process_sample(l, r);
         let sc = [l + sc_on * (fl - l), r + sc_on * (fr - r)];
+        self.last_sc = sc;
 
         let mut level = [0.0; 2];
         for ch in 0..2 {
@@ -440,7 +444,37 @@ impl StereoProcessor for Compressor {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.run(left, right, None);
+    }
+}
+
+impl Compressor {
+    /// [`process`](StereoProcessor::process), also writing the sidechain
+    /// the detector hears (the input, through the sidechain filter when it
+    /// is on) into `sc_l` / `sc_r`, for listening (ADR 0008). Bypassed,
+    /// the sidechain is the input. Real-time safe.
+    pub fn process_with_sidechain(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        sc_l: &mut [f32],
+        sc_r: &mut [f32],
+    ) {
+        self.run(left, right, Some((sc_l, sc_r)));
+    }
+
+    fn run(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        mut sc: Option<(&mut [f32], &mut [f32])>,
+    ) {
         debug_assert_eq!(left.len(), right.len());
+        if let Some((sl, sr)) = sc.as_mut() {
+            // Default (asleep, or a non-finite sample): the input.
+            sl[..left.len()].copy_from_slice(left);
+            sr[..right.len()].copy_from_slice(right);
+        }
         self.gr_max = 0.0;
         if self.is_asleep() {
             if !self.asleep {
@@ -453,7 +487,7 @@ impl StereoProcessor for Compressor {
             self.clear_signal_state();
             self.asleep = false;
         }
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+        for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             if self.asleep {
                 continue; // Fell asleep earlier in this block.
             }
@@ -469,6 +503,10 @@ impl StereoProcessor for Compressor {
             {
                 *l = yl as f32;
                 *r = yr as f32;
+                if let Some((sl, sr)) = sc.as_mut() {
+                    sl[i] = self.last_sc[0] as f32;
+                    sr[i] = self.last_sc[1] as f32;
+                }
             }
             if self.is_asleep() {
                 self.fall_asleep();
