@@ -13,8 +13,8 @@ use mastering_protocol::{
 
 use crate::mock::MockLayout;
 use crate::paint::{
-    METER_FLOOR, chevron, editor_title_rect, glow, meter_bar, panel, pill, rounded, spaced, text,
-    value, y_of,
+    METER_FLOOR, chevron, editor_title_rect, glow, meter_bar, panel, pill, rounded, text, value,
+    y_of,
 };
 use crate::panels::format_level;
 use crate::theme::{color, radius, size, space};
@@ -32,7 +32,12 @@ pub(crate) fn draw(
     let full = ui.max_rect();
     let p = ui.painter().clone();
     p.rect_filled(full, 0.0, color::BG);
-    let l = MockLayout::new(full);
+    let footer = Rect::from_min_max(pos2(full.left(), full.bottom() - FOOTER_H), full.max);
+    let l = MockLayout::new(Rect::from_min_max(
+        full.min,
+        pos2(full.right(), footer.top()),
+    ));
+    footer_bar(ui, &p, footer);
     // Its own clip, so its shapes form their own mesh: the main one
     // stays smaller and is not regrown (and copied) every frame.
     header(ui, &p.with_clip_rect(l.header), l.header, params, st);
@@ -42,25 +47,46 @@ pub(crate) fn draw(
     meters(ui, &p, l.meters, params, &analysis.meters, st);
 }
 
+/// Height of the bottom bar that carries the maker's mark.
+pub(crate) const FOOTER_H: f32 = 34.0;
+/// Height of the SONDER signature's box in the header (the letters fill
+/// about 70 % of it).
+const SIGNATURE_H: f32 = 30.0;
+
+/// Bottom bar: a hairline, then the DuckDSP mark on the right, away from
+/// the product's name in the header.
+fn footer_bar(ui: &egui::Ui, p: &Painter, r: Rect) {
+    p.line_segment(
+        [pos2(r.left(), r.top()), pos2(r.right(), r.top())],
+        Stroke::new(1.0_f32, color::BORDER),
+    );
+    let h = 15.0;
+    let w = crate::brand::Brand::DuckDsp.width_for(h);
+    crate::brand::paint(
+        ui,
+        crate::brand::Brand::DuckDsp,
+        Rect::from_min_size(
+            pos2(r.right() - space::XL - w, r.center().y - h / 2.0),
+            vec2(w, h),
+        ),
+        color::TEXT_FAINT,
+    );
+}
+
 // --- Header -----------------------------------------------------------------
 
 fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: &mut UiState) {
     let y = r.center().y;
-    let w = spaced(
-        p,
-        pos2(r.left() + space::XL, y),
-        "SONDER",
-        22.0,
-        7.0,
+    // The product's signature alone: the maker's mark lives in the footer.
+    let h = SIGNATURE_H;
+    crate::brand::paint(
+        ui,
+        crate::brand::Brand::Sonder,
+        Rect::from_min_size(
+            pos2(r.left() + space::XL - 6.0, y - h / 2.0),
+            vec2(crate::brand::Brand::Sonder.width_for(h), h),
+        ),
         color::TEXT,
-    );
-    text(
-        p,
-        pos2(w.right() + space::L, y + 1.0),
-        Align2::LEFT_CENTER,
-        "DuckDSP",
-        size::BODY,
-        color::TEXT_FAINT,
     );
 
     preset_browser(ui, p, r, params, st);
