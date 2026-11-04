@@ -26,6 +26,8 @@ struct Host {
     calls: RefCell<Vec<Call>>,
     /// Zoom saved with the plugin state.
     scale: RefCell<f32>,
+    /// Snapshots saved with the session.
+    bank: RefCell<Option<mastering_protocol::SnapshotBank>>,
 }
 
 impl Host {
@@ -34,7 +36,11 @@ impl Host {
             state: RefCell::new(EngineState::default()),
             calls: RefCell::new(Vec::new()),
             scale: RefCell::new(1.0),
+            bank: RefCell::new(None),
         }
+    }
+    fn saved_bank(&self) -> Option<mastering_protocol::SnapshotBank> {
+        *self.bank.borrow()
     }
     fn calls(&self) -> Vec<Call> {
         self.calls.borrow().clone()
@@ -67,6 +73,12 @@ impl ParamAccess for Host {
     }
     fn save_scale(&self, scale: f32) {
         *self.scale.borrow_mut() = scale;
+    }
+    fn saved_snapshots(&self) -> Option<mastering_protocol::SnapshotBank> {
+        *self.bank.borrow()
+    }
+    fn save_snapshots(&self, bank: &mastering_protocol::SnapshotBank) {
+        *self.bank.borrow_mut() = Some(*bank);
     }
 }
 
@@ -1406,17 +1418,19 @@ fn undo_and_redo_restore_editor_gestures_only() {
 }
 
 #[test]
-fn ab_switches_restore_each_slot_exactly() {
+fn snapshots_restore_each_slot_exactly() {
     let host = Host::new();
     let mut h = Harness::new();
     h.idle(&host, 2);
-    let [ab, copy, undo, _] = h.st.header_button_rects();
+    let [_, copy, undo, _] = h.st.header_button_rects();
+    let slot = |h: &Harness, i: usize| h.st.snapshot_slot_rect(i).center();
     let a = *host.state.borrow();
 
-    // First switch: B starts as a copy of A, nothing to send.
+    // First switch to B: B starts as a copy of A, nothing to send.
     host.clear();
-    h.click(&host, ab.center());
-    assert!(h.st.snapshots.b_live());
+    let to_b = slot(&h, 1);
+    h.click(&host, to_b);
+    assert_eq!(h.st.snapshots.active(), 1);
     assert!(host.calls().is_empty(), "{:?}", host.calls());
 
     h.click(&host, power_rect(card_rects(chain_row())[6]).center());
@@ -1424,21 +1438,31 @@ fn ab_switches_restore_each_slot_exactly() {
     assert_ne!(a, b);
 
     host.clear();
-    h.click(&host, ab.center());
+    let to_a = slot(&h, 0);
+    h.click(&host, to_a);
     assert_eq!(*host.state.borrow(), a, "back to A, bit for bit");
     assert_one_gesture(&host.calls());
-    h.click(&host, ab.center());
+    let to_b = slot(&h, 1);
+    h.click(&host, to_b);
     assert_eq!(*host.state.borrow(), b);
 
-    // B→A, then A is B.
+    // Copy B into D, then D is B, and A is untouched.
     h.click(&host, copy.center());
-    h.click(&host, ab.center());
+    let to_d = slot(&h, 3);
+    h.click(&host, to_d);
+    assert_eq!(h.st.snapshots.active(), 1, "a copy does not switch");
+    let to_a = slot(&h, 0);
+    h.click(&host, to_a);
+    assert_eq!(*host.state.borrow(), a);
+    let to_d = slot(&h, 3);
+    h.click(&host, to_d);
     assert_eq!(*host.state.borrow(), b);
-    assert!(!h.st.snapshots.b_live());
     // A switch is an undo step.
     h.click(&host, undo.center());
     h.idle(&host, 1);
     assert!(h.st.snapshots.can_redo());
+    // The bank reached the host for the session.
+    assert_eq!(host.saved_bank().map(|b| b.active), Some(3));
 }
 
 // --- É8: dynamic EQ page ------------------------------------------------

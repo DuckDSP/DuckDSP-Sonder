@@ -149,6 +149,12 @@ pub struct MeterDisplay {
     pub short_term_lufs: f32,
     pub integrated_lufs: f32,
     pub loudness_range_lu: f32,
+    /// The same on the input, for the side-by-side Levels.
+    pub in_true_peak_max_db: f32,
+    pub in_momentary_lufs: f32,
+    pub in_short_term_lufs: f32,
+    pub in_integrated_lufs: f32,
+    pub in_loudness_range_lu: f32,
     /// Dynamic EQ gain change per band, positive dB, falling at
     /// [`PEAK_FALL_DB_PER_S`] (the band's range gives the sign).
     pub dyn_eq_db: [f32; 4],
@@ -172,6 +178,11 @@ impl Default for MeterDisplay {
             short_term_lufs: f32::NEG_INFINITY,
             integrated_lufs: f32::NEG_INFINITY,
             loudness_range_lu: 0.0,
+            in_true_peak_max_db: f32::NEG_INFINITY,
+            in_momentary_lufs: f32::NEG_INFINITY,
+            in_short_term_lufs: f32::NEG_INFINITY,
+            in_integrated_lufs: f32::NEG_INFINITY,
+            in_loudness_range_lu: 0.0,
             dyn_eq_db: [0.0; 4],
             mb_gr_db: [0.0; 4],
             correlation: 1.0,
@@ -212,6 +223,12 @@ impl MeterDisplay {
         self.short_term_lufs = m.short_term_lufs;
         self.integrated_lufs = m.integrated_lufs;
         self.loudness_range_lu = m.loudness_range_lu;
+        let tp_in = to_db(m.in_true_peak[0].max(m.in_true_peak[1]));
+        self.in_true_peak_max_db = self.in_true_peak_max_db.max(tp_in);
+        self.in_momentary_lufs = m.in_momentary_lufs;
+        self.in_short_term_lufs = m.in_short_term_lufs;
+        self.in_integrated_lufs = m.in_integrated_lufs;
+        self.in_loudness_range_lu = m.in_loudness_range_lu;
         for (shown, &g) in self.dyn_eq_db.iter_mut().zip(&m.dyn_eq_db) {
             *shown = g.max(*shown - fall).max(0.0);
         }
@@ -227,6 +244,7 @@ impl MeterDisplay {
     /// audio thread).
     pub fn reset_held(&mut self) {
         self.true_peak_max_db = f32::NEG_INFINITY;
+        self.in_true_peak_max_db = f32::NEG_INFINITY;
         self.clipped = 0;
     }
 }

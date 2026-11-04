@@ -231,6 +231,13 @@ pub struct MeterFrame {
     pub listen: u32,
     /// Channel matrix of the ear ([`mastering_protocol::Monitor::encode`]).
     pub monitor: u32,
+    /// Input true peak (linear, maximum) and loudness, measured like the
+    /// output's (lot 2, Levels in/out side by side).
+    pub in_true_peak: [f32; 2],
+    pub in_momentary_lufs: f32,
+    pub in_short_term_lufs: f32,
+    pub in_integrated_lufs: f32,
+    pub in_loudness_range_lu: f32,
 }
 
 impl Default for MeterFrame {
@@ -254,6 +261,11 @@ impl Default for MeterFrame {
             bypass_match_db: 0.0,
             listen: 0,
             monitor: 0,
+            in_true_peak: [0.0; 2],
+            in_momentary_lufs: f32::NEG_INFINITY,
+            in_short_term_lufs: f32::NEG_INFINITY,
+            in_integrated_lufs: f32::NEG_INFINITY,
+            in_loudness_range_lu: 0.0,
         }
     }
 }
@@ -274,13 +286,15 @@ fn peak_bits(x: f32) -> u32 {
 /// does not notice.
 #[derive(Debug, Default)]
 pub struct MeterCells {
-    peaks: [AtomicU32; 6],
+    peaks: [AtomicU32; 8],
     comp_gr: AtomicU32,
     limiter_gr: AtomicU32,
     momentary: AtomicU32,
     short_term: AtomicU32,
     integrated: AtomicU32,
     range: AtomicU32,
+    /// Input momentary, short-term, integrated, range.
+    in_loudness: [AtomicU32; 4],
     clipped: AtomicU32,
     /// Correlation, the 4 band correlations, mono loss.
     stereo: [AtomicU32; 6],
@@ -304,6 +318,8 @@ impl MeterCells {
             f.out_peak[1],
             f.out_true_peak[0],
             f.out_true_peak[1],
+            f.in_true_peak[0],
+            f.in_true_peak[1],
         ];
         for (cell, v) in self.peaks.iter().zip(peaks) {
             cell.fetch_max(peak_bits(v), Ordering::Relaxed);
@@ -330,6 +346,14 @@ impl MeterCells {
             .store(f.integrated_lufs.to_bits(), Ordering::Relaxed);
         self.range
             .store(f.loudness_range_lu.to_bits(), Ordering::Relaxed);
+        for (cell, v) in self.in_loudness.iter().zip([
+            f.in_momentary_lufs,
+            f.in_short_term_lufs,
+            f.in_integrated_lufs,
+            f.in_loudness_range_lu,
+        ]) {
+            cell.store(v.to_bits(), Ordering::Relaxed);
+        }
         self.clipped.fetch_add(f.clipped_samples, Ordering::Relaxed);
         let stereo = [
             f.correlation,
@@ -348,12 +372,13 @@ impl MeterCells {
     /// UI thread: the maxima since the previous call (then cleared) and
     /// the latest loudness values.
     pub fn take(&self) -> MeterFrame {
-        let p: [f32; 6] =
+        let p: [f32; 8] =
             std::array::from_fn(|i| f32::from_bits(self.peaks[i].swap(0, Ordering::Relaxed)));
         let mut f = MeterFrame {
             in_peak: [p[0], p[1]],
             out_peak: [p[2], p[3]],
             out_true_peak: [p[4], p[5]],
+            in_true_peak: [p[6], p[7]],
             comp_gr_db: f32::from_bits(self.comp_gr.swap(0, Ordering::Relaxed)),
             limiter_gr_db: f32::from_bits(self.limiter_gr.swap(0, Ordering::Relaxed)),
             clipped_samples: self.clipped.swap(0, Ordering::Relaxed),
@@ -374,6 +399,11 @@ impl MeterCells {
             f.short_term_lufs = get(&self.short_term);
             f.integrated_lufs = get(&self.integrated);
             f.loudness_range_lu = get(&self.range);
+            let i: [f32; 4] = std::array::from_fn(|k| get(&self.in_loudness[k]));
+            f.in_momentary_lufs = i[0];
+            f.in_short_term_lufs = i[1];
+            f.in_integrated_lufs = i[2];
+            f.in_loudness_range_lu = i[3];
             let s: [f32; 6] = std::array::from_fn(|i| get(&self.stereo[i]));
             f.correlation = s[0];
             f.band_correlation = [s[1], s[2], s[3], s[4]];

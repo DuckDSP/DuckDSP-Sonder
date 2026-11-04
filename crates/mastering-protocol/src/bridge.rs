@@ -130,6 +130,8 @@ pub struct Response {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+// One message per line, built and dropped at once: size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Outcome {
     Ok(ResponseBody),
     Err(BridgeError),
@@ -290,6 +292,23 @@ pub struct LiveMeters {
     /// `None` in stereo. Read only. Meters and captures stay stereo.
     #[serde(default)]
     pub monitor: Option<String>,
+    /// Live snapshot slot (ADR 0009): `A` to `D`. Read only.
+    #[serde(default)]
+    pub snapshot: Option<String>,
+    /// The same readings on the plugin's input (before the chain), for
+    /// the chain's gain at a glance.
+    #[serde(default)]
+    pub in_lufs_momentary: f64,
+    #[serde(default)]
+    pub in_lufs_short_term: f64,
+    #[serde(default)]
+    pub in_lufs_integrated: f64,
+    #[serde(default)]
+    pub in_true_peak_dbtp: f64,
+    #[serde(default)]
+    pub in_loudness_range_lu: f64,
+    #[serde(default)]
+    pub loudness_range_lu: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -376,6 +395,9 @@ mod tests {
             bypassed: true,
             bypass_match_db: -4.0,
             captured_seconds: 12.5,
+            snapshot: Some("C".into()),
+            in_lufs_short_term: -18.0,
+            in_true_peak_dbtp: -3.0,
             ..m
         };
         assert_eq!(round_trip(&new), new);

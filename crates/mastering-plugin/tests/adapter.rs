@@ -1435,3 +1435,30 @@ fn agent_control_is_saved_with_the_state() {
     truce_core::state::restore_plugin(&mut old, &phase1_state(0.0)).expect("phase 1 state loads");
     assert!(!old.params().bridge.agent_control());
 }
+
+/// Snapshots A–D (ADR 0009) are saved with the session state; a project
+/// written before them has none.
+#[test]
+fn snapshots_are_saved_with_the_state() {
+    use mastering_protocol::SnapshotBank;
+    let plugin = Plugin::create();
+    assert!(plugin.params().snapshots.get().is_none());
+    let mut b = EngineState::default();
+    b.set(ParamId::OUTPUT_GAIN, -3.0);
+    let bank = SnapshotBank {
+        active: 1,
+        slots: [Some(EngineState::default()), Some(b), None, Some(b)],
+    };
+    plugin.params().snapshots.set(bank);
+    let saved = truce_core::state::snapshot_plugin(&plugin);
+
+    let mut other = Plugin::create();
+    truce_core::state::restore_plugin(&mut other, &saved).expect("state loads");
+    assert_eq!(other.params().snapshots.get(), Some(bank));
+    other.params().start_bridge();
+    assert_eq!(other.params().bridge.snapshot(), 1, "the agent reads B");
+
+    let mut old = Plugin::create();
+    truce_core::state::restore_plugin(&mut old, &phase1_state(0.0)).expect("phase 1 state loads");
+    assert!(old.params().snapshots.get().is_none());
+}

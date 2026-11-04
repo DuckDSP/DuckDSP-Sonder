@@ -424,7 +424,7 @@ fn preset_browser(
         });
 }
 
-/// A/B slots, copy to the other slot, and the editor's undo / redo.
+/// Snapshot slots A–D, copy to a slot, and the editor's undo / redo.
 /// Every restore is one host gesture (see [`crate::snapshots`]).
 fn ab_and_undo(
     ui: &mut egui::Ui,
@@ -434,62 +434,127 @@ fn ab_and_undo(
     params: &dyn ParamAccess,
     st: &mut UiState,
 ) {
+    use mastering_protocol::{SNAPSHOT_NAMES, SNAPSHOT_SLOTS};
     let h = 34.0;
-    let ab = Rect::from_min_size(pos2(left, y - h / 2.0), vec2(76.0, h));
+    let ab = Rect::from_min_size(pos2(left, y - h / 2.0), vec2(112.0, h));
     let mut x = ab.right() + space::S;
     let mut next = |w: f32| {
         let b = Rect::from_min_size(pos2(x, y - h / 2.0), vec2(w, h));
         x = b.right() + space::S;
         b
     };
-    let (copy, undo, redo) = (next(52.0), next(48.0), next(48.0));
+    let (copy, undo, redo, hist) = (next(52.0), next(48.0), next(48.0), next(48.0));
     st.header_buttons = [ab, copy, undo, redo];
+    st.history_button = hist;
 
     let id = ui.id().with("sonder-ab");
-    let snaps = &st.snapshots;
-    let b_live = snaps.b_live();
-    let resp_ab = ui
-        .interact(ab, id.with(0), Sense::click())
-        .on_hover_text("Comparer deux réglages (bascule sans clic)");
+    let active = st.snapshots.active();
+    let arming = st.snapshot_copy;
+    let mut slot_clicked = None;
+    for (i, name) in SNAPSHOT_NAMES.iter().enumerate() {
+        let r = st.snapshot_slot_rect(i);
+        let tip = if arming {
+            format!("Copier {} dans {}", SNAPSHOT_NAMES[active], name)
+        } else if st.snapshots.filled(i) {
+            format!("Snapshot {name} (bascule sans clic)")
+        } else {
+            format!("Snapshot {name} : vide, démarre comme copie du réglage actuel")
+        };
+        if ui
+            .interact(r, id.with(("slot", i)), Sense::click())
+            .on_hover_text(tip)
+            .clicked()
+        {
+            slot_clicked = Some(i);
+        }
+    }
     let resp_copy = ui
         .interact(copy, id.with(1), Sense::click())
-        .on_hover_text(if b_live {
-            "Copier B dans A"
-        } else {
-            "Copier A dans B"
-        });
+        .on_hover_text(format!(
+            "Copier {} vers un autre snapshot : cliquez ensuite sur la destination",
+            SNAPSHOT_NAMES[active]
+        ));
     let resp_undo = ui
         .interact(undo, id.with(2), Sense::click())
         .on_hover_text("Annuler le dernier geste de l'éditeur (Cmd+Z : historique de Logic)");
     let resp_redo = ui
         .interact(redo, id.with(3), Sense::click())
         .on_hover_text("Rétablir");
-    crate::paint::segmented(p, ab, &["A", "B"], usize::from(b_live), color::EQ);
+    let resp_hist = ui
+        .interact(hist, id.with(4), Sense::click())
+        .on_hover_text("Historique : revenir à un geste précis");
+    crate::paint::segmented(p, ab, &SNAPSHOT_NAMES, active, color::EQ);
+    for i in 0..SNAPSHOT_SLOTS {
+        if i != active && st.snapshots.filled(i) {
+            // A slot holding its own setting.
+            let r = st.snapshot_slot_rect(i);
+            p.circle_filled(pos2(r.center().x, r.bottom() - 6.0), 1.5, color::TEXT_DIM);
+        }
+    }
     pill(
         p,
         copy,
-        if b_live { "B→A" } else { "A→B" },
-        false,
+        &format!("{}→", SNAPSHOT_NAMES[active]),
+        arming,
         color::EQ,
     );
     pill(p, undo, "Undo", false, color::EQ);
     pill(p, redo, "Redo", false, color::EQ);
+    pill(p, hist, "Hist.", false, color::EQ);
+    let snaps = &st.snapshots;
     for (r, on) in [(undo, snaps.can_undo()), (redo, snaps.can_redo())] {
         if !on {
             p.rect_filled(r, radius::CONTROL, color::BG.gamma_multiply(0.6));
         }
     }
 
-    let clicked = [&resp_ab, &resp_copy, &resp_undo, &resp_redo].map(|r| r.clicked());
-    if clicked.iter().any(|&c| c) {
+    if resp_copy.clicked() {
+        st.snapshot_copy = !st.snapshot_copy;
+    }
+    if let Some(i) = slot_clicked {
         let now = crate::presets::read_state(params);
-        let snaps = &mut st.snapshots;
-        match clicked {
-            [true, ..] => snaps.switch(params, &now),
-            [_, true, ..] => snaps.copy_to_other(&now),
-            [_, _, true, _] => snaps.undo(params),
-            _ => snaps.redo(params),
+        if std::mem::take(&mut st.snapshot_copy) {
+            st.snapshots.copy_to(&now, i);
+        } else {
+            st.snapshots.switch(params, &now, i);
         }
+    }
+    let mut jump = None;
+    egui::Popup::menu(&resp_hist)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let items = st.snapshots.history();
+            let done = items.iter().filter(|i| i.done).count();
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    // Newest first; undone steps greyed above the
+                    // current point.
+                    for (k, item) in items.iter().enumerate().rev() {
+                        let label = egui::RichText::new(&item.label).color(if item.done {
+                            color::TEXT
+                        } else {
+                            color::TEXT_FAINT
+                        });
+                        if ui.selectable_label(k + 1 == done, label).clicked() {
+                            jump = Some(k + 1);
+                        }
+                    }
+                    if ui.selectable_label(done == 0, "Début").clicked() {
+                        jump = Some(0);
+                    }
+                });
+        });
+    if let Some(k) = jump {
+        st.snapshot_copy = false;
+        st.snapshots.jump(params, k);
+    }
+    if resp_undo.clicked() {
+        st.snapshot_copy = false;
+        st.snapshots.undo(params);
+    } else if resp_redo.clicked() {
+        st.snapshot_copy = false;
+        st.snapshots.redo(params);
     }
 }
 
@@ -1256,55 +1321,78 @@ fn meters(
     if reset.clicked() {
         st.meter_reset = true;
     }
-    let big = value(
-        p,
-        pos2(x0, ly + 58.0),
-        Align2::LEFT_CENTER,
-        &format_level(m.integrated_lufs),
-        36.0,
-        color::TEXT,
-    );
-    text(
-        p,
-        pos2(big.right() + space::S, ly + 62.0),
-        Align2::LEFT_CENTER,
-        "LUFS I",
-        size::LABEL,
-        color::TEXT_DIM,
-    );
-    let tp_c = if m.true_peak_max_db > -1.0 {
-        color::METER_HOT
-    } else {
-        color::TEXT
+    let tp_c = |db: f32| {
+        if db > -1.0 {
+            color::METER_HOT
+        } else {
+            color::TEXT
+        }
     };
+    // No range before there is an integrated loudness.
+    let range = |lu: f32, i: f32| {
+        if i.is_finite() {
+            format!("{lu:.1}")
+        } else {
+            format_level(f32::NAN)
+        }
+    };
+    // Input and output side by side: the chain's gain at a glance.
+    let (in_x, out_x) = (x1 - 92.0, x1 - 40.0);
+    let head_y = ly + 46.0;
+    for (x, h) in [(in_x, "IN"), (out_x, "OUT")] {
+        text(
+            p,
+            pos2(x, head_y),
+            Align2::RIGHT_CENTER,
+            h,
+            size::CAPTION,
+            color::TEXT_FAINT,
+        );
+    }
     let rows = [
         (
             "Momentary",
+            format_level(m.in_momentary_lufs),
             format_level(m.momentary_lufs),
             "LUFS",
+            color::TEXT,
             color::TEXT,
         ),
         (
             "Short-term",
+            format_level(m.in_short_term_lufs),
             format_level(m.short_term_lufs),
             "LUFS",
+            color::TEXT,
+            color::TEXT,
+        ),
+        (
+            "Integrated",
+            format_level(m.in_integrated_lufs),
+            format_level(m.integrated_lufs),
+            "LUFS",
+            color::TEXT,
             color::TEXT,
         ),
         (
             "Range",
-            // No range before there is an integrated loudness.
-            if m.integrated_lufs.is_finite() {
-                format!("{:.1}", m.loudness_range_lu)
-            } else {
-                format_level(f32::NAN)
-            },
+            range(m.in_loudness_range_lu, m.in_integrated_lufs),
+            range(m.loudness_range_lu, m.integrated_lufs),
             "LU",
             color::TEXT,
+            color::TEXT,
         ),
-        ("True peak", format_level(m.true_peak_max_db), "dBTP", tp_c),
+        (
+            "True peak",
+            format_level(m.in_true_peak_max_db),
+            format_level(m.true_peak_max_db),
+            "dBTP",
+            tp_c(m.in_true_peak_max_db),
+            tp_c(m.true_peak_max_db),
+        ),
     ];
-    for (k, (label, v, unit, c)) in rows.iter().enumerate() {
-        let y = ly + 90.0 + k as f32 * 19.0;
+    for (k, (label, vin, vout, unit, cin, cout)) in rows.iter().enumerate() {
+        let y = ly + 64.0 + k as f32 * 19.0;
         text(
             p,
             pos2(x0, y),
@@ -1315,11 +1403,19 @@ fn meters(
         );
         value(
             p,
-            pos2(x1 - 40.0, y),
+            pos2(in_x, y),
             Align2::RIGHT_CENTER,
-            v,
+            vin,
             size::BODY,
-            *c,
+            cin.gamma_multiply(0.75),
+        );
+        value(
+            p,
+            pos2(out_x, y),
+            Align2::RIGHT_CENTER,
+            vout,
+            size::BODY,
+            *cout,
         );
         text(
             p,
@@ -1333,9 +1429,9 @@ fn meters(
     if m.clipped > 0 {
         text(
             p,
-            pos2(x0, ly + 90.0 + 4.0 * 19.0),
-            Align2::LEFT_CENTER,
-            &format!("{} clipped samples", m.clipped),
+            pos2(reset_r.left() - space::S, ly + 22.0),
+            Align2::RIGHT_CENTER,
+            &format!("{} clips", m.clipped),
             size::CAPTION,
             color::METER_OVER,
         );
