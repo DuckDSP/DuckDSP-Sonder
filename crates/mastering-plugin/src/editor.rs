@@ -189,6 +189,8 @@ pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
         }
         let st = &mut session.st;
         mastering_ui::draw(ui, &HostParams(ctx), &view, st);
+        // Listening control (ADR 0008): not a parameter.
+        shared.commands.set_listen(st.listen);
         if st.take_meter_reset() {
             reader.reset();
         }

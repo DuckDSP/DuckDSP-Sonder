@@ -1,0 +1,176 @@
+//! Listening controls (ADR 0008): delta of one stage, faded in and out,
+//! never heard by the meters.
+
+use mastering_engine::Engine;
+use mastering_protocol::{ChainModule, CompField, EngineState, Listen, ListenTap, ParamId};
+
+const SR: f64 = 48_000.0;
+const BLOCK: usize = 256;
+
+fn signal(n: usize, amp: f64) -> (Vec<f32>, Vec<f32>) {
+    let l = (0..n)
+        .map(|i| (amp * (std::f64::consts::TAU * 110.0 * i as f64 / SR).sin()) as f32)
+        .collect();
+    let r = (0..n)
+        .map(|i| (amp * (std::f64::consts::TAU * 330.0 * i as f64 / SR).cos()) as f32)
+        .collect();
+    (l, r)
+}
+
+fn engine(s: &EngineState) -> Engine {
+    let mut e = Engine::new();
+    e.prepare(SR, BLOCK);
+    e.apply_state(s, true);
+    e
+}
+
+fn squashing() -> EngineState {
+    let mut s = EngineState::default();
+    for (f, v) in [
+        (CompField::Bypass, 0.0),
+        (CompField::Threshold, -30.0),
+        (CompField::Ratio, 8.0),
+        (CompField::Attack, 1.0),
+        (CompField::Release, 50.0),
+    ] {
+        s.set(ParamId::comp(f), v);
+    }
+    s
+}
+
+/// Render `input`, switching to `listen` at frame `at`.
+fn render(e: &mut Engine, input: &(Vec<f32>, Vec<f32>), at: usize, listen: Listen) -> Vec<f32> {
+    let (mut l, mut r) = input.clone();
+    let mut start = 0;
+    while start < l.len() {
+        if start <= at && at < start + BLOCK {
+            e.set_listen(listen);
+        }
+        let end = (start + BLOCK).min(l.len());
+        e.process(&mut l[start..end], &mut r[start..end]);
+        start = end;
+    }
+    l.into_iter().chain(r).collect()
+}
+
+fn peak(x: &[f32]) -> f32 {
+    x.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+}
+
+fn tail(x: &[f32], n: usize) -> Vec<f32> {
+    // Last quarter of each channel.
+    let (l, r) = x.split_at(n);
+    l[3 * n / 4..]
+        .iter()
+        .chain(&r[3 * n / 4..])
+        .copied()
+        .collect()
+}
+
+const N: usize = 48_000;
+/// −90 dBFS.
+const SILENT: f32 = 3.2e-5;
+
+#[test]
+fn delta_of_a_neutral_stage_is_silent() {
+    let input = signal(N, 0.3);
+    for tap in [ListenTap::Module(ChainModule::Eq), ListenTap::Limiter] {
+        let mut e = engine(&EngineState::default());
+        let y = render(&mut e, &input, 0, Listen::Delta(tap));
+        assert!(
+            peak(&tail(&y, N)) < SILENT,
+            "{tap:?}: {}",
+            peak(&tail(&y, N))
+        );
+    }
+}
+
+#[test]
+fn delta_of_a_working_compressor_is_what_it_removes() {
+    let input = signal(N, 0.5);
+    let s = squashing();
+    let master = render(&mut engine(&s), &input, usize::MAX, Listen::Off);
+    let mut e = engine(&s);
+    let delta = render(
+        &mut e,
+        &input,
+        0,
+        Listen::Delta(ListenTap::Module(ChainModule::Compressor)),
+    );
+    // Only the compressor works (the limiter idles at this level), so
+    // master + delta = the input delayed by the chain latency.
+    let d = e.latency_samples() as usize;
+    let (dl, dr) = delta.split_at(N);
+    let (ml, mr) = master.split_at(N);
+    let mut worst = 0.0f32;
+    for i in 3 * N / 4..N {
+        worst = worst
+            .max((ml[i] + dl[i] - input.0[i - d]).abs())
+            .max((mr[i] + dr[i] - input.1[i - d]).abs());
+    }
+    assert!(
+        peak(&tail(&delta, N)) > 0.05,
+        "the compressor removes something"
+    );
+    assert!(worst < 1e-5, "{worst}");
+}
+
+#[test]
+fn meters_never_hear_the_listening_signal() {
+    let input = signal(N, 0.5);
+    let s = squashing();
+    let mut a = engine(&s);
+    let mut b = engine(&s);
+    render(&mut a, &input, usize::MAX, Listen::Off);
+    render(
+        &mut b,
+        &input,
+        0,
+        Listen::Delta(ListenTap::Module(ChainModule::Compressor)),
+    );
+    let (ma, mut mb) = (a.take_meters(), b.take_meters());
+    assert_ne!(mb.listen, 0, "the frame says listening is on");
+    mb.listen = 0;
+    assert_eq!(format!("{ma:?}"), format!("{mb:?}"));
+}
+
+#[test]
+fn switching_off_fades_back_to_the_master_bit_exact() {
+    let input = signal(N, 0.5);
+    let s = squashing();
+    let master = render(&mut engine(&s), &input, usize::MAX, Listen::Off);
+    let mut e = engine(&s);
+    e.set_listen(Listen::Delta(ListenTap::Limiter));
+    let y = render(&mut e, &input, N / 2, Listen::Off);
+    let (a, b) = (tail(&y, N), tail(&master, N));
+    let bad: Vec<_> = a
+        .iter()
+        .zip(&b)
+        .enumerate()
+        .filter(|(_, (x, y))| x != y)
+        .take(3)
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(e.listen_target(), Listen::Off);
+}
+
+#[test]
+fn switching_has_no_click() {
+    // A tone the compressor leaves alone: master and delta ramps only.
+    let input = signal(N, 0.5);
+    let s = squashing();
+    let mut e = engine(&s);
+    let y = render(
+        &mut e,
+        &input,
+        N / 2,
+        Listen::Delta(ListenTap::Module(ChainModule::Compressor)),
+    );
+    let (l, _) = y.split_at(N);
+    let step = l
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f32, f32::max);
+    // The 110 Hz sine at 0.5 moves at most ~0.0072 per sample.
+    assert!(step < 0.02, "{step}");
+}

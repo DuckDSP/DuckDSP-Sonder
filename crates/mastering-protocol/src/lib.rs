@@ -17,6 +17,7 @@ pub mod dyneq;
 pub mod eq;
 pub mod exciter;
 pub mod imager;
+pub mod monitor;
 pub mod multiband;
 pub mod state;
 
@@ -45,6 +46,7 @@ pub use imager::{
     IMAGER_BANDS, IMAGER_MONO_MAX_HZ, IMAGER_MONO_MIN_HZ, IMAGER_PARAMS, ImagerField,
     ImagerSettings,
 };
+pub use monitor::{Listen, ListenTap};
 pub use multiband::{
     MB_BAND_PARAMS, MB_BANDS, MB_CROSSOVERS, MB_HEADER_PARAMS, MbBand, MbBandCount, MbBandField,
     MbField, MultibandSettings,
