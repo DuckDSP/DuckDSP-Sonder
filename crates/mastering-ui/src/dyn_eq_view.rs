@@ -24,10 +24,10 @@ use crate::{ParamAccess, UiState, set_once};
 
 /// Band colours, distinct from the EQ's.
 pub const DYN_COLORS: [Color32; DYN_EQ_BAND_COUNT] = [
-    Color32::from_rgb(0x2C, 0xD5, 0xE8),
-    Color32::from_rgb(0xFF, 0x7A, 0xA8),
-    Color32::from_rgb(0x9B, 0x8C, 0xFF),
-    Color32::from_rgb(0xF5, 0xC5, 0x4B),
+    Color32::from_rgb(0x5C, 0xD0, 0xE0),
+    Color32::from_rgb(0xF0, 0x8C, 0xB4),
+    Color32::from_rgb(0xA8, 0x9E, 0xF6),
+    Color32::from_rgb(0xF2, 0xC8, 0x6A),
 ];
 
 /// Points per curve.

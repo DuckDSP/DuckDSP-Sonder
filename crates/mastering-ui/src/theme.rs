@@ -22,39 +22,39 @@ pub const INTER: &[u8] = include_bytes!("../assets/Inter-Medium.ttf");
 pub mod color {
     use egui::Color32;
 
-    pub const BG: Color32 = Color32::from_rgb(0x0B, 0x10, 0x18);
-    pub const PANEL: Color32 = Color32::from_rgb(0x12, 0x19, 0x24);
-    pub const RAISED: Color32 = Color32::from_rgb(0x1B, 0x24, 0x32);
+    pub const BG: Color32 = Color32::from_rgb(0x12, 0x17, 0x1E);
+    pub const PANEL: Color32 = Color32::from_rgb(0x1C, 0x25, 0x30);
+    pub const RAISED: Color32 = Color32::from_rgb(0x23, 0x2D, 0x3A);
     /// Plots and meter wells: darker than the panel they sit on.
-    pub const WELL: Color32 = Color32::from_rgb(0x09, 0x0E, 0x16);
-    pub const BORDER: Color32 = Color32::from_rgb(0x24, 0x2F, 0x3F);
-    pub const GRID: Color32 = Color32::from_rgb(0x16, 0x1F, 0x2B);
-    pub const GRID_STRONG: Color32 = Color32::from_rgb(0x24, 0x30, 0x40);
+    pub const WELL: Color32 = Color32::from_rgb(0x12, 0x18, 0x20);
+    pub const BORDER: Color32 = Color32::from_rgb(0x35, 0x41, 0x50);
+    pub const GRID: Color32 = Color32::from_rgb(0x1E, 0x27, 0x33);
+    pub const GRID_STRONG: Color32 = Color32::from_rgb(0x2D, 0x39, 0x48);
 
-    pub const TEXT: Color32 = Color32::from_rgb(0xE8, 0xEA, 0xED);
-    pub const TEXT_DIM: Color32 = Color32::from_rgb(0xA3, 0xAE, 0xBE);
-    pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x84, 0x90, 0xA2);
+    pub const TEXT: Color32 = Color32::from_rgb(0xE6, 0xED, 0xF5);
+    pub const TEXT_DIM: Color32 = Color32::from_rgb(0xA3, 0xAF, 0xBF);
+    pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x8A, 0x96, 0xA8);
 
     /// One accent per module, used for its card, its controls and its
     /// curves.
-    pub const EQ: Color32 = Color32::from_rgb(0x3D, 0xA9, 0xFF);
-    pub const COMP: Color32 = Color32::from_rgb(0xF5, 0xB0, 0x2E);
-    pub const LIMITER: Color32 = Color32::from_rgb(0xF2, 0x4E, 0x6E);
+    pub const EQ: Color32 = Color32::from_rgb(0x6C, 0xB8, 0xFA);
+    pub const COMP: Color32 = Color32::from_rgb(0xF2, 0xB8, 0x5A);
+    pub const LIMITER: Color32 = Color32::from_rgb(0xEE, 0x7A, 0x88);
     /// Side response of the EQ graph (mid/side bands).
-    pub const SIDE: Color32 = Color32::from_rgb(0xB4, 0x8C, 0xFF);
+    pub const SIDE: Color32 = Color32::from_rgb(0xC0, 0x9C, 0xF6);
     /// Phase 4 module accents (ADR 0006, É7 mock).
-    pub const DYN_EQ: Color32 = Color32::from_rgb(0x2C, 0xD5, 0xE8);
-    pub const MULTIBAND: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x3D);
+    pub const DYN_EQ: Color32 = Color32::from_rgb(0x5C, 0xD0, 0xE0);
+    pub const MULTIBAND: Color32 = Color32::from_rgb(0xF2, 0x9A, 0x62);
     pub const IMAGER: Color32 = SIDE;
-    pub const EXCITER: Color32 = Color32::from_rgb(0xC3, 0xE0, 0x5A);
+    pub const EXCITER: Color32 = Color32::from_rgb(0xBF, 0xDA, 0x74);
     /// Phase 5 (ADR 0007, É6 mock): the AI section and the reference.
-    pub const AI: Color32 = Color32::from_rgb(0x5E, 0xE6, 0xB8);
+    pub const AI: Color32 = Color32::from_rgb(0x6F, 0xCF, 0x9A);
     pub const REF: Color32 = Color32::from_rgb(0xF2, 0xE6, 0xCF);
 
     /// Meters: under −6 dBFS, up to the ceiling, over it.
-    pub const METER_OK: Color32 = Color32::from_rgb(0x2E, 0xD3, 0x8C);
-    pub const METER_HOT: Color32 = Color32::from_rgb(0xE5, 0xC0, 0x4B);
-    pub const METER_OVER: Color32 = Color32::from_rgb(0xF0, 0x4E, 0x4E);
+    pub const METER_OK: Color32 = Color32::from_rgb(0x4F, 0xC2, 0xB4);
+    pub const METER_HOT: Color32 = Color32::from_rgb(0xF2, 0xB8, 0x5A);
+    pub const METER_OVER: Color32 = Color32::from_rgb(0xEC, 0x6E, 0x78);
     /// Gain reduction of the compressor, drawn from the top of its plot
     /// (the limiter draws its own in [`LIMITER`]).
     pub const GAIN_REDUCTION: Color32 = COMP;
@@ -154,12 +154,12 @@ pub fn visuals() -> Visuals {
         (&mut w.inactive, color::RAISED, color::TEXT_DIM),
         (
             &mut w.hovered,
-            Color32::from_rgb(0x2A, 0x2F, 0x39),
+            Color32::from_rgb(0x2B, 0x37, 0x46),
             color::TEXT,
         ),
         (
             &mut w.active,
-            Color32::from_rgb(0x32, 0x38, 0x44),
+            Color32::from_rgb(0x33, 0x41, 0x52),
             color::TEXT,
         ),
         (&mut w.open, color::RAISED, color::TEXT),

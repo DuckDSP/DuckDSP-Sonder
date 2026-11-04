@@ -17,10 +17,10 @@ use crate::theme::{color, radius, size, space};
 use crate::{ParamAccess, UiState, set_once};
 
 pub const MB_COLORS: [Color32; MB_BANDS] = [
-    Color32::from_rgb(0xFF, 0x8A, 0x3D),
-    Color32::from_rgb(0xF5, 0xC5, 0x4B),
-    Color32::from_rgb(0x5E, 0xD0, 0x8C),
-    Color32::from_rgb(0x3D, 0xA9, 0xFF),
+    Color32::from_rgb(0xF2, 0x9A, 0x62),
+    Color32::from_rgb(0xF2, 0xC8, 0x6A),
+    Color32::from_rgb(0x6F, 0xCF, 0x9A),
+    Color32::from_rgb(0x6C, 0xB8, 0xFA),
 ];
 /// Gain-reduction scale of the bars, dB.
 const GR_RANGE_DB: f32 = 12.0;
