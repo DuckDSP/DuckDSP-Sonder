@@ -362,6 +362,10 @@ pub struct CompressorSettings {
     pub sc_hpf_hz: f64,
     /// 0 = dry only, 1 = compressed only.
     pub mix: f64,
+    /// Program-dependent release (schema 6).
+    pub adaptive_release: bool,
+    /// Automatic makeup from threshold, ratio and knee (schema 6).
+    pub auto_gain: bool,
 }
 
 impl CompressorSettings {
@@ -381,6 +385,8 @@ impl CompressorSettings {
             sc_hpf_on: g(CompField::ScHpfOn) >= 0.5,
             sc_hpf_hz: g(CompField::ScHpfFreq),
             mix: g(CompField::Mix) / 100.0,
+            adaptive_release: s.get(crate::ParamId::COMP_ADAPTIVE_RELEASE) >= 0.5,
+            auto_gain: s.get(crate::ParamId::COMP_AUTO_GAIN) >= 0.5,
         }
     }
 }
@@ -469,11 +475,13 @@ mod tests {
                 )
         };
         for p in ALL_PARAMS {
-            let new = matches!(p.module, ModuleId::Compressor | ModuleId::Limiter);
+            let new = matches!(p.module, ModuleId::Compressor | ModuleId::Limiter)
+                && p.since != 6;
             assert_eq!(p.since == 3, new, "{}", p.key);
             assert_eq!(p.since == 4, v4(p), "{}", p.key);
             assert_eq!(p.since == 5, p.key == "global.bypass_match", "{}", p.key);
-            let v6 = p.key.starts_with("trim.") || p.key == "output.dither";
+            let v6 = p.key.starts_with("trim.")
+                || ["output.dither", "comp.adaptive_release", "comp.auto_gain"].contains(&p.key);
             assert_eq!(p.since == 6, v6, "{}", p.key);
             assert!((1..=PARAM_SCHEMA_VERSION).contains(&p.since), "{}", p.key);
         }

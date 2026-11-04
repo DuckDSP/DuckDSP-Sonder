@@ -61,9 +61,34 @@ pub fn static_curve_db(x: f64, t: f64, r: f64, w: f64) -> f64 {
 #[must_use]
 pub fn transfer_db(x: f64, p: &CompressorSettings) -> f64 {
     let gr = x - static_curve_db(x, p.threshold_db, p.ratio, p.knee_db);
-    let gain = 10f64.dpowf((p.makeup_db - gr) / 20.0);
+    let gain = 10f64.dpowf((makeup_db(p) - gr) / 20.0);
     x + 20.0 * (1.0 - p.mix + p.mix * gain).max(1e-12).dlog10()
 }
+
+/// Automatic makeup (ADR 0010): half the static gain reduction of a
+/// 0 dBFS level. A function of threshold, ratio and knee only, so it
+/// never moves with the signal.
+#[must_use]
+pub fn auto_makeup_db(p: &CompressorSettings) -> f64 {
+    0.5 * -static_curve_db(0.0, p.threshold_db, p.ratio, p.knee_db)
+}
+
+/// Makeup applied: the makeup gain, plus the automatic one when on.
+#[must_use]
+pub fn makeup_db(p: &CompressorSettings) -> f64 {
+    if p.auto_gain {
+        p.makeup_db + auto_makeup_db(p)
+    } else {
+        p.makeup_db
+    }
+}
+
+/// Adaptive release: time constant of the sustained reduction tracker,
+/// the slowest release (as a multiple of the release time) and the
+/// sustained reduction (dB) at which it is reached.
+const SUSTAIN_MS: f64 = 300.0;
+const SLOW_RELEASE: f64 = 4.0;
+const SUSTAIN_FULL_DB: f64 = 6.0;
 
 fn smoothing_ms(f: CompField) -> f64 {
     ParamId::comp(f).spec().smoothing_ms
@@ -157,6 +182,11 @@ pub struct Compressor {
     wet: LinearSmoother,
     attack: f64,
     release: f64,
+    /// Adaptive release: slowest release coefficient and the tracker's.
+    release_slow: f64,
+    sustain: f64,
+    /// Sustained gain reduction per channel, dB (adaptive release).
+    held: [f64; 2],
     sc_filter: Biquad,
     rms: [MeanSquare; 2],
     /// Smoothed gain reduction per channel, dB (>= 0).
@@ -196,6 +226,9 @@ impl Compressor {
             wet: LinearSmoother::new(bool_value(!s.bypass)),
             attack: 0.0,
             release: 0.0,
+            release_slow: 0.0,
+            sustain: 0.0,
+            held: [0.0; 2],
             sc_filter: Biquad::default(),
             rms: [MeanSquare::default(), MeanSquare::default()],
             gr: [0.0; 2],
@@ -214,7 +247,7 @@ impl Compressor {
         self.threshold.set_target(p.threshold_db);
         self.ratio.set_target(p.ratio);
         self.knee.set_target(p.knee_db);
-        self.makeup.set_target(p.makeup_db);
+        self.makeup.set_target(makeup_db(&p));
         self.link.set_target(p.stereo_link);
         self.mix.set_target(p.mix);
         self.detector.set_target(detector_value(p.detection));
@@ -224,6 +257,10 @@ impl Compressor {
         if p.attack_ms != self.settings.attack_ms || p.release_ms != self.settings.release_ms {
             self.attack = coef(p.attack_ms, self.sample_rate);
             self.release = coef(p.release_ms, self.sample_rate);
+            self.release_slow = coef(SLOW_RELEASE * p.release_ms, self.sample_rate);
+        }
+        if !p.adaptive_release {
+            self.held = [0.0; 2];
         }
         self.settings = p;
     }
@@ -235,7 +272,7 @@ impl Compressor {
         self.threshold.snap(p.threshold_db);
         self.ratio.snap(p.ratio);
         self.knee.snap(p.knee_db);
-        self.makeup.snap(p.makeup_db);
+        self.makeup.snap(makeup_db(&p));
         self.link.snap(p.stereo_link);
         self.mix.snap(p.mix);
         self.detector.snap(detector_value(p.detection));
@@ -244,6 +281,7 @@ impl Compressor {
         self.wet.snap(bool_value(!p.bypass));
         self.attack = coef(p.attack_ms, self.sample_rate);
         self.release = coef(p.release_ms, self.sample_rate);
+        self.release_slow = coef(SLOW_RELEASE * p.release_ms, self.sample_rate);
         self.update_sc_filter();
     }
 
@@ -295,6 +333,7 @@ impl Compressor {
             m.reset();
         }
         self.gr = [0.0; 2];
+        self.held = [0.0; 2];
     }
 
     /// The bypass crossfade just ended: finish every ramp now (inaudible)
@@ -365,12 +404,20 @@ impl Compressor {
             let prev = self.gr[ch];
             let a = if target > prev {
                 self.attack
+            } else if self.settings.adaptive_release {
+                // The longer the reduction has lasted, the slower it lets go.
+                let k = (self.held[ch] / SUSTAIN_FULL_DB).min(1.0);
+                self.release + k * (self.release_slow - self.release)
             } else {
                 self.release
             };
             let y = a * prev + (1.0 - a) * target;
             let y = if y < FLUSH { 0.0 } else { y };
             self.gr[ch] = y;
+            if self.settings.adaptive_release {
+                let h = self.sustain * self.held[ch] + (1.0 - self.sustain) * y;
+                self.held[ch] = if h < FLUSH { 0.0 } else { h };
+            }
             self.gr_max = self.gr_max.max(y);
             gain[ch] = 10f64.dpowf((makeup - y) / 20.0);
         }
@@ -428,6 +475,8 @@ impl StereoProcessor for Compressor {
         }
         self.attack = coef(self.settings.attack_ms, sample_rate);
         self.release = coef(self.settings.release_ms, sample_rate);
+        self.release_slow = coef(SLOW_RELEASE * self.settings.release_ms, sample_rate);
+        self.sustain = coef(SUSTAIN_MS, sample_rate);
         for m in &mut self.rms {
             m.prepare(sample_rate);
         }
@@ -571,6 +620,8 @@ mod tests {
                 sc_hpf_on: false,
                 sc_hpf_hz: 100.0,
                 mix,
+                adaptive_release: false,
+                auto_gain: false,
             };
             for x in [-40.0, -22.0, -20.0, -15.0, -6.0, 0.0] {
                 let mut c = Compressor::new();

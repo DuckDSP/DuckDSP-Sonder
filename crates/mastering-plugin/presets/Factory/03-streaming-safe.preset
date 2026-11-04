@@ -194,3 +194,5 @@ comment = "Light limiting with true-peak headroom for lossy encoding (-1 dBTP, 8
 15 = 0.0  # trim.imager_db
 16 = 0.0  # trim.exciter_db
 17 = 0.0  # output.dither
+18 = 0.0  # comp.adaptive_release
+19 = 0.0  # comp.auto_gain

@@ -194,3 +194,5 @@ comment = "Firm compression into a hard-driven limiter. Check the gain reduction
 15 = 0.0  # trim.imager_db
 16 = 0.0  # trim.exciter_db
 17 = 0.0  # output.dither
+18 = 0.0  # comp.adaptive_release
+19 = 0.0  # comp.auto_gain

@@ -65,6 +65,8 @@ fn process_set_params_snap_and_reset_never_allocate() {
             sc_hpf_on: i % 2 == 0,
             sc_hpf_hz: 20.0 + (i % 9) as f64 * 50.0,
             mix: (i % 4) as f64 / 3.0,
+            adaptive_release: i % 6 < 3,
+            auto_gain: i % 8 < 4,
         };
         c.set_params(&s);
         c.process(&mut l, &mut r);

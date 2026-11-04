@@ -194,3 +194,5 @@ comment = "Three-band compression that holds the lows and smooths the mids, a to
 15 = 0.0  # trim.imager_db
 16 = 0.0  # trim.exciter_db
 17 = 0.0  # output.dither
+18 = 0.0  # comp.adaptive_release
+19 = 0.0  # comp.auto_gain

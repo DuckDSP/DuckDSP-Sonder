@@ -50,6 +50,8 @@ fn band_settings(s: &MultibandSettings, band: usize, bypass: bool) -> Compressor
         sc_hpf_on: false,
         sc_hpf_hz: 100.0,
         mix: 1.0,
+        adaptive_release: false,
+        auto_gain: false,
     }
 }
 

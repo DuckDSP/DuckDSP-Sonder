@@ -194,3 +194,5 @@ comment = "Gentle low lift and soft top, with light glue."
 15 = 0.0  # trim.imager_db
 16 = 0.0  # trim.exciter_db
 17 = 0.0  # output.dither
+18 = 0.0  # comp.adaptive_release
+19 = 0.0  # comp.auto_gain

@@ -184,6 +184,10 @@ pub struct UiState {
     pub listen: mastering_protocol::Listen,
     /// Hear button of the compressor's sidechain, last frame.
     pub(crate) comp_hear: egui::Rect,
+    /// Learn, Adaptive and Auto buttons of the compressor, last frame.
+    pub(crate) comp_extra: [egui::Rect; 3],
+    /// Threshold proposed by Learn, waiting for the user to apply it.
+    pub(crate) comp_learn: Option<f64>,
     /// Listening pill after the editor title, last frame.
     pub(crate) listen_pill: egui::Rect,
     /// Channel matrix of the ear (ADR 0008), like `listen`. Off on open.
@@ -368,6 +372,13 @@ impl UiState {
         self.comp_hear
     }
 
+    /// Learn, Adaptive release and Auto gain buttons of the compressor
+    /// page, last frame.
+    #[must_use]
+    pub fn comp_extra_rects(&self) -> [egui::Rect; 3] {
+        self.comp_extra
+    }
+
     /// Listening pill (stops every listening control), last frame.
     #[must_use]
     pub fn listen_pill_rect(&self) -> egui::Rect {
@@ -498,6 +509,8 @@ impl Default for UiState {
             meter_reset: false,
             listen: mastering_protocol::Listen::Off,
             comp_hear: egui::Rect::NOTHING,
+            comp_extra: [egui::Rect::NOTHING; 3],
+            comp_learn: None,
             listen_pill: egui::Rect::NOTHING,
             monitor: mastering_protocol::Monitor::default(),
             monitor_rects: [egui::Rect::NOTHING; 3],

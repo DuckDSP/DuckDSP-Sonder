@@ -1202,6 +1202,21 @@ pub struct GlobalTailParams {
     pub trim_exciter: FloatParam,
     #[param(id = 7, name = "Dither", flags = "automatable")]
     pub dither: EnumParam<DitherParam>,
+    /// Schema 6: compressor adaptive release (18) and auto gain (19).
+    #[param(
+        id = 8,
+        name = "Comp Adaptive Release",
+        default = false,
+        flags = "automatable"
+    )]
+    pub comp_adaptive_release: BoolParam,
+    #[param(
+        id = 9,
+        name = "Comp Auto Gain",
+        default = false,
+        flags = "automatable"
+    )]
+    pub comp_auto_gain: BoolParam,
 }
 
 /// Dither depth, in protocol order (`DitherDepth`).
@@ -1792,7 +1807,12 @@ pub(crate) use SonderParamsParamId as P;
 // The derive needs literal ids; these keep them tied to the protocol.
 const _: () = assert!(ids::OUTPUT_GAIN == 1 && ids::GLOBAL_BYPASS == 2);
 const _: () = assert!(ids::EQ_BYPASS == 100 && ids::GLOBAL_BYPASS_MATCH == 10);
-const _: () = assert!(ids::TRIM_BASE == 11 && ids::DITHER == 17);
+const _: () = assert!(
+    ids::TRIM_BASE == 11
+        && ids::DITHER == 17
+        && ids::COMP_ADAPTIVE_RELEASE == 18
+        && ids::COMP_AUTO_GAIN == 19
+);
 const _: () = {
     assert!(ids::CHAIN_ORDER == 3 && ids::CHAIN_SLOT_BASE == 4 && CHAIN_SLOTS == 6);
     assert!(ids::COMP_BASE == 2000 && ids::LIMITER_BASE == 3000);
@@ -1932,6 +1952,14 @@ impl SonderParams {
             s.set(ParamId::trim(m), plain(p));
         }
         s.set(ParamId::DITHER, f64::from(t.dither.index()));
+        s.set(
+            ParamId::COMP_ADAPTIVE_RELEASE,
+            f64::from(u8::from(t.comp_adaptive_release.value())),
+        );
+        s.set(
+            ParamId::COMP_AUTO_GAIN,
+            f64::from(u8::from(t.comp_auto_gain.value())),
+        );
         s.set(
             ParamId::EQ_BYPASS,
             f64::from(u8::from(self.eq_bypass.value())),
