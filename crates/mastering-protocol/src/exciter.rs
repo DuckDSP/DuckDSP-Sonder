@@ -111,7 +111,7 @@ impl ExciterSettings {
     pub fn from_state(s: &EngineState) -> Self {
         let g = |f| s.get(ParamId::exciter(f));
         Self {
-            bypass: g(ExciterField::Bypass) >= 0.5,
+            bypass: g(ExciterField::Bypass) >= 0.5 || !s.in_chain(crate::ChainModule::Exciter),
             character: ExciterCharacter::from_plain(g(ExciterField::Character)),
             drive_db: g(ExciterField::Drive),
             mix: g(ExciterField::Mix) / 100.0,

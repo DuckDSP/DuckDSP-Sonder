@@ -36,3 +36,21 @@ Date : 04/11/2026. Statut : accepté (architecture validée par le coordinateur)
   l'entrée du compresseur dépasse 20 % du temps sur l'historique (arrondi
   à 0,5 dB) ; un second clic l'applique (une seule édition hôte), un clic
   droit l'annule. Aucune modification sans action de l'utilisateur.
+
+## Chaîne : retirer et ajouter des modules (« + Add »)
+
+Architecture validée par le coordinateur le 04/11.
+
+- Un booléen par module, qui suit le module et non sa position :
+  `eq.in_chain`, `dyneq.in_chain`, `comp.in_chain`, `mb.in_chain`,
+  `imager.in_chain`, `exciter.in_chain` (hôte 20 à 25, schéma 7, vrai par
+  défaut ; un état v6 se charge avec tous les modules dans la chaîne).
+- Le limiteur ne se retire pas : toujours présent, toujours dernier.
+- Un module retiré est traité comme bypassé (même fondu, latence
+  constante, réglages conservés) et son trim est ramené à 0 dB.
+- Interface : les cartes retirées sont masquées ; « + Add » après la
+  dernière carte remet le module choisi juste avant le limiteur ; clic
+  droit sur une carte, « Retirer de la chaîne ». Retirer un module coupe
+  son Delta ou son solo. Ajout et retrait passent par des changements de
+  paramètres notifiés à l'hôte, donc les snapshots, l'A/B et le MCP les
+  voient.

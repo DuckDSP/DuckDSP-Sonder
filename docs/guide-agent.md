@@ -131,6 +131,12 @@ d'après le signal) ; `comp.adaptive_release` ralentit la release jusqu'à
 4 fois quand la réduction dure. Les deux sont désactivés par défaut. Le
 bouton Learn de l'interface ne fait que proposer un seuil à l'utilisateur.
 
+Chaîne : `eq.in_chain`, `dyneq.in_chain`, `comp.in_chain`, `mb.in_chain`,
+`imager.in_chain` et `exciter.in_chain` (vrai par défaut) disent si le
+module est dans la chaîne. Retiré, il est masqué dans l'interface et
+traité comme bypassé, trim compris ; ses réglages restent. Le limiteur ne
+se retire pas.
+
 ### Analyse complète (`analyze_audio`, `live_analyze`, `measure_render`)
 
 - Loudness BS.1770 : intégrée, court terme, LRA.

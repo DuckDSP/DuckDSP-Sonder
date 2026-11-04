@@ -834,8 +834,9 @@ fn subtitle_rest(page: Page, params: &dyn ParamAccess) -> String {
 
 fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: &mut UiState) {
     let y = r.center().y;
-    let order = read_order(params);
+    let (order, k) = shown_order(params);
     let pages = chain_pages(&order);
+    let shown = |slot: usize| slot < k || slot == CHAIN_SLOTS;
     let rects = card_rects(r);
     let pitch = card_pitch(r);
     text(
@@ -854,7 +855,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
                 [pos2(gx, y - 20.0), pos2(gx, y + 20.0)],
                 Stroke::new(1.0_f32, color::GRID_STRONG),
             );
-        } else {
+        } else if i + 1 < k {
             text(
                 p,
                 pos2(gx, y - 1.0),
@@ -874,8 +875,17 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
         color::TEXT_DIM,
     );
 
+    add_button(ui, p, &rects, &order, k, params, st);
+
     // Interaction first, so a card being dragged is drawn on top.
     for (slot, (&page, &card)) in pages.iter().zip(&rects).enumerate() {
+        if !shown(slot) {
+            st.delta_rects[slot] = Rect::NOTHING;
+            if slot < CHAIN_SLOTS {
+                st.solo_rects[slot] = Rect::NOTHING;
+            }
+            continue;
+        }
         let id = ui.id().with(("sonder-card", slot));
         let movable = slot < CHAIN_SLOTS;
         let sense = if movable {
@@ -913,13 +923,24 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
             st.ai_open = false;
             st.ref_open = false;
         }
+        if movable && let Some(&m) = order.get(slot) {
+            resp.context_menu(|ui| {
+                if ui.button("Retirer de la chaîne").clicked() {
+                    remove_module(params, st, m);
+                    ui.close();
+                }
+            });
+        }
+        // Within the shown cards only.
+        let lo = rects[0].left() - card.left();
+        let hi = rects[k.max(1) - 1].left() - card.left();
         if resp.dragged()
             && let (Some(now), Some(from)) = (
                 resp.interact_pointer_pos(),
                 ui.input(|i| i.pointer.press_origin()),
             )
         {
-            st.card_drag = Some((slot, now.x - from.x));
+            st.card_drag = Some((slot, (now.x - from.x).clamp(lo, hi.max(lo))));
         }
         if resp.drag_stopped()
             && let Some((s, dx)) = st.card_drag.take()
@@ -942,7 +963,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
         new.iter().position(|m| *m == order[s]).unwrap_or(s)
     });
     for (slot, (&page, &card)) in pages.iter().zip(&rects).enumerate() {
-        if dragged.is_some_and(|(s, _)| s == slot) {
+        if !shown(slot) || dragged.is_some_and(|(s, _)| s == slot) {
             continue;
         }
         draw_card(
@@ -969,7 +990,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
             );
         }
         let lo = rects[0].left() - rects[slot].left();
-        let hi = rects[CHAIN_SLOTS - 1].left() - rects[slot].left();
+        let hi = rects[k.max(1) - 1].left() - rects[slot].left();
         let card = rects[slot].translate(vec2(dx.clamp(lo, hi), 0.0));
         draw_card(
             p,
@@ -981,6 +1002,91 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
             listen_state(st.listen, pages[slot]),
         );
     }
+}
+
+/// Whether section module `m` is in the chain (schema 7).
+fn in_chain(params: &dyn ParamAccess, m: ChainModule) -> bool {
+    params.get_plain(ParamId::in_chain(m)) >= 0.5
+}
+
+/// The chain as shown: the modules in the chain, in their order, then
+/// the removed ones (hidden), and how many are shown. Removed modules
+/// are processed as bypassed, so where they sit does not change the
+/// sound.
+#[must_use]
+pub fn shown_order(params: &dyn ParamAccess) -> (Order, usize) {
+    let mut out = read_order(params);
+    // Stable: each group keeps its order.
+    out.sort_by_key(|&m| !in_chain(params, m));
+    let k = out.iter().filter(|&&m| in_chain(params, m)).count();
+    (out, k)
+}
+
+/// Take `m` out of the chain: hidden, processed as bypassed. Its Delta
+/// or solo stops, and its editor gives way to the limiter's.
+fn remove_module(params: &dyn ParamAccess, st: &mut UiState, m: ChainModule) {
+    set_once(params, ParamId::in_chain(m), 0.0);
+    let page = Page::of_module(m);
+    if matches!(st.listen, Listen::Solo(x) if x == m) || st.listen == Listen::Delta(page.tap()) {
+        st.listen = Listen::Off;
+    }
+    if st.page == page {
+        st.page = Page::Limiter;
+    }
+}
+
+/// « + Add » after the shown modules while some are out of the chain:
+/// the module picked comes back just before the limiter.
+fn add_button(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    rects: &[Rect; CARD_COUNT],
+    order: &Order,
+    k: usize,
+    params: &dyn ParamAccess,
+    st: &mut UiState,
+) {
+    if k >= CHAIN_SLOTS {
+        st.add_button = Rect::NOTHING;
+        return;
+    }
+    let r = rects[k];
+    st.add_button = r;
+    let resp = ui
+        .interact(r, ui.id().with("sonder-chain-add"), Sense::click())
+        .on_hover_text("Ajouter un module à la chaîne, avant le limiteur");
+    let stroke = if resp.hovered() {
+        color::TEXT_DIM
+    } else {
+        color::BORDER
+    };
+    p.rect_stroke(
+        r.shrink(1.0),
+        CornerRadius::same(radius::CONTROL + 2),
+        Stroke::new(1.0_f32, stroke),
+        egui::StrokeKind::Inside,
+    );
+    text(
+        p,
+        r.center(),
+        Align2::CENTER_CENTER,
+        "+ Add",
+        size::BODY,
+        color::TEXT_DIM,
+    );
+    egui::Popup::menu(&resp).show(|ui| {
+        for &m in &order[k..] {
+            if ui.button(Page::of_module(m).title()).clicked() {
+                // Back just before the limiter: after the shown ones.
+                let mut new = *order;
+                let at = new.iter().position(|x| *x == m).unwrap_or(k);
+                new[k..=at].rotate_right(1);
+                write_order(params, &read_order(params), &new);
+                set_once(params, ParamId::in_chain(m), 1.0);
+                st.page = Page::of_module(m);
+            }
+        }
+    });
 }
 
 fn draw_card(

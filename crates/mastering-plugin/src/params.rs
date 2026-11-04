@@ -1217,6 +1217,44 @@ pub struct GlobalTailParams {
         flags = "automatable"
     )]
     pub comp_auto_gain: BoolParam,
+    /// Schema 7: chain membership (host ids 20 to 25).
+    #[param(id = 10, name = "EQ In Chain", default = true, flags = "automatable")]
+    pub in_chain_eq: BoolParam,
+    #[param(
+        id = 11,
+        name = "Dynamic EQ In Chain",
+        default = true,
+        flags = "automatable"
+    )]
+    pub in_chain_dyn_eq: BoolParam,
+    #[param(
+        id = 12,
+        name = "Compressor In Chain",
+        default = true,
+        flags = "automatable"
+    )]
+    pub in_chain_comp: BoolParam,
+    #[param(
+        id = 13,
+        name = "Multiband In Chain",
+        default = true,
+        flags = "automatable"
+    )]
+    pub in_chain_mb: BoolParam,
+    #[param(
+        id = 14,
+        name = "Imager In Chain",
+        default = true,
+        flags = "automatable"
+    )]
+    pub in_chain_imager: BoolParam,
+    #[param(
+        id = 15,
+        name = "Exciter In Chain",
+        default = true,
+        flags = "automatable"
+    )]
+    pub in_chain_exciter: BoolParam,
 }
 
 /// Dither depth, in protocol order (`DitherDepth`).
@@ -1812,6 +1850,7 @@ const _: () = assert!(
         && ids::DITHER == 17
         && ids::COMP_ADAPTIVE_RELEASE == 18
         && ids::COMP_AUTO_GAIN == 19
+        && ids::IN_CHAIN_BASE == 20
 );
 const _: () = {
     assert!(ids::CHAIN_ORDER == 3 && ids::CHAIN_SLOT_BASE == 4 && CHAIN_SLOTS == 6);
@@ -1960,6 +1999,16 @@ impl SonderParams {
             ParamId::COMP_AUTO_GAIN,
             f64::from(u8::from(t.comp_auto_gain.value())),
         );
+        for (m, p) in mastering_protocol::ChainModule::ALL.into_iter().zip([
+            &t.in_chain_eq,
+            &t.in_chain_dyn_eq,
+            &t.in_chain_comp,
+            &t.in_chain_mb,
+            &t.in_chain_imager,
+            &t.in_chain_exciter,
+        ]) {
+            s.set(ParamId::in_chain(m), f64::from(u8::from(p.value())));
+        }
         s.set(
             ParamId::EQ_BYPASS,
             f64::from(u8::from(self.eq_bypass.value())),

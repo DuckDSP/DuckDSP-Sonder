@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "name": "Loud & Modern",
   "author": "DuckDSP",
   "description": "Firm compression into a hard-driven limiter. Check the gain reduction before committing.",

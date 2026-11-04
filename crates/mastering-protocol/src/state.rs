@@ -24,6 +24,13 @@ impl Default for EngineState {
 }
 
 impl EngineState {
+    /// Whether section module `m` is in the chain (schema 7). A removed
+    /// module is processed as bypassed.
+    #[must_use]
+    pub fn in_chain(&self, m: crate::ChainModule) -> bool {
+        self.get(ParamId::in_chain(m)) >= 0.5
+    }
+
     #[inline]
     #[must_use]
     pub fn get(&self, id: ParamId) -> f64 {
@@ -108,7 +115,7 @@ mod json {
     /// keys it dropped. Pure functions, each covered by a test.
     type Migration = fn(&mut BTreeMap<String, f64>) -> Vec<String>;
     const MIGRATIONS: [Migration; (PARAM_SCHEMA_VERSION - 1) as usize] =
-        [v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6];
+        [v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7];
 
     /// v1 → v2: EQ added. v1 keys keep their meaning; new keys take
     /// their defaults by being absent.
@@ -164,6 +171,12 @@ mod json {
     /// v5 file sounds the same). v5 keys keep their meaning.
     fn v5_to_v6(params: &mut BTreeMap<String, f64>) -> Vec<String> {
         drop_added_after(params, 5)
+    }
+
+    /// v6 → v7: chain membership added (every module in: a v6 file
+    /// sounds and looks the same). v6 keys keep their meaning.
+    fn v6_to_v7(params: &mut BTreeMap<String, f64>) -> Vec<String> {
+        drop_added_after(params, 6)
     }
 
     /// Remove the keys a file at schema `version` cannot carry; return them.
@@ -520,6 +533,23 @@ mod tests {
             let mut s = EngineState::default();
             s.set(ParamId::trim(crate::ChainModule::Imager), -3.5);
             s.set(ParamId::DITHER, 2.0);
+            assert_eq!(EngineState::from_json(&s.to_json()).unwrap().state, s);
+        }
+
+        #[test]
+        fn a_v6_file_loads_with_every_module_in_the_chain() {
+            let v6 = r#"{"schema_version":6,"params":{"trim.eq_db":1.5,"comp.in_chain":0}}"#;
+            let loaded = EngineState::from_json(v6).unwrap();
+            assert_eq!(loaded.unknown_keys, ["comp.in_chain"]);
+            let mut want = EngineState::default();
+            want.set(ParamId::trim(crate::ChainModule::Eq), 1.5);
+            assert_eq!(loaded.state, want);
+            for m in crate::ChainModule::ALL {
+                assert_eq!(loaded.state.get(ParamId::in_chain(m)), 1.0);
+                assert!(loaded.state.in_chain(m));
+            }
+            let mut s = EngineState::default();
+            s.set(ParamId::in_chain(crate::ChainModule::Exciter), 0.0);
             assert_eq!(EngineState::from_json(&s.to_json()).unwrap().state, s);
         }
 

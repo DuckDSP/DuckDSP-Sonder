@@ -373,7 +373,7 @@ impl CompressorSettings {
     pub fn from_state(s: &EngineState) -> Self {
         let g = |f| s.get(ParamId::comp(f));
         Self {
-            bypass: g(CompField::Bypass) >= 0.5,
+            bypass: g(CompField::Bypass) >= 0.5 || !s.in_chain(crate::ChainModule::Compressor),
             threshold_db: g(CompField::Threshold),
             ratio: g(CompField::Ratio),
             attack_ms: g(CompField::Attack),

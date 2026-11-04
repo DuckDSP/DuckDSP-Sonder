@@ -126,7 +126,7 @@ impl MultibandSettings {
     pub fn from_state(s: &EngineState) -> Self {
         let h = |f| s.get(ParamId::mb(f));
         Self {
-            bypass: h(MbField::Bypass) >= 0.5,
+            bypass: h(MbField::Bypass) >= 0.5 || !s.in_chain(crate::ChainModule::Multiband),
             band_count: MbBandCount::from_plain(h(MbField::BandCount)),
             xover_hz: [h(MbField::Xover1), h(MbField::Xover2), h(MbField::Xover3)],
             detection: Detection::from_plain(h(MbField::Detection)),

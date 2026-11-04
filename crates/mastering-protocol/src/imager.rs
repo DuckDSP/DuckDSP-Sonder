@@ -70,7 +70,7 @@ impl ImagerSettings {
     pub fn from_state(s: &EngineState) -> Self {
         let g = |f| s.get(ParamId::imager(f));
         Self {
-            bypass: g(ImagerField::Bypass) >= 0.5,
+            bypass: g(ImagerField::Bypass) >= 0.5 || !s.in_chain(crate::ChainModule::Imager),
             xover_hz: [
                 g(ImagerField::Xover1),
                 g(ImagerField::Xover2),
