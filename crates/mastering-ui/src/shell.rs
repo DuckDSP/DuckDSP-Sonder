@@ -30,7 +30,7 @@ pub(crate) fn draw(
 ) {
     let full = ui.max_rect();
     let p = ui.painter().clone();
-    gradient_v(&p, full, color::BG, Color32::from_rgb(0x07, 0x0B, 0x11));
+    p.rect_filled(full, 0.0, color::BG);
     let l = MockLayout::new(full);
     // Its own clip, so its shapes form their own mesh: the main one
     // stays smaller and is not regrown (and copied) every frame.
