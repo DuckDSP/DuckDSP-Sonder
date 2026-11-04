@@ -1199,6 +1199,9 @@ mod realtime {
                     let params = truce_core::export::PluginExport::params_arc(p);
                     let handle = std::thread::spawn(move || {
                         let ctx = egui::Context::default();
+                        // The editor's fonts (Inter Medium titles): without
+                        // them the first title panics this thread.
+                        mastering_ui::theme::apply(&ctx, truce_font::JETBRAINS_MONO);
                         let mut st = mastering_ui::UiState::default();
                         let mut reader = mastering_ui::AnalysisReader::new(params.analysis.clone());
                         let host = Direct(params.clone());
