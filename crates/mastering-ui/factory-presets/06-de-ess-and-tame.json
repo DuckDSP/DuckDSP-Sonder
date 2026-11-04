@@ -1,5 +1,5 @@
 {
-  "schema_version": 5,
+  "schema_version": 6,
   "name": "De-ess & Tame",
   "author": "DuckDSP",
   "description": "Dynamic EQ that only acts when it is needed: sibilance around 6.5 kHz and a boomy low-mid, then a gentle glue and a -1 dBTP ceiling. Adjust the thresholds to the material.",
