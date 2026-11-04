@@ -2129,3 +2129,26 @@ fn solo_buttons_toggle_listening_and_exclude_delta() {
     assert_eq!(h.st.solo_rect(6), egui::Rect::NOTHING, "no limiter solo");
     assert!(host.calls().is_empty(), "not a parameter");
 }
+
+#[test]
+fn monitor_buttons_set_the_ear_matrix_without_touching_the_host() {
+    use mastering_protocol::{Monitor, MonitorMode};
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    host.clear();
+    h.click(&host, h.st.monitor_rect(0).center());
+    assert_eq!(h.st.monitor.mode, MonitorMode::Mono);
+    h.click(&host, h.st.monitor_rect(1).center());
+    assert_eq!(
+        h.st.monitor.mode,
+        MonitorMode::Side,
+        "mono and side exclude each other"
+    );
+    h.click(&host, h.st.monitor_rect(2).center());
+    assert!(h.st.monitor.swap);
+    h.click(&host, h.st.monitor_rect(1).center());
+    h.click(&host, h.st.monitor_rect(2).center());
+    assert_eq!(h.st.monitor, Monitor::default());
+    assert!(host.calls().is_empty(), "not a parameter");
+}

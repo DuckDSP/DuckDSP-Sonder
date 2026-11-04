@@ -112,9 +112,93 @@ impl Listen {
     }
 }
 
+/// Channel matrix of the ear (ADR 0008), combinable with [`Listen`]:
+/// mono or side only for compatibility checks, swap for balance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MonitorMode {
+    #[default]
+    Stereo,
+    /// (L + R) / 2 on both sides.
+    Mono,
+    /// (L − R) / 2 on both sides.
+    Side,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Monitor {
+    pub mode: MonitorMode,
+    /// Left and right exchanged (ignored in mono and side).
+    pub swap: bool,
+}
+
+impl Monitor {
+    /// Bits 0–1 mode, bit 2 swap.
+    #[must_use]
+    pub fn encode(self) -> u32 {
+        let m = match self.mode {
+            MonitorMode::Stereo => 0,
+            MonitorMode::Mono => 1,
+            MonitorMode::Side => 2,
+        };
+        m | (u32::from(self.swap) << 2)
+    }
+
+    #[must_use]
+    pub fn decode(v: u32) -> Self {
+        let mode = match v & 3 {
+            1 => MonitorMode::Mono,
+            2 => MonitorMode::Side,
+            _ => MonitorMode::Stereo,
+        };
+        Self {
+            mode,
+            swap: v & 4 != 0,
+        }
+    }
+
+    /// Whether the ear gets something else than the stereo output.
+    #[must_use]
+    pub fn is_active(self) -> bool {
+        self.mode != MonitorMode::Stereo || self.swap
+    }
+
+    /// Output matrix `[ll, lr, rl, rr]`: out_l = ll·L + lr·R, out_r = rl·L + rr·R.
+    #[must_use]
+    pub fn matrix(self) -> [f32; 4] {
+        match (self.mode, self.swap) {
+            (MonitorMode::Stereo, false) => [1.0, 0.0, 0.0, 1.0],
+            (MonitorMode::Stereo, true) => [0.0, 1.0, 1.0, 0.0],
+            (MonitorMode::Mono, _) => [0.5, 0.5, 0.5, 0.5],
+            (MonitorMode::Side, _) => [0.5, -0.5, 0.5, -0.5],
+        }
+    }
+
+    /// Short name for the bridge (`mono`, `side`, `swap`); `None` in stereo.
+    #[must_use]
+    pub fn describe(self) -> Option<&'static str> {
+        match (self.mode, self.swap) {
+            (MonitorMode::Stereo, false) => None,
+            (MonitorMode::Stereo, true) => Some("swap"),
+            (MonitorMode::Mono, _) => Some("mono"),
+            (MonitorMode::Side, _) => Some("side"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_round_trips() {
+        for mode in [MonitorMode::Stereo, MonitorMode::Mono, MonitorMode::Side] {
+            for swap in [false, true] {
+                let m = Monitor { mode, swap };
+                assert_eq!(Monitor::decode(m.encode()), m);
+            }
+        }
+        assert!(!Monitor::default().is_active());
+    }
 
     #[test]
     fn encoding_round_trips() {

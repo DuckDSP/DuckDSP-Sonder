@@ -46,7 +46,7 @@ pub use imager::{
     IMAGER_BANDS, IMAGER_MONO_MAX_HZ, IMAGER_MONO_MIN_HZ, IMAGER_PARAMS, ImagerField,
     ImagerSettings,
 };
-pub use monitor::{Listen, ListenTap};
+pub use monitor::{Listen, ListenTap, Monitor, MonitorMode};
 pub use multiband::{
     MB_BAND_PARAMS, MB_BANDS, MB_CROSSOVERS, MB_HEADER_PARAMS, MbBand, MbBandCount, MbBandField,
     MbField, MultibandSettings,

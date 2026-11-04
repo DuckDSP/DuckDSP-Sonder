@@ -174,6 +174,10 @@ pub struct UiState {
     /// Listening control asked for (ADR 0008): not a parameter, the
     /// plugin passes it to the audio thread every frame. Off on open.
     pub listen: mastering_protocol::Listen,
+    /// Channel matrix of the ear (ADR 0008), like `listen`. Off on open.
+    pub monitor: mastering_protocol::Monitor,
+    /// Mono, Side, Swap buttons, last frame.
+    pub(crate) monitor_rects: [egui::Rect; 3],
     /// Delta buttons of the chain cards, last frame, in signal order.
     pub(crate) delta_rects: [egui::Rect; shell::CARD_COUNT],
     /// Solo buttons of the section cards, last frame, in signal order.
@@ -335,6 +339,12 @@ impl UiState {
         self.solo_rects[slot]
     }
 
+    /// Mono (0), Side (1), Swap (2) buttons, last frame.
+    #[must_use]
+    pub fn monitor_rect(&self, i: usize) -> egui::Rect {
+        self.monitor_rects[i]
+    }
+
     pub fn take_meter_reset(&mut self) -> bool {
         std::mem::take(&mut self.meter_reset)
     }
@@ -438,6 +448,8 @@ impl Default for UiState {
             curve_sample_rate: 48_000.0,
             meter_reset: false,
             listen: mastering_protocol::Listen::Off,
+            monitor: mastering_protocol::Monitor::default(),
+            monitor_rects: [egui::Rect::NOTHING; 3],
             delta_rects: [egui::Rect::NOTHING; shell::CARD_COUNT],
             solo_rects: [egui::Rect::NOTHING; shell::CARD_COUNT],
             graph: None,

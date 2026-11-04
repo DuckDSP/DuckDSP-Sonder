@@ -9,8 +9,9 @@ Statut : **accepté le 2026-11-04** (interfaces fixées par le coordinateur ; Vi
 - Delta, solo et Hear sont exclusifs (un seul à la fois). Mono, Swap et Side pourront se combiner avec eux.
 - Ils forment un étage unique en fin de chaîne, après le limiteur, les mesures, le match et le bypass global. Les vumètres, la loudness et les captures MCP lisent toujours le master.
 - **Delta** = entrée du module − sortie du module, alignées en latence. Pour un module de la section (latence nulle), la différence est retardée de la latence de la chaîne. Pour le limiteur, son entrée est retardée de sa lookahead avant la soustraction. **Solo** (modules de la section, pas le limiteur) = la chaîne jusqu'à la fin du module, sans les modules suivants ni le limiteur, retardée de la latence de la chaîne. Quand le module est le premier de la chaîne, c'est le module seul. Hear = signal sidechain filtré du module (PR à venir).
+- **Mono / Side / Swap** : une matrice de canaux appliquée en tout dernier, combinable avec Delta ou Solo, transmise par un second atomique (`Monitor::encode`, `CommandCells::set_monitor`). Mono = (L+R)/2, Side = (L−R)/2 sur les deux canaux, Swap échange L et R (sans effet en mono ou en side). Les boutons se trouvent en bas du panneau Levels. La pastille de l'en-tête affiche aussi MONO, SIDE ou SWAP. Fondu de 10 ms d'une matrice à l'autre.
 - Temps réel : zéro allocation (tampons dimensionnés dans `prepare`). Chaque bascule fait un fondu de sortie de 10 ms, change de prise, attend la latence de la chaîne (le temps que la ligne à retard se remplisse), puis fait un fondu d'entrée de 10 ms. La latence du plugin ne change pas. La bascule tombe en début de bloc : sa position exacte dépend de la taille de bloc, ce qui est acceptable pour une écoute.
-- MCP : `LiveMeters.listening` (par exemple `delta:compressor`, `solo:eq`) en lecture seule. Aucune commande d'écriture.
+- MCP : `LiveMeters.listening` (par exemple `delta:compressor`, `solo:eq`) et `LiveMeters.monitor` (`mono`, `side`, `swap`), en lecture seule. Aucune commande d'écriture.
 
 ## Tests
 

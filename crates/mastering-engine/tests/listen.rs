@@ -199,3 +199,94 @@ fn solo_plays_the_chain_up_to_the_module() {
         .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
     assert!(worst < 1e-6, "{worst}");
 }
+
+fn render_monitor(
+    e: &mut Engine,
+    input: &(Vec<f32>, Vec<f32>),
+    m: mastering_protocol::Monitor,
+) -> Vec<f32> {
+    e.set_monitor(m);
+    render(e, input, usize::MAX, Listen::Off)
+}
+
+#[test]
+fn monitor_matrices_after_the_fade() {
+    use mastering_protocol::{Monitor, MonitorMode};
+    let input = signal(N, 0.3);
+    let s = EngineState::default();
+    let master = render(&mut engine(&s), &input, usize::MAX, Listen::Off);
+    let (ml, mr) = master.split_at(N);
+    for (mon, f) in [
+        (
+            Monitor {
+                mode: MonitorMode::Mono,
+                swap: false,
+            },
+            (|l: f32, r: f32| (0.5 * l + 0.5 * r, 0.5 * l + 0.5 * r)) as fn(f32, f32) -> (f32, f32),
+        ),
+        (
+            Monitor {
+                mode: MonitorMode::Side,
+                swap: false,
+            },
+            |l, r| (0.5 * l - 0.5 * r, 0.5 * l - 0.5 * r),
+        ),
+        (
+            Monitor {
+                mode: MonitorMode::Stereo,
+                swap: true,
+            },
+            |l, r| (r, l),
+        ),
+    ] {
+        let mut e = engine(&s);
+        let y = render_monitor(&mut e, &input, mon);
+        let (yl, yr) = y.split_at(N);
+        for i in N / 2..N {
+            let (el, er) = f(ml[i], mr[i]);
+            assert!(
+                (yl[i] - el).abs() < 1e-6 && (yr[i] - er).abs() < 1e-6,
+                "{mon:?} at {i}"
+            );
+        }
+        assert_eq!(e.monitor(), mon);
+        // Meters stay on the stereo master.
+        let mut plain = engine(&s);
+        render(&mut plain, &input, usize::MAX, Listen::Off);
+        let (a, mut b) = (plain.take_meters(), e.take_meters());
+        assert_ne!(b.monitor, 0);
+        b.monitor = 0;
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+    }
+}
+
+#[test]
+fn monitor_switch_has_no_click_and_back_is_exact() {
+    use mastering_protocol::{Monitor, MonitorMode};
+    let input = signal(N, 0.5);
+    let s = EngineState::default();
+    let master = render(&mut engine(&s), &input, usize::MAX, Listen::Off);
+    let mut e = engine(&s);
+    let (mut l, mut r) = input.clone();
+    let mut start = 0;
+    while start < N {
+        if start == 64 * BLOCK {
+            e.set_monitor(Monitor {
+                mode: MonitorMode::Side,
+                swap: false,
+            });
+        }
+        if start == 128 * BLOCK {
+            e.set_monitor(Monitor::default());
+        }
+        let end = (start + BLOCK).min(N);
+        e.process(&mut l[start..end], &mut r[start..end]);
+        start = end;
+    }
+    let step = l
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(step < 0.05, "{step}");
+    assert_eq!(&l[3 * N / 4..], &master[3 * N / 4..N]);
+}
