@@ -52,6 +52,7 @@ fn click(at: Pos2) -> Vec<Vec<Event>> {
 #[test]
 fn keys_go_to_the_host_unless_a_text_field_is_edited() {
     let ctx = egui::Context::default();
+    mastering_ui::theme::apply(&ctx, truce_font::JETBRAINS_MONO);
     let host = Host(RefCell::new(EngineState::default()));
     let mut st = UiState::default();
     let mut t = 0.0;
