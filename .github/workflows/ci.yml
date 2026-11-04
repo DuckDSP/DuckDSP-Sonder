@@ -49,3 +49,29 @@ jobs:
           ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 \
             --skip-gui-tests --validate-in-process \
             --validate target/bundles/Sonder.vst3
+
+  vst3-windows:
+    name: VST3 Windows (tests, pluginval, installer)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-truce --version =6.3.0 --locked
+      # Not strict: the corpus only stores Linux and macOS hashes.
+      - run: cargo test --workspace --all-features
+      - run: cargo truce build --vst3 -p mastering-plugin
+      - name: pluginval
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pv
+          .\pv\pluginval.exe --strictness-level 10 --skip-gui-tests --validate-in-process --validate target\bundles\Sonder.vst3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # Inno Setup installer (VST3 only, per-user, unsigned for now).
+      - run: cargo truce package -p mastering-plugin --formats vst3 --user --no-sign
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonder-windows-installer
+          path: target/dist/*.exe
