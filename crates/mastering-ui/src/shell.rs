@@ -996,7 +996,10 @@ fn meters(
     let out_peak = m.out_db[0].max(m.out_db[1]);
     for (x, label, peak) in [(in_x, "IN", in_peak), (out_x, "OUT", out_peak)] {
         let cx = x + bw + 2.0;
-        let c = if peak > -1.0 {
+        // Anchored to dBFS: amber from −6, red with CLIP from 0.
+        let c = if peak >= 0.0 {
+            color::METER_OVER
+        } else if peak > -6.0 {
             color::METER_HOT
         } else {
             color::TEXT
@@ -1017,9 +1020,14 @@ fn meters(
             p,
             pos2(cx, bars_top + bars_h + 16.0),
             Align2::CENTER_CENTER,
-            label,
+            // CLIP replaces the label while the peak is at or over 0 dBFS.
+            if peak >= 0.0 { "CLIP" } else { label },
             size::LABEL,
-            color::TEXT_DIM,
+            if peak >= 0.0 {
+                color::METER_OVER
+            } else {
+                color::TEXT_DIM
+            },
         );
     }
     if m.in_db

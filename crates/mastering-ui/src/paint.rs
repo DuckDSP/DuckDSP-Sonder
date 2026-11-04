@@ -356,14 +356,15 @@ pub(crate) fn time_axis(p: &Painter, r: Rect, y: f32) {
 pub(crate) const METER_FLOOR: f32 = -60.0;
 
 /// Vertical level bar, `METER_FLOOR`..0 dBFS, with a peak-hold tick.
+/// Colours are anchored to the dBFS scale, as in Knock: neutral under
+/// −6 dBFS, amber from −6 to 0, red (hold tick) at 0 dBFS and above.
 pub(crate) fn meter_bar(p: &Painter, r: Rect, db: f32, hold: f32) {
     rounded(p, r, 3, color::WELL, color::BORDER);
     let inner = r.shrink(1.0);
     let y = |db: f32| y_of(inner, db, METER_FLOOR, 0.0);
     let zones = [
         (METER_FLOOR, -6.0, color::METER_OK),
-        (-6.0, -1.0, color::METER_HOT),
-        (-1.0, 0.0, color::METER_OVER),
+        (-6.0, 0.0, color::METER_HOT),
     ];
     for (lo, hi, c) in zones {
         if db <= lo {
@@ -373,10 +374,10 @@ pub(crate) fn meter_bar(p: &Painter, r: Rect, db: f32, hold: f32) {
             pos2(inner.left(), y(db.min(hi))),
             pos2(inner.right(), y(lo)),
         );
-        gradient_v(p, seg, c, c.gamma_multiply(0.75));
+        p.rect_filled(seg, 0.0, c);
     }
     let hy = y(hold);
-    let hc = if hold > -1.0 {
+    let hc = if hold >= 0.0 {
         color::METER_OVER
     } else if hold > -6.0 {
         color::METER_HOT
