@@ -6,9 +6,9 @@
 
 use egui::{Align2, Color32, CornerRadius, Painter, Rect, Sense, Stroke, pos2, vec2};
 use mastering_protocol::{
-    CHAIN_SLOTS, ChainModule, CompField, DYN_EQ_BAND_COUNT, DynEqField, ExciterCharacter,
-    ExciterField, ImagerField, LimiterField, Listen, ListenTap, MbBandCount, MbField, MonitorMode,
-    ParamId, chain_order,
+    CHAIN_SLOTS, ChainModule, CompField, DYN_EQ_BAND_COUNT, DitherDepth, DynEqField,
+    ExciterCharacter, ExciterField, ImagerField, LimiterField, Listen, ListenTap, MbBandCount,
+    MbField, MonitorMode, ParamId, chain_order,
 };
 
 use crate::mock::MockLayout;
@@ -781,6 +781,21 @@ pub fn read_order(params: &dyn ParamAccess) -> Order {
 
 /// Short summary under a card's name (the cards are narrow).
 fn subtitle(page: Page, params: &dyn ParamAccess) -> String {
+    let rest = subtitle_rest(page, params);
+    match page.tap() {
+        ListenTap::Module(m) => {
+            let t = params.get_plain(ParamId::trim(m));
+            if t.abs() >= 0.05 {
+                format!("{t:+.1} dB · {rest}")
+            } else {
+                rest
+            }
+        }
+        _ => rest,
+    }
+}
+
+fn subtitle_rest(page: Page, params: &dyn ParamAccess) -> String {
     let get = |id| params.get_plain(id);
     match page {
         Page::Eq => {
@@ -1163,7 +1178,11 @@ fn editor(
         return;
     }
     let title = editor_title_rect(p, r, st.page.title(), st.page.accent());
-    listen_pill(ui, p, title, st);
+    let after = match st.page.tap() {
+        ListenTap::Module(m) => trim_field(ui, p, title, m, params, st),
+        _ => dither_pill(ui, p, title, params),
+    };
+    listen_pill(ui, p, after, st);
     let title_y = title.center().y;
     let body = Rect::from_min_max(
         pos2(r.left() + space::L, title_y + 24.0),
@@ -1607,6 +1626,103 @@ fn output_gain(
             Stroke::new(1.2_f32, color::TEXT_DIM),
         ));
     }
+}
+
+/// Trim box after the editor title (lot 3): gain after the module,
+/// ±12 dB. Vertical drag (one host edit), double-click back to 0 dB.
+/// Returns the rect the next title-row item follows.
+fn trim_field(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    title: Rect,
+    m: ChainModule,
+    params: &dyn ParamAccess,
+    st: &mut UiState,
+) -> Rect {
+    let id = ParamId::trim(m);
+    let spec = id.spec();
+    let v = params.get_plain(id);
+    let g = Rect::from_min_size(
+        pos2(title.right() + space::L, title.center().y - 13.0),
+        vec2(92.0, 26.0),
+    );
+    let field = ui.interact(g, ui.id().with("sonder-trim"), Sense::click_and_drag());
+    if field.drag_started() {
+        params.begin_edit(id);
+        st.trim_drag = Some(v);
+        st.open_edits.push(id);
+    }
+    if field.dragged()
+        && let (Some(v0), Some(now), Some(from)) = (
+            st.trim_drag,
+            field.interact_pointer_pos(),
+            ui.input(|i| i.pointer.press_origin()),
+        )
+    {
+        let target = spec
+            .kind
+            .sanitize(v0 - f64::from(now.y - from.y) * GAIN_PER_POINT);
+        let target = (target * 10.0).round() / 10.0;
+        if target != v {
+            params.set_plain(id, target);
+        }
+    }
+    if field.drag_stopped() && st.trim_drag.take().is_some() {
+        st.open_edits.retain(|x| *x != id);
+        params.end_edit(id);
+    }
+    if field.double_clicked() {
+        set_once(params, id, 0.0);
+    }
+    let _ = field
+        .on_hover_text("Trim : gain après le module, glisser verticalement, double-clic = 0 dB");
+    let v = params.get_plain(id);
+    rounded(p, g, radius::CONTROL, color::WELL, color::BORDER);
+    text(
+        p,
+        pos2(g.left() + space::M, g.center().y),
+        Align2::LEFT_CENTER,
+        "Trim",
+        size::LABEL,
+        color::TEXT_DIM,
+    );
+    value(
+        p,
+        pos2(g.right() - space::M, g.center().y),
+        Align2::RIGHT_CENTER,
+        &format!("{v:+.1}"),
+        size::BODY,
+        if v.abs() >= 0.05 {
+            color::TEXT
+        } else {
+            color::TEXT_DIM
+        },
+    );
+    g
+}
+
+/// Dither pill after the Limiter title (lot 3): the very last stage.
+/// A click cycles Off, 16 bits, 24 bits.
+fn dither_pill(ui: &mut egui::Ui, p: &Painter, title: Rect, params: &dyn ParamAccess) -> Rect {
+    let id = ParamId::DITHER;
+    let d = DitherDepth::from_plain(params.get_plain(id));
+    let g = Rect::from_min_size(
+        pos2(title.right() + space::L, title.center().y - 13.0),
+        vec2(118.0, 26.0),
+    );
+    let resp = ui
+        .interact(g, ui.id().with("sonder-dither"), Sense::click())
+        .on_hover_text("Dither TPDF en toute fin de chaîne : clic = Off, 16 bits, 24 bits");
+    let label = match d.bits() {
+        Some(b) => format!("Dither {b}"),
+        None => "Dither off".to_owned(),
+    };
+    pill(p, g, &label, d.bits().is_some(), color::LIMITER);
+    if resp.clicked() {
+        let next = DitherDepth::ALL[(d as usize + 1) % DitherDepth::ALL.len()];
+        set_once(params, id, f64::from(next as u8));
+    }
+    g
 }
 
 /// Level bars: top, from the top of the meter column, and height.

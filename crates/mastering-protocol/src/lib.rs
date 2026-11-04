@@ -66,7 +66,7 @@ pub use state::{LoadedPreset, LoadedState, Preset, StateError};
 /// - 4: phase 4 (chain slots replace `chain.order`; EQ band channel;
 ///   advanced modules).
 /// - 5: global bypass level match (`global.bypass_match`).
-pub const PARAM_SCHEMA_VERSION: u32 = 5;
+pub const PARAM_SCHEMA_VERSION: u32 = 6;
 
 /// Unit of a parameter's plain value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +245,11 @@ pub mod ids {
     pub const CHAIN_SLOT_BASE: u32 = 4;
     /// `global.bypass_match` (schema 5).
     pub const GLOBAL_BYPASS_MATCH: u32 = 10;
+    /// `trim.<module>_db` (schema 6): 11 to 16, in [`crate::ChainModule`]
+    /// order.
+    pub const TRIM_BASE: u32 = 11;
+    /// `output.dither` (schema 6).
+    pub const DITHER: u32 = 17;
     pub const COMP_BASE: u32 = 2000;
     pub const LIMITER_BASE: u32 = 3000;
     pub const EQ_BYPASS: u32 = 100;
@@ -328,6 +333,89 @@ pub const GLOBAL_BYPASS_MATCH: ParamSpec = ParamSpec {
     description: "Level match: the chain output is brought down to the loudness of the input (K-weighted, about 3 s average, at most 24 dB, never raised), so switching the global bypass compares the processing, not the level. The bypass itself plays the input as it is. Off (default): the chain at its own level.",
 };
 
+/// Range of a module's output trim, dB either way.
+pub const TRIM_MAX_DB: f64 = 12.0;
+
+const fn trim(key: &'static str, n: u32, name: &'static str) -> ParamSpec {
+    ParamSpec {
+        key,
+        host_id: ids::TRIM_BASE + n,
+        name,
+        module: ModuleId::Global,
+        unit: Unit::Decibels,
+        kind: ParamKind::Float {
+            min: -TRIM_MAX_DB,
+            max: TRIM_MAX_DB,
+            default: 0.0,
+            taper: Taper::Linear,
+        },
+        smoothing_ms: 20.0,
+        automatable: true,
+        since: 6,
+        description: "Output trim of the module, in dB, applied after it (also when it is bypassed), for gain staging along the chain. Its Delta and solo include it.",
+    }
+}
+
+/// Output trims of the section's modules, in [`ChainModule`] order.
+pub const TRIMS: [ParamSpec; CHAIN_SLOTS] = [
+    trim("trim.eq_db", 0, "EQ Trim"),
+    trim("trim.dyn_eq_db", 1, "Dynamic EQ Trim"),
+    trim("trim.comp_db", 2, "Compressor Trim"),
+    trim("trim.mb_db", 3, "Multiband Trim"),
+    trim("trim.imager_db", 4, "Imager Trim"),
+    trim("trim.exciter_db", 5, "Exciter Trim"),
+];
+
+/// Bit depth of the plugin's dither. Stored enum value: never reorder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DitherDepth {
+    Off,
+    Bits16,
+    Bits24,
+}
+
+impl DitherDepth {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Bits16, Self::Bits24];
+    pub const NAMES: &'static [&'static str] = &["Off", "16 bits", "24 bits"];
+
+    #[must_use]
+    pub fn from_plain(plain: f64) -> Self {
+        if plain >= 1.5 {
+            Self::Bits24
+        } else if plain >= 0.5 {
+            Self::Bits16
+        } else {
+            Self::Off
+        }
+    }
+
+    /// Bits, or `None` when off.
+    #[must_use]
+    pub const fn bits(self) -> Option<u32> {
+        match self {
+            Self::Off => None,
+            Self::Bits16 => Some(16),
+            Self::Bits24 => Some(24),
+        }
+    }
+}
+
+pub const DITHER: ParamSpec = ParamSpec {
+    key: "output.dither",
+    host_id: ids::DITHER,
+    name: "Dither",
+    module: ModuleId::Output,
+    unit: Unit::None,
+    kind: ParamKind::Enum {
+        variants: DitherDepth::NAMES,
+        default: 0,
+    },
+    smoothing_ms: 0.0,
+    automatable: true,
+    since: 6,
+    description: "TPDF dither (fixed seed, white) and quantization to 16 or 24 bits, the very last stage after the limiter and the output gain, for when Sonder is last before a fixed-point bounce. Off by default; not applied while the global bypass is on. An offline integer export dithers once, itself, whatever this setting.",
+};
+
 pub const EQ_BYPASS: ParamSpec = ParamSpec {
     key: "eq.bypass",
     host_id: ids::EQ_BYPASS,
@@ -362,7 +450,10 @@ const EXCITER_FIRST: usize = IMAGER_FIRST + IMAGER_PARAMS;
 /// Parameters added after schema 4 follow, so earlier dense indices
 /// do not move.
 const BYPASS_MATCH_INDEX: usize = EXCITER_FIRST + EXCITER_PARAMS;
-pub const PARAM_COUNT: usize = BYPASS_MATCH_INDEX + 1;
+/// Schema 6: module trims, then the dither.
+const TRIM_FIRST: usize = BYPASS_MATCH_INDEX + 1;
+const DITHER_INDEX: usize = TRIM_FIRST + CHAIN_SLOTS;
+pub const PARAM_COUNT: usize = DITHER_INDEX + 1;
 
 const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     let mut out = [OUTPUT_GAIN; PARAM_COUNT];
@@ -430,6 +521,12 @@ const fn build_all() -> [ParamSpec; PARAM_COUNT] {
         f += 1;
     }
     out[BYPASS_MATCH_INDEX] = GLOBAL_BYPASS_MATCH;
+    let mut n = 0;
+    while n < CHAIN_SLOTS {
+        out[TRIM_FIRST + n] = TRIMS[n];
+        n += 1;
+    }
+    out[DITHER_INDEX] = DITHER;
     out
 }
 
@@ -448,6 +545,22 @@ impl ParamId {
     pub const EQ_BYPASS: Self = Self(2);
     #[allow(clippy::cast_possible_truncation)]
     pub const GLOBAL_BYPASS_MATCH: Self = Self(BYPASS_MATCH_INDEX as u16);
+    pub const DITHER: Self = Self(DITHER_INDEX as u16);
+
+    /// Output trim of section module `m` (schema 6).
+    #[must_use]
+    pub const fn trim(m: ChainModule) -> Self {
+        Self((TRIM_FIRST + m as usize) as u16)
+    }
+
+    /// The section module whose trim this is.
+    #[must_use]
+    pub fn trim_module(self) -> Option<ChainModule> {
+        let i = self.index();
+        (TRIM_FIRST..TRIM_FIRST + CHAIN_SLOTS)
+            .contains(&i)
+            .then(|| ChainModule::ALL[i - TRIM_FIRST])
+    }
 
     /// Parameter `field` of 0-based EQ band `band`.
     ///

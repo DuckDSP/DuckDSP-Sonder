@@ -16,6 +16,7 @@ pub mod correlation;
 pub mod crossover;
 pub mod denormal;
 pub mod det;
+pub mod dither;
 pub mod dynamic_eq;
 pub mod eq;
 pub mod exciter;

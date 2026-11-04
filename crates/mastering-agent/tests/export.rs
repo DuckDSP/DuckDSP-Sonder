@@ -167,3 +167,41 @@ fn a_non_finite_render_is_not_exported() {
     let exports = s.dir().join("exports");
     assert_eq!(std::fs::read_dir(&exports).map_or(0, |d| d.count()), 0);
 }
+
+/// One dither only (lot 3): an integer export ignores the plugin's dither
+/// and dithers itself; a float export keeps the plugin's.
+#[test]
+fn an_integer_export_dithers_once() {
+    let (_, mut plain) = session();
+    let (dir, mut dithered) = session();
+    dithered
+        .apply(
+            &[ParamChange::new("output.dither", 1.0)],
+            None,
+            Author::User,
+        )
+        .unwrap();
+    for fmt in [ExportFormat::Pcm16, ExportFormat::Pcm24] {
+        let a = plain.export_master(fmt, Author::Agent).unwrap();
+        let b = dithered.export_master(fmt, Author::Agent).unwrap();
+        assert_eq!(
+            std::fs::read(&a).unwrap(),
+            std::fs::read(&b).unwrap(),
+            "{fmt:?}: the plugin's dither left out"
+        );
+    }
+    let (input, _) = read_wav(dir.join("song.wav")).unwrap();
+    let f = dithered
+        .export_master(ExportFormat::Float32, Author::Agent)
+        .unwrap();
+    let want = render(&input, SR, dithered.state(), &RenderOptions::default());
+    assert_eq!(
+        read_wav(&f).unwrap().0,
+        want,
+        "float: the plugin's dither kept"
+    );
+    for v in &want.left {
+        let q = f64::from(*v) * 32_768.0;
+        assert_eq!(q, q.round());
+    }
+}
