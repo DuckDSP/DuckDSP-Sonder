@@ -173,6 +173,11 @@ pub fn build(params: Arc<SonderParams>) -> Box<dyn Editor> {
     EguiEditor::new(params, initial, move |ui, ctx| {
         if !std::mem::replace(&mut themed, true) {
             mastering_ui::theme::apply(ui.ctx(), truce_font::JETBRAINS_MONO);
+            // Fonts set here only take effect on the next frame, and the
+            // titles use a named family (Inter Medium) that egui's
+            // default fonts lack: drawing now would panic. Skip this one.
+            ui.ctx().request_repaint();
+            return;
         }
         // Built on the first frame, so a closure built but never shown
         // does not keep the rings fed.
