@@ -773,6 +773,16 @@ impl Engine {
             self.listen = self.listen_want;
             self.tap_delay.fill(0.0, 0.0);
             self.lim_in_delay.fill(0.0, 0.0);
+            // Modules whose Delta reference has state start it in phase.
+            match self.listen {
+                Listen::Delta(ListenTap::Module(ChainModule::Imager)) => {
+                    self.imager.start_reference();
+                }
+                Listen::Delta(ListenTap::Module(ChainModule::Exciter)) => {
+                    self.exciter.start_reference();
+                }
+                _ => {}
+            }
             self.listen_wait = if self.listen.is_active() {
                 self.latency_samples() as usize + 1
             } else {
@@ -985,6 +995,33 @@ impl Engine {
                     );
                 }
                 ChainModule::Compressor => self.comp.process(left, right),
+                // In Delta, these modules give their own reference: their
+                // neutral output, with the same phase (crossovers,
+                // resampling) and static gains.
+                ChainModule::Multiband if tapped == Some(m) => {
+                    self.mb.process_with_reference(
+                        left,
+                        right,
+                        &mut self.tap_l[span.clone()],
+                        &mut self.tap_r[span.clone()],
+                    );
+                }
+                ChainModule::Imager if tapped == Some(m) => {
+                    self.imager.process_with_reference(
+                        left,
+                        right,
+                        &mut self.tap_l[span.clone()],
+                        &mut self.tap_r[span.clone()],
+                    );
+                }
+                ChainModule::Exciter if tapped == Some(m) => {
+                    self.exciter.process_with_reference(
+                        left,
+                        right,
+                        &mut self.tap_l[span.clone()],
+                        &mut self.tap_r[span.clone()],
+                    );
+                }
                 ChainModule::Multiband => self.mb.process(left, right),
                 ChainModule::Imager => self.imager.process(left, right),
                 ChainModule::Exciter => self.exciter.process(left, right),

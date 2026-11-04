@@ -362,3 +362,54 @@ fn delta_compensates_drive_and_makeup() {
     let y = render(&mut engine(&s), &loud, 0, Listen::Delta(ListenTap::Limiter));
     assert!(peak(&tail(&y, N)) > 0.1);
 }
+
+#[test]
+fn delta_of_neutral_phase_shifting_modules_is_silent() {
+    use mastering_protocol::{ExciterField, ImagerField, MbBandField, MbField};
+    // Crossovers (multiband, imager) and resampling (exciter) shift the
+    // phase without processing anything: the Delta stays silent, makeup
+    // and output gain included.
+    let input = signal(N, 0.3);
+    let mut mb = EngineState::default();
+    mb.set(ParamId::mb(MbField::Bypass), 0.0);
+    for b in 0..4 {
+        mb.set(ParamId::mb_band(b, MbBandField::Threshold), 0.0);
+        mb.set(ParamId::mb_band(b, MbBandField::Makeup), 2.0);
+    }
+    let mut im = EngineState::default();
+    im.set(ParamId::imager(ImagerField::Bypass), 0.0);
+    let mut ex = EngineState::default();
+    for (f, v) in [
+        (ExciterField::Bypass, 0.0),
+        (ExciterField::Drive, 12.0),
+        (ExciterField::Mix, 0.0),
+        (ExciterField::Output, 3.0),
+        (ExciterField::Oversampling, 2.0),
+    ] {
+        ex.set(ParamId::exciter(f), v);
+    }
+    for (s, m) in [
+        (mb, ChainModule::Multiband),
+        (im, ChainModule::Imager),
+        (ex, ChainModule::Exciter),
+    ] {
+        let y = render(
+            &mut engine(&s),
+            &input,
+            0,
+            Listen::Delta(ListenTap::Module(m)),
+        );
+        assert!(peak(&tail(&y, N)) < SILENT, "{m:?}: {}", peak(&tail(&y, N)));
+    }
+    // At work, the Delta is what they change.
+    let mut im = EngineState::default();
+    im.set(ParamId::imager(ImagerField::Bypass), 0.0);
+    im.set(ParamId::imager(ImagerField::Width1), 180.0);
+    let y = render(
+        &mut engine(&im),
+        &input,
+        0,
+        Listen::Delta(ListenTap::Module(ChainModule::Imager)),
+    );
+    assert!(peak(&tail(&y, N)) > 0.01);
+}

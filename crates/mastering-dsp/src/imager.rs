@@ -57,6 +57,9 @@ pub struct StereoImager {
     ap_mid: [Biquad; 2],
     ap_side: [Biquad; 2],
     hp_side: [LinkwitzRiley4; 2],
+    /// Delta reference: the side at 100 % width through the all-passes,
+    /// run only by [`StereoImager::process_with_reference`].
+    ap_ref: [Biquad; 2],
     log_mono_freq: LinearSmoother,
     /// 1 = mono bass on.
     mono: LinearSmoother,
@@ -84,6 +87,7 @@ impl StereoImager {
             ap_mid: [Biquad::default(); 2],
             ap_side: [Biquad::default(); 2],
             hp_side: [LinkwitzRiley4::default(); 2],
+            ap_ref: [Biquad::default(); 2],
             log_mono_freq: LinearSmoother::new(mono_freq(&s).dln()),
             mono: LinearSmoother::new(0.0),
             wet: LinearSmoother::new(0.0),
@@ -132,7 +136,12 @@ impl StereoImager {
 
     fn clear_filters(&mut self) {
         self.splitter.reset();
-        for b in self.ap_mid.iter_mut().chain(self.ap_side.iter_mut()) {
+        for b in self
+            .ap_mid
+            .iter_mut()
+            .chain(self.ap_side.iter_mut())
+            .chain(self.ap_ref.iter_mut())
+        {
             b.reset();
         }
         for x in &mut self.hp_side {
@@ -148,7 +157,12 @@ impl StereoImager {
     fn update_mono_filters(&mut self) {
         let f = self.log_mono_freq.current().dexp();
         let ap = all_pass(self.sample_rate, f);
-        for b in self.ap_mid.iter_mut().chain(self.ap_side.iter_mut()) {
+        for b in self
+            .ap_mid
+            .iter_mut()
+            .chain(self.ap_side.iter_mut())
+            .chain(self.ap_ref.iter_mut())
+        {
             b.set_coefs(ap);
         }
         for x in &mut self.hp_side {
@@ -171,10 +185,78 @@ impl StereoImager {
         self.asleep = true;
     }
 
-    fn run(&mut self, left: &mut [f32], right: &mut [f32]) {
+    /// Start of a Delta on this module: the reference all-passes take the
+    /// state of the side ones, so the reference starts in phase.
+    pub fn start_reference(&mut self) {
+        self.ap_ref = self.ap_side;
+    }
+
+    /// Like [`StereoProcessor::process`], and writes into `ref_l`/`ref_r`
+    /// the neutral counterpart of the output for the Delta (ADR 0008):
+    /// the same split, mid and all-passes, the side at 100 % width and
+    /// without mono bass. At 100 % width and mono bass off, output and
+    /// reference are equal. The output is bit-identical to `process`.
+    /// Real-time safe.
+    pub fn process_with_reference(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        ref_l: &mut [f32],
+        ref_r: &mut [f32],
+    ) {
+        debug_assert_eq!(left.len(), ref_l.len());
+        debug_assert_eq!(right.len(), ref_r.len());
+        self.process_inner(left, right, Some((ref_l, ref_r)));
+    }
+
+    fn process_inner(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        mut reference: Option<(&mut [f32], &mut [f32])>,
+    ) {
+        debug_assert_eq!(left.len(), right.len());
+        if let Some((rl, rr)) = reference.as_mut() {
+            rl.copy_from_slice(left);
+            rr.copy_from_slice(right);
+        }
+        if self.is_settled_bypass() {
+            if !self.asleep {
+                self.fall_asleep();
+            }
+            return; // Bypassed: input untouched, bit for bit.
+        }
+        self.asleep = false;
+        let mut pos = 0;
+        while pos < left.len() {
+            let mut end = left.len();
+            if self.wet.target() == 0.0 && self.wet.is_ramping() {
+                // Stop where the bypass fade ends, so falling asleep
+                // happens at the same sample whatever the block size.
+                end = end.min(pos + self.wet.remaining());
+            }
+            let r = reference
+                .as_mut()
+                .map(|(rl, rr)| (&mut rl[pos..end], &mut rr[pos..end]));
+            self.run(&mut left[pos..end], &mut right[pos..end], r);
+            pos = end;
+            if self.is_settled_bypass() {
+                self.fall_asleep();
+                return;
+            }
+        }
+    }
+
+    fn run(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        mut reference: Option<(&mut [f32], &mut [f32])>,
+    ) {
         let xr = self.log_xover.iter().any(LinearSmoother::is_ramping);
         let fr = self.log_mono_freq.is_ramping();
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+        let with_ref = reference.is_some();
+        for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             if xr {
                 for x in &mut self.log_xover {
                     x.next_value();
@@ -187,10 +269,13 @@ impl StereoImager {
             }
             let (xl, xr_) = (f64::from(*l), f64::from(*r));
             let bands = self.splitter.split(xl, xr_);
-            let (mut m, mut s) = (0.0, 0.0);
+            let (mut m, mut s, mut s0) = (0.0, 0.0, 0.0);
             for (b, (bl, br)) in bands.into_iter().enumerate() {
                 m += 0.5 * (bl + br);
                 s += 0.5 * (bl - br) * self.width[b].next_value();
+                if with_ref {
+                    s0 += 0.5 * (bl - br);
+                }
             }
             // Mono bass. The biquads are stereo: mid and side both pass
             // through the left lane, the right lane stays at zero.
@@ -203,6 +288,15 @@ impl StereoImager {
             let k = self.mono.next_value();
             let s2 = a2 + k * (h2 - a2);
             let wet = self.wet.next_value();
+            if let Some((rl, rr)) = reference.as_mut() {
+                let (z1, _) = self.ap_ref[0].process_sample(s0, 0.0);
+                let (z2, _) = self.ap_ref[1].process_sample(z1, 0.0);
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    rl[i] = (xl + wet * (m2 + z2 - xl)) as f32;
+                    rr[i] = (xr_ + wet * (m2 - z2 - xr_)) as f32;
+                }
+            }
             #[allow(clippy::cast_possible_truncation)]
             {
                 *l = (xl + wet * (m2 + s2 - xl)) as f32;
@@ -210,7 +304,12 @@ impl StereoImager {
             }
         }
         self.splitter.flush_denormals(FLUSH);
-        for b in self.ap_mid.iter_mut().chain(self.ap_side.iter_mut()) {
+        for b in self
+            .ap_mid
+            .iter_mut()
+            .chain(self.ap_side.iter_mut())
+            .chain(self.ap_ref.iter_mut())
+        {
             b.flush_denormals(FLUSH);
         }
         for x in &mut self.hp_side {
@@ -245,28 +344,6 @@ impl StereoProcessor for StereoImager {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        debug_assert_eq!(left.len(), right.len());
-        if self.is_settled_bypass() {
-            if !self.asleep {
-                self.fall_asleep();
-            }
-            return; // Bypassed: input untouched, bit for bit.
-        }
-        self.asleep = false;
-        let mut pos = 0;
-        while pos < left.len() {
-            let mut end = left.len();
-            if self.wet.target() == 0.0 && self.wet.is_ramping() {
-                // Stop where the bypass fade ends, so falling asleep
-                // happens at the same sample whatever the block size.
-                end = end.min(pos + self.wet.remaining());
-            }
-            self.run(&mut left[pos..end], &mut right[pos..end]);
-            pos = end;
-            if self.is_settled_bypass() {
-                self.fall_asleep();
-                return;
-            }
-        }
+        self.process_inner(left, right, None);
     }
 }
