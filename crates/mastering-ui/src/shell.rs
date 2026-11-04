@@ -786,7 +786,7 @@ fn subtitle(page: Page, params: &dyn ParamAccess) -> String {
         ListenTap::Module(m) => {
             let t = params.get_plain(ParamId::trim(m));
             if t.abs() >= 0.05 {
-                format!("{t:+.1} dB · {rest}")
+                format!("{t:+.1} · {rest}")
             } else {
                 rest
             }
@@ -1644,7 +1644,7 @@ fn trim_field(
     let v = params.get_plain(id);
     let g = Rect::from_min_size(
         pos2(title.right() + space::L, title.center().y - 13.0),
-        vec2(92.0, 26.0),
+        vec2(118.0, 26.0),
     );
     let field = ui.interact(g, ui.id().with("sonder-trim"), Sense::click_and_drag());
     if field.drag_started() {
