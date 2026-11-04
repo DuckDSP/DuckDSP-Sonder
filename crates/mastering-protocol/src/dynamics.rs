@@ -475,8 +475,7 @@ mod tests {
                 )
         };
         for p in ALL_PARAMS {
-            let new = matches!(p.module, ModuleId::Compressor | ModuleId::Limiter)
-                && p.since != 6;
+            let new = matches!(p.module, ModuleId::Compressor | ModuleId::Limiter) && p.since != 6;
             assert_eq!(p.since == 3, new, "{}", p.key);
             assert_eq!(p.since == 4, v4(p), "{}", p.key);
             assert_eq!(p.since == 5, p.key == "global.bypass_match", "{}", p.key);
