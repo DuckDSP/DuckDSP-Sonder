@@ -446,13 +446,13 @@ fn grip_resizes_once_on_release() {
     for i in 1..=10 {
         h.frame(
             &host,
-            vec![Event::PointerMoved(corner + vec2(27.5 * i as f32, 0.0))],
+            vec![Event::PointerMoved(corner + vec2(29.0 * i as f32, 0.0))],
         );
         assert!(host.calls().is_empty(), "no resize while dragging");
     }
-    h.release(&host, corner + vec2(275.0, 0.0));
-    assert_eq!(host.calls(), vec![Call::Resize(1375, 825)]);
-    assert_eq!(size_for_scale(1.25), (1375, 825));
+    h.release(&host, corner + vec2(290.0, 0.0));
+    assert_eq!(host.calls(), vec![Call::Resize(1450, 900)]);
+    assert_eq!(size_for_scale(1.25), (1450, 900));
 }
 
 #[test]
@@ -772,19 +772,19 @@ fn the_editor_reopens_at_the_saved_zoom() {
     *host.scale.borrow_mut() = 1.5;
     let mut h = Harness::new();
     h.idle(&host, 1);
-    assert_eq!(host.calls(), vec![Call::Resize(1650, 990)]);
+    assert_eq!(host.calls(), vec![Call::Resize(1740, 1080)]);
     // Out of range (or a corrupt value): clamped to the zoom range,
     // never under the minimum size.
     for (saved, expect) in [
-        (9.0, (2200, 1320)),
-        (0.1, (825, 495)),
-        (f32::NAN, (1100, 660)),
+        (9.0, (2320, 1440)),
+        (0.1, (870, 540)),
+        (f32::NAN, (1160, 720)),
     ] {
         let host = Host::new();
         *host.scale.borrow_mut() = saved;
         let mut h = Harness::new();
         h.idle(&host, 1);
-        let want = if expect == (1100, 660) {
+        let want = if expect == (1160, 720) {
             vec![]
         } else {
             vec![Call::Resize(expect.0, expect.1)]
@@ -799,7 +799,7 @@ fn a_zoom_change_is_saved() {
     let mut h = Harness::new();
     h.idle(&host, 2);
     let corner = pos2(BASE_W as f32 - 6.0, BASE_H as f32 - 6.0);
-    h.drag(&host, corner, corner + vec2(275.0, 0.0));
+    h.drag(&host, corner, corner + vec2(290.0, 0.0));
     assert_eq!(*host.scale.borrow(), 1.25);
 }
 

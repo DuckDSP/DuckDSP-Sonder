@@ -11,6 +11,7 @@ use mastering_protocol::{EQ_BAND_COUNT, EqBand, EqChannel, EqField, FilterType, 
 
 mod ai_view;
 mod analysis;
+mod brand;
 mod comp_view;
 mod controls;
 mod dyn_eq_view;
@@ -79,8 +80,8 @@ pub trait ParamAccess {
 }
 
 /// Layout size at 100 % zoom, in logical points.
-pub const BASE_W: u32 = 1100;
-pub const BASE_H: u32 = 660;
+pub const BASE_W: u32 = 1160;
+pub const BASE_H: u32 = 720;
 pub const MIN_SCALE: f32 = 0.75;
 pub const MAX_SCALE: f32 = 2.0;
 pub const ZOOM_STEPS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
