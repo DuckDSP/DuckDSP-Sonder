@@ -898,6 +898,7 @@ mod server {
             bypassed: s.current_state().get(ParamId::GLOBAL_BYPASS) >= 0.5,
             bypass_match_db: f64::from(m.bypass_match_db),
             captured_seconds,
+            listening: mastering_protocol::Listen::decode(m.listen).describe(),
         }
     }
 

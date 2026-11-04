@@ -171,6 +171,11 @@ pub struct UiState {
     /// The meters' reset button was pressed this frame (see
     /// [`UiState::take_meter_reset`]).
     pub(crate) meter_reset: bool,
+    /// Listening control asked for (ADR 0008): not a parameter, the
+    /// plugin passes it to the audio thread every frame. Off on open.
+    pub listen: mastering_protocol::Listen,
+    /// Delta buttons of the chain cards, last frame, in signal order.
+    pub(crate) delta_rects: [egui::Rect; shell::CARD_COUNT],
     /// Graph area of the last frame (for tests and tooling).
     pub(crate) graph: Option<scale::GraphMap>,
     /// Curves of the last frame, recomputed only when bands, selection,
@@ -316,6 +321,12 @@ impl UiState {
     /// Whether the user asked to reset the loudness meters since the
     /// last call. The editor glue forwards it to
     /// [`AnalysisReader::reset`].
+    /// Delta button of the chain card in `slot` (signal order), last frame.
+    #[must_use]
+    pub fn delta_rect(&self, slot: usize) -> egui::Rect {
+        self.delta_rects[slot]
+    }
+
     pub fn take_meter_reset(&mut self) -> bool {
         std::mem::take(&mut self.meter_reset)
     }
@@ -418,6 +429,8 @@ impl Default for UiState {
             grip: None,
             curve_sample_rate: 48_000.0,
             meter_reset: false,
+            listen: mastering_protocol::Listen::Off,
+            delta_rects: [egui::Rect::NOTHING; shell::CARD_COUNT],
             graph: None,
             curves: eq_view::CurveCache::default(),
             grid: eq_view::GridCache::default(),

@@ -280,6 +280,12 @@ pub struct LiveMeters {
     /// silence included while the transport is stopped).
     #[serde(default)]
     pub captured_seconds: f64,
+    /// Listening control on (ADR 0008), e.g. `delta:compressor`; `None`
+    /// when the output is the master. Read only: the agent cannot set it.
+    /// While one is on, the user hears something else than the master
+    /// (meters and captures still read the master).
+    #[serde(default)]
+    pub listening: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

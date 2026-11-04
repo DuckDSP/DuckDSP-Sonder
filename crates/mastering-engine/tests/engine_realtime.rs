@@ -8,7 +8,9 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mastering_engine::Engine;
-use mastering_protocol::{CompField, EngineState, LimiterField, PARAM_COUNT, ParamId};
+use mastering_protocol::{
+    CompField, EngineState, LimiterField, Listen, ListenTap, PARAM_COUNT, ParamId,
+};
 
 struct Counting;
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
@@ -63,6 +65,11 @@ fn set_param_apply_state_process_and_reset_never_allocate() {
             20 => e.apply_state(&other, true),
             30 => e.reset(),
             40 => e.reset_integrated(),
+            // Listening controls (ADR 0008), every tap in turn.
+            45 => e.set_listen(Listen::Delta(
+                ListenTap::ALL[(i / 50) % ListenTap::ALL.len()],
+            )),
+            48 => e.set_listen(Listen::Off),
             _ => {}
         }
     }

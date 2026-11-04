@@ -29,6 +29,14 @@
 //! block. Output is independent of block size: every module advances one
 //! step per sample.
 //!
+//! Listening (ADR 0008, [`mastering_protocol::Listen`]): set with
+//! [`Engine::set_listen`], not a parameter. The last stage, after the
+//! meters, level match and global bypass: the output plays the delta of
+//! one stage (its input minus its output, aligned in time) instead of
+//! the master. Switching fades out (10 ms), changes the tap, waits the
+//! chain latency so the tap's delay is full, and fades in. The meters
+//! never hear it.
+//!
 //! Meters (ADR 0004 §3.5): the engine measures its own input and output
 //! (the master: after the output gain, before the level match and the
 //! global bypass, so they always describe the real master),
@@ -47,8 +55,8 @@ use mastering_dsp::{
 use mastering_protocol::{
     CHAIN_SLOTS, ChainModule, CompressorSettings, DYN_EQ_BAND_COUNT, DynEqBand, EQ_BAND_COUNT,
     EngineState, EqBand, ExciterSettings, GLOBAL_BYPASS, GLOBAL_BYPASS_MATCH, ImagerSettings,
-    LimiterField, LimiterSettings, ModuleId, MultibandSettings, ParamId, TpOversampling,
-    chain_order, ids,
+    LimiterField, LimiterSettings, Listen, ListenTap, ModuleId, MultibandSettings, ParamId,
+    TpOversampling, chain_order, ids,
 };
 
 /// Order of the reorderable section.
@@ -56,6 +64,9 @@ type Order = [ChainModule; CHAIN_SLOTS];
 
 /// Length of each half of the order change: fade out, swap, fade in.
 pub const ORDER_FADE_MS: f64 = 5.0;
+
+/// Fade of a listening switch, each way.
+pub const LISTEN_FADE_MS: f64 = 10.0;
 
 /// Sample rate and block size used until `prepare` is called.
 const DEFAULT_SAMPLE_RATE: f64 = 48_000.0;
@@ -102,6 +113,20 @@ pub struct Engine {
     ctrl_delay: DelayLine,
     non_finite_samples: u64,
     meters: Meters,
+    /// Listening control playing now, and the one asked for.
+    listen: Listen,
+    listen_want: Listen,
+    /// 0 = master, 1 = listening signal.
+    listen_mix: LinearSmoother,
+    /// Samples left before fading in a new tap (its delay filling).
+    listen_wait: usize,
+    /// The listening signal of the chunk, aligned with the output.
+    tap_l: Vec<f32>,
+    tap_r: Vec<f32>,
+    /// Delays a section tap by the chain latency.
+    tap_delay: DelayLine,
+    /// Delays the limiter's input by its lookahead, for its delta.
+    lim_in_delay: DelayLine,
 }
 
 /// Input and output meters. Peaks are maxima since the last
@@ -219,6 +244,7 @@ impl Meters {
             dyn_eq_db: self.dyn_eq_db,
             mb_gr_db: self.mb_gr_db,
             bypass_match_db: 0.0,
+            listen: 0,
         };
         self.in_peak = [0.0; 2];
         self.out_peak = [0.0; 2];
@@ -410,6 +436,14 @@ impl Engine {
             ctrl_delay: DelayLine::default(),
             non_finite_samples: 0,
             meters: Meters::new(DEFAULT_SAMPLE_RATE),
+            listen: Listen::Off,
+            listen_want: Listen::Off,
+            listen_mix: LinearSmoother::new(0.0),
+            listen_wait: 0,
+            tap_l: Vec::new(),
+            tap_r: Vec::new(),
+            tap_delay: DelayLine::default(),
+            lim_in_delay: DelayLine::default(),
         };
         e.prepare(DEFAULT_SAMPLE_RATE, DEFAULT_MAX_BLOCK);
         let s = e.current;
@@ -446,6 +480,12 @@ impl Engine {
         let d = self.latency_samples() as usize;
         self.dry_delay.resize(d);
         self.ctrl_delay.resize(d);
+        self.tap_l = vec![0.0; n];
+        self.tap_r = vec![0.0; n];
+        self.tap_delay.resize(d);
+        self.lim_in_delay
+            .resize(self.limiter.latency_samples() as usize);
+        self.listen_mix.set_ramp(sample_rate, LISTEN_FADE_MS);
         self.order_fade.set_ramp(sample_rate, ORDER_FADE_MS);
         self.wet.set_ramp(sample_rate, GLOBAL_BYPASS.smoothing_ms);
         self.match_mix
@@ -476,6 +516,33 @@ impl Engine {
         self.level_match.reset();
         self.settle_controls();
         self.meters.reset();
+        // A pending listening switch completes at once.
+        self.listen = self.listen_want;
+        self.listen_wait = 0;
+        self.listen_mix
+            .snap(if self.listen.is_active() { 1.0 } else { 0.0 });
+        self.tap_delay.fill(0.0, 0.0);
+        self.lim_in_delay.fill(0.0, 0.0);
+    }
+
+    /// Ask for a listening control (not a parameter, not saved). Real-time
+    /// safe; takes effect with a fade.
+    pub fn set_listen(&mut self, listen: Listen) {
+        if listen == self.listen_want {
+            return;
+        }
+        self.listen_want = listen;
+        if listen != self.listen {
+            self.listen_mix.set_target(0.0);
+        } else if listen.is_active() && self.listen_wait == 0 {
+            self.listen_mix.set_target(1.0);
+        }
+    }
+
+    /// The listening control asked for (what the editor and the bridge show).
+    #[must_use]
+    pub fn listen_target(&self) -> Listen {
+        self.listen_want
     }
 
     /// Meter readings since the previous call: peaks are maxima over that
@@ -486,6 +553,7 @@ impl Engine {
         let bypass_match_db = self.bypass_match_db() as f32;
         MeterFrame {
             bypass_match_db,
+            listen: self.listen_want.encode(),
             ..self.meters.take()
         }
     }
@@ -658,6 +726,20 @@ impl Engine {
             *d = *x;
         }
         self.meters.input(left, right);
+        if self.listen != self.listen_want
+            && !self.listen_mix.is_ramping()
+            && self.listen_mix.current() == 0.0
+        {
+            // Faded out: change the tap, let its delays fill, fade in.
+            self.listen = self.listen_want;
+            self.tap_delay.fill(0.0, 0.0);
+            self.lim_in_delay.fill(0.0, 0.0);
+            self.listen_wait = if self.listen.is_active() {
+                self.latency_samples() as usize + 1
+            } else {
+                0
+            };
+        }
 
         // Output gain and global wet at input time, then late like the
         // audio. The gain stage run on ones yields its per-frame factor.
@@ -711,6 +793,26 @@ impl Engine {
                 right[i] = dr + w * (right[i] - dr);
             }
         }
+        self.listen_stage(left, right);
+    }
+
+    /// Last stage: the listening signal instead of (or faded with) the output.
+    fn listen_stage(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if !self.listen.is_active() {
+            return;
+        }
+        for i in 0..left.len() {
+            if self.listen_wait > 0 {
+                self.listen_wait -= 1;
+                if self.listen_wait == 0 && self.listen == self.listen_want {
+                    self.listen_mix.set_target(1.0);
+                }
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let m = self.listen_mix.next_value() as f32;
+            left[i] += m * (self.tap_l[i] - left[i]);
+            right[i] += m * (self.tap_r[i] - right[i]);
+        }
     }
 
     /// Current level match gain in dB: what `global.bypass_match` puts
@@ -760,18 +862,44 @@ impl Engine {
             } else {
                 n
             };
-            self.run_section(&mut left[pos..end], &mut right[pos..end]);
+            self.run_section(&mut left[pos..end], &mut right[pos..end], pos);
             pos = end;
         }
+        match self.listen {
+            Listen::Delta(ListenTap::Module(_)) => {
+                self.tap_delay
+                    .process(&mut self.tap_l[..n], &mut self.tap_r[..n]);
+            }
+            Listen::Delta(ListenTap::Limiter) => {
+                self.tap_l[..n].copy_from_slice(left);
+                self.tap_r[..n].copy_from_slice(right);
+                self.lim_in_delay
+                    .process(&mut self.tap_l[..n], &mut self.tap_r[..n]);
+            }
+            Listen::Off => {}
+        }
         self.limiter.process(left, right);
+        if self.listen == Listen::Delta(ListenTap::Limiter) {
+            subtract(&mut self.tap_l[..n], &mut self.tap_r[..n], left, right);
+        }
         self.meters.limiter_gr_db = self
             .meters
             .limiter_gr_db
             .max(self.limiter.gain_reduction_db());
     }
 
-    fn run_section(&mut self, left: &mut [f32], right: &mut [f32]) {
+    /// `at`: where `left` starts in the chunk (for the tap buffers).
+    fn run_section(&mut self, left: &mut [f32], right: &mut [f32], at: usize) {
+        let tapped = match self.listen {
+            Listen::Delta(ListenTap::Module(m)) => Some(m),
+            _ => None,
+        };
+        let span = at..at + left.len();
         for m in self.order {
+            if tapped == Some(m) {
+                self.tap_l[span.clone()].copy_from_slice(left);
+                self.tap_r[span.clone()].copy_from_slice(right);
+            }
             match m {
                 ChainModule::Eq => self.eq.process(left, right),
                 ChainModule::DynamicEq => self.dyn_eq.process(left, right),
@@ -779,6 +907,14 @@ impl Engine {
                 ChainModule::Multiband => self.mb.process(left, right),
                 ChainModule::Imager => self.imager.process(left, right),
                 ChainModule::Exciter => self.exciter.process(left, right),
+            }
+            if tapped == Some(m) {
+                subtract(
+                    &mut self.tap_l[span.clone()],
+                    &mut self.tap_r[span.clone()],
+                    left,
+                    right,
+                );
             }
         }
         self.meters.comp_gr_db = self.meters.comp_gr_db.max(self.comp.gain_reduction_db());
@@ -802,6 +938,16 @@ impl Engine {
             *l *= f;
             *r *= f;
         }
+    }
+}
+
+/// `a -= b`, both channels.
+fn subtract(al: &mut [f32], ar: &mut [f32], bl: &[f32], br: &[f32]) {
+    for (a, b) in al.iter_mut().zip(bl) {
+        *a -= b;
+    }
+    for (a, b) in ar.iter_mut().zip(br) {
+        *a -= b;
     }
 }
 

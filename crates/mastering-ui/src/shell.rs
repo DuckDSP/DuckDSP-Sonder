@@ -7,7 +7,8 @@
 use egui::{Align2, Color32, CornerRadius, Painter, Rect, Sense, Stroke, pos2, vec2};
 use mastering_protocol::{
     CHAIN_SLOTS, ChainModule, CompField, DYN_EQ_BAND_COUNT, DynEqField, ExciterCharacter,
-    ExciterField, ImagerField, LimiterField, MbBandCount, MbField, ParamId, chain_order,
+    ExciterField, ImagerField, LimiterField, Listen, ListenTap, MbBandCount, MbField, ParamId,
+    chain_order,
 };
 
 use crate::mock::MockLayout;
@@ -142,9 +143,34 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
         );
     }
 
+    // Listening on (ADR 0008): always in sight, since the output (and a
+    // bounce) is not the master. A click turns it off.
+    let mut left_of = match_r.left();
+    if let Listen::Delta(tap) = st.listen {
+        let w = 96.0;
+        let lr = Rect::from_min_size(pos2(left_of - space::S - w, y - h / 2.0), vec2(w, h));
+        let resp = ui
+            .interact(lr, ui.id().with("sonder-listen"), Sense::click())
+            .on_hover_text(
+                "Écoute delta : vous n'entendez que ce que ce module change. \
+                 La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
+            );
+        pill(
+            p,
+            lr,
+            &format!("Δ {}", tap_page(tap).name()),
+            true,
+            color::METER_HOT,
+        );
+        if resp.clicked() {
+            st.listen = Listen::Off;
+        }
+        left_of = lr.left();
+    }
+
     // AI and reference panels (ADR 0007 É7, É8), set apart from the
     // global controls.
-    let rule_x = match_r.left() - space::L;
+    let rule_x = left_of - space::L;
     if st.agent.is_some() || st.reference.is_some() {
         p.line_segment(
             [pos2(rule_x, y - 14.0), pos2(rule_x, y + 14.0)],
@@ -551,6 +577,19 @@ impl Page {
         }
     }
 
+    /// The listening tap of this page's stage.
+    fn tap(self) -> ListenTap {
+        match self {
+            Self::Eq => ListenTap::Module(ChainModule::Eq),
+            Self::DynamicEq => ListenTap::Module(ChainModule::DynamicEq),
+            Self::Compressor => ListenTap::Module(ChainModule::Compressor),
+            Self::Multiband => ListenTap::Module(ChainModule::Multiband),
+            Self::Imager => ListenTap::Module(ChainModule::Imager),
+            Self::Exciter => ListenTap::Module(ChainModule::Exciter),
+            Self::Limiter => ListenTap::Limiter,
+        }
+    }
+
     fn of_module(m: ChainModule) -> Self {
         match m {
             ChainModule::Eq => Self::Eq,
@@ -561,6 +600,22 @@ impl Page {
             ChainModule::Exciter => Self::Exciter,
         }
     }
+}
+
+fn tap_page(t: ListenTap) -> Page {
+    match t {
+        ListenTap::Module(m) => Page::of_module(m),
+        ListenTap::Limiter => Page::Limiter,
+    }
+}
+
+/// Delta button of a card, bottom right.
+#[must_use]
+pub fn delta_rect(card: Rect) -> Rect {
+    Rect::from_center_size(
+        pos2(card.right() - 14.0, card.center().y + 11.0),
+        vec2(20.0, 16.0),
+    )
 }
 
 /// Order of the reorderable section (`chain.slot1`..`chain.slot6`).
@@ -747,7 +802,15 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
         };
         let resp = ui.interact(card, id, sense);
         let pw = ui.interact(power_rect(card), id.with("power"), Sense::click());
-        if pw.clicked() {
+        let dr = delta_rect(card);
+        st.delta_rects[slot] = dr;
+        let delta = ui
+            .interact(dr, id.with("delta"), Sense::click())
+            .on_hover_text("Delta : écouter seulement ce que ce module change");
+        if delta.clicked() {
+            let want = Listen::Delta(page.tap());
+            st.listen = if st.listen == want { Listen::Off } else { want };
+        } else if pw.clicked() {
             let bypassed = params.get_plain(page.bypass()) >= 0.5;
             set_once(params, page.bypass(), if bypassed { 0.0 } else { 1.0 });
         } else if resp.clicked() {
@@ -794,6 +857,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
             slot < CHAIN_SLOTS,
             params,
             !st.ai_open && !st.ref_open && st.page == page,
+            st.listen == Listen::Delta(page.tap()),
         );
     }
     if let (Some((slot, dx)), Some(to)) = (dragged, target) {
@@ -819,6 +883,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
             true,
             params,
             !st.ai_open && !st.ref_open && st.page == pages[slot],
+            st.listen == Listen::Delta(pages[slot].tap()),
         );
     }
 }
@@ -830,6 +895,7 @@ fn draw_card(
     movable: bool,
     params: &dyn ParamAccess,
     selected: bool,
+    delta: bool,
 ) {
     let y = card.center().y;
     let accent = page.accent();
@@ -885,6 +951,19 @@ fn draw_card(
         },
         size::CAPTION,
         color::TEXT_FAINT,
+    );
+    // Delta: lit while the output plays only what this stage changes.
+    let dr = delta_rect(card);
+    if delta {
+        p.rect_filled(dr, CornerRadius::same(radius::CONTROL), color::METER_HOT);
+    }
+    text(
+        p,
+        dr.center(),
+        Align2::CENTER_CENTER,
+        "Δ",
+        size::CAPTION,
+        if delta { color::BG } else { color::TEXT_FAINT },
     );
     if movable {
         // Grip: drag the card to move the module in the chain.

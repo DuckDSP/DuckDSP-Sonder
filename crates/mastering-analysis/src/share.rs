@@ -227,6 +227,8 @@ pub struct MeterFrame {
     /// Gain the level match puts on the chain output, dB (latest value;
     /// 0 or below; 0 when the match is off).
     pub bypass_match_db: f32,
+    /// Listening control asked for ([`mastering_protocol::Listen::encode`]).
+    pub listen: u32,
 }
 
 impl Default for MeterFrame {
@@ -248,6 +250,7 @@ impl Default for MeterFrame {
             dyn_eq_db: [0.0; 4],
             mb_gr_db: [0.0; 4],
             bypass_match_db: 0.0,
+            listen: 0,
         }
     }
 }
@@ -281,6 +284,7 @@ pub struct MeterCells {
     dyn_eq: [AtomicU32; 4],
     mb_gr: [AtomicU32; 4],
     bypass_match: AtomicU32,
+    listen: AtomicU32,
     /// Whether loudness values were ever published (0 bits would read
     /// as 0 LUFS otherwise).
     loudness_valid: AtomicU32,
@@ -312,6 +316,7 @@ impl MeterCells {
         }
         self.bypass_match
             .store(f.bypass_match_db.to_bits(), Ordering::Relaxed);
+        self.listen.store(f.listen, Ordering::Relaxed);
         self.momentary
             .store(f.momentary_lufs.to_bits(), Ordering::Relaxed);
         self.short_term
@@ -354,6 +359,7 @@ impl MeterCells {
                 f32::from_bits(self.mb_gr[i].swap(0, Ordering::Relaxed))
             }),
             bypass_match_db: f32::from_bits(self.bypass_match.load(Ordering::Relaxed)),
+            listen: self.listen.load(Ordering::Relaxed),
             ..MeterFrame::default()
         };
         if self.loudness_valid.load(Ordering::Acquire) != 0 {
@@ -376,9 +382,23 @@ impl MeterCells {
 #[derive(Debug, Default)]
 pub struct CommandCells {
     reset_integrated: AtomicU32,
+    /// Listening control (ADR 0008), [`mastering_protocol::Listen::encode`].
+    /// Not saved: a new instance starts off.
+    listen: AtomicU32,
 }
 
 impl CommandCells {
+    /// UI thread: ask for a listening control.
+    pub fn set_listen(&self, listen: mastering_protocol::Listen) {
+        self.listen.store(listen.encode(), Ordering::Relaxed);
+    }
+
+    /// Either thread: the listening control asked for.
+    #[must_use]
+    pub fn listen(&self) -> mastering_protocol::Listen {
+        mastering_protocol::Listen::decode(self.listen.load(Ordering::Relaxed))
+    }
+
     /// UI thread: ask for the integrated loudness, the loudness range
     /// and the maxima to start over.
     pub fn request_reset_integrated(&self) {

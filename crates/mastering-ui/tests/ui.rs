@@ -2085,3 +2085,25 @@ fn a_modified_user_preset_saves_from_the_header_and_deletes() {
     assert!(!dir.join("Presets/Master.json").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn delta_buttons_toggle_listening_without_touching_the_host() {
+    use mastering_protocol::{ChainModule, Listen, ListenTap};
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.idle(&host, 2);
+    let page = h.st.page;
+    host.clear();
+    // Slot 2 in the default order is the compressor; slot 6 the limiter.
+    h.click(&host, h.st.delta_rect(2).center());
+    assert_eq!(
+        h.st.listen,
+        Listen::Delta(ListenTap::Module(ChainModule::Compressor))
+    );
+    h.click(&host, h.st.delta_rect(6).center());
+    assert_eq!(h.st.listen, Listen::Delta(ListenTap::Limiter));
+    h.click(&host, h.st.delta_rect(6).center());
+    assert_eq!(h.st.listen, Listen::Off);
+    assert!(host.calls().is_empty(), "not a parameter");
+    assert_eq!(h.st.page, page, "the delta button does not open the page");
+}

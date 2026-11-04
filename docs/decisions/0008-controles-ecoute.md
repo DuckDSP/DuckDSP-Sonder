@@ -1,0 +1,24 @@
+# ADR 0008 : contrôles d'écoute (Delta, solo de module, Mono/Swap/Side, Hear)
+
+Statut : **accepté le 2026-11-04** (interfaces fixées par le coordinateur ; Vincent a retenu les idées d'ergonomie le même jour).
+
+## Décisions
+
+- Delta, solo de module, Mono/Swap/Side et Hear sont des **contrôles d'écoute**, pas des paramètres hôte. Ils ne sont pas automatisables, pas sauvegardés dans l'état ni dans les presets, et sont à off à l'ouverture. Ils passent de l'éditeur au thread audio par un atomique `u32` (`mastering_protocol::Listen::encode`, `CommandCells::set_listen`), lu une fois par bloc.
+- Ils agissent sur la sortie réelle, donc aussi sur un bounce s'ils restent actifs. En compensation, une pastille bien visible apparaît dans l'en-tête tant qu'un contrôle est actif, et un clic dessus l'arrête.
+- Delta, solo et Hear sont exclusifs (un seul à la fois). Mono, Swap et Side pourront se combiner avec eux.
+- Ils forment un étage unique en fin de chaîne, après le limiteur, les mesures, le match et le bypass global. Les vumètres, la loudness et les captures MCP lisent toujours le master.
+- **Delta** = entrée du module − sortie du module, alignées en latence. Pour un module de la section (latence nulle), la différence est retardée de la latence de la chaîne. Pour le limiteur, son entrée est retardée de sa lookahead avant la soustraction. Hear = signal sidechain filtré du module (PR à venir).
+- Temps réel : zéro allocation (tampons dimensionnés dans `prepare`). Chaque bascule fait un fondu de sortie de 10 ms, change de prise, attend la latence de la chaîne (le temps que la ligne à retard se remplisse), puis fait un fondu d'entrée de 10 ms. La latence du plugin ne change pas. La bascule tombe en début de bloc : sa position exacte dépend de la taille de bloc, ce qui est acceptable pour une écoute.
+- MCP : `LiveMeters.listening` (par exemple `delta:compressor`) en lecture seule. Aucune commande d'écriture.
+
+## Tests
+
+`crates/mastering-engine/tests/listen.rs` :
+- le Delta d'un étage neutre est sous −90 dBFS ;
+- master + Delta du compresseur = entrée retardée ;
+- les mesures sont identiques avec et sans écoute ;
+- le retour à off rend exactement le master ;
+- une bascule ne produit pas de clic.
+
+`engine_realtime` : aucune allocation. `ui.rs` : les boutons Δ ne touchent pas l'hôte.
