@@ -31,3 +31,21 @@ jobs:
       - run: cargo test --workspace --all-features
         env:
           SONDER_CORPUS_STRICT: 1
+
+  vst3-macos:
+    name: VST3 macOS (build + pluginval)
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-truce --version =6.3.0 --locked
+      - run: cargo truce build --vst3 -p mastering-plugin
+      - name: pluginval
+        run: |
+          curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -q pluginval.zip
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 \
+            --skip-gui-tests --validate-in-process \
+            --validate target/bundles/Sonder.vst3

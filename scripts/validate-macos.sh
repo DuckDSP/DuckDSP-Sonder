@@ -43,6 +43,17 @@ killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
 step auval auval -strict -v aufx Sndr DKDS
 step auval-repeat bash -c 'for i in 1 2; do auval -q -v aufx Sndr DKDS || exit 1; done'
 
+# VST3: same build installed in ~/Library/Audio/Plug-Ins/VST3, then
+# pluginval (Tracktion's open-source validator) when it is installed.
+step build-vst3 cargo truce install --vst3 --user
+PLUGINVAL="/Applications/pluginval.app/Contents/MacOS/pluginval"
+if [ -x "$PLUGINVAL" ]; then
+    step pluginval "$PLUGINVAL" --strictness-level 10 --skip-gui-tests \
+        --validate "$HOME/Library/Audio/Plug-Ins/VST3/Sonder.vst3"
+else
+    echo "== pluginval not installed, VST3 validation skipped"
+fi
+
 grep -E "AU VALIDATION SUCCEEDED|FAILED" "$LOG/auval.log" || true
 echo "Logs: $LOG"
 exit $status
