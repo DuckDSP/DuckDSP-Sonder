@@ -176,28 +176,47 @@ fn switching_has_no_click() {
 }
 
 #[test]
-fn solo_plays_the_chain_up_to_the_module() {
-    // The compressor squashes, but the EQ (first, neutral) is soloed: the
-    // ear gets the input, delayed by the chain latency.
+fn solo_plays_the_module_alone() {
+    use mastering_dsp::{Compressor, StereoProcessor};
+    use mastering_protocol::{CompressorSettings, EqField, ExciterField};
+    // Other modules work too (an EQ boost, the exciter): soloing the
+    // compressor gives the input through a compressor alone, delayed by
+    // the chain latency.
+    let mut s = squashing();
+    s.set(ParamId::EQ_BYPASS, 0.0);
+    s.set(ParamId::eq(0, EqField::Enabled), 1.0);
+    s.set(ParamId::eq(0, EqField::Gain), 6.0);
+    s.set(ParamId::exciter(ExciterField::Bypass), 0.0);
+    s.set(ParamId::exciter(ExciterField::Mix), 100.0);
+    s.set(ParamId::exciter(ExciterField::Drive), 12.0);
     let input = signal(N, 0.5);
-    let mut e = engine(&squashing());
-    let y = render(&mut e, &input, 0, Listen::Solo(ChainModule::Eq));
-    let d = e.latency_samples() as usize;
-    let (l, r) = y.split_at(N);
-    for i in 3 * N / 4..N {
-        assert_eq!(l[i], input.0[i - d]);
-        assert_eq!(r[i], input.1[i - d]);
+    let mut e = engine(&s);
+    let y = render(&mut e, &input, 0, Listen::Solo(ChainModule::Compressor));
+    let mut c = Compressor::new();
+    c.prepare(SR, BLOCK);
+    c.snap(&CompressorSettings::from_state(&s));
+    let (mut l, mut r) = input.clone();
+    for (a, b) in l.chunks_mut(BLOCK).zip(r.chunks_mut(BLOCK)) {
+        c.process(a, b);
     }
-    // Soloing the last module of the section is the master (the limiter
-    // idles at this level).
-    let master = render(&mut engine(&squashing()), &input, usize::MAX, Listen::Off);
-    let last = mastering_protocol::chain_order(&squashing())[5];
-    let solo = render(&mut engine(&squashing()), &input, 0, Listen::Solo(last));
-    let worst = tail(&solo, N)
-        .iter()
-        .zip(tail(&master, N))
-        .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+    let d = e.latency_samples() as usize;
+    let (yl, yr) = y.split_at(N);
+    let mut worst = 0.0f32;
+    for i in 3 * N / 4..N {
+        worst = worst
+            .max((yl[i] - l[i - d]).abs())
+            .max((yr[i] - r[i - d]).abs());
+    }
     assert!(worst < 1e-6, "{worst}");
+    // A neutral module alone is the input.
+    let y = render(
+        &mut engine(&s),
+        &input,
+        0,
+        Listen::Solo(ChainModule::Imager),
+    );
+    let (yl, _) = y.split_at(N);
+    assert_eq!(yl[3 * N / 4..], input.0[3 * N / 4 - d..N - d]);
 }
 
 fn render_monitor(

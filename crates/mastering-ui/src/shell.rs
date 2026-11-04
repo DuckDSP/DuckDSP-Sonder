@@ -802,7 +802,7 @@ fn chain(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st: 
             let sr = solo_rect(card);
             st.solo_rects[slot] = sr;
             ui.interact(sr, id.with("solo"), Sense::click())
-                .on_hover_text("Solo : écouter la chaîne jusqu'à ce module")
+                .on_hover_text("Solo : écouter ce module seul")
                 .clicked()
         } else {
             false
@@ -1020,8 +1020,8 @@ fn listen_label(st: &UiState) -> Option<(String, &'static str)> {
         )),
         Listen::Solo(m) => Some((
             format!("S {}", Page::of_module(m).name()),
-            "Solo : vous entendez la chaîne jusqu'à ce module, sans les suivants \
-             ni le limiteur. La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
+            "Solo : vous entendez l'entrée passée par ce module seul, sans les \
+             autres ni le limiteur. La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
         )),
         Listen::Sidechain => Some((
             "HEAR SC".to_owned(),
