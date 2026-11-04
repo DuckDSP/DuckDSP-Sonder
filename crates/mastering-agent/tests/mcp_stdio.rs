@@ -271,7 +271,13 @@ fn a_generic_client_runs_a_whole_session() {
         .collect();
     let mut sorted = names.clone();
     sorted.sort_unstable();
-    assert_eq!(sorted, TOOLS, "the tool list of ADR 0005 §4.4");
+    // Mode B (live_*) needs Unix sockets: absent elsewhere.
+    let expected: Vec<&str> = TOOLS
+        .iter()
+        .copied()
+        .filter(|t| cfg!(unix) || !t.starts_with("live_"))
+        .collect();
+    assert_eq!(sorted, expected, "the tool list of ADR 0005 §4.4");
     for t in tools["tools"].as_array().unwrap() {
         assert_eq!(t["inputSchema"]["type"], "object", "{t}");
         assert!(
