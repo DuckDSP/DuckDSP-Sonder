@@ -943,6 +943,10 @@ impl Engine {
                 self.tap_r[..n].copy_from_slice(right);
                 self.lim_in_delay
                     .process(&mut self.tap_l[..n], &mut self.tap_r[..n]);
+                // What the limiting removes, not the drive's level change.
+                #[allow(clippy::cast_possible_truncation)]
+                let g = self.limiter.static_gain() as f32;
+                scale(&mut self.tap_l[..n], &mut self.tap_r[..n], g);
             }
             Listen::Off => {}
         }
@@ -990,6 +994,16 @@ impl Engine {
                 self.tap_r[span.clone()].copy_from_slice(right);
             }
             if tapped == Some(m) {
+                if m == ChainModule::Compressor {
+                    // What the compression removes, makeup compensated.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let g = self.comp.static_gain() as f32;
+                    scale(
+                        &mut self.tap_l[span.clone()],
+                        &mut self.tap_r[span.clone()],
+                        g,
+                    );
+                }
                 subtract(
                     &mut self.tap_l[span.clone()],
                     &mut self.tap_r[span.clone()],
@@ -1018,6 +1032,14 @@ impl Engine {
             let f = self.order_fade.next_value() as f32;
             *l *= f;
             *r *= f;
+        }
+    }
+}
+
+fn scale(l: &mut [f32], r: &mut [f32], g: f32) {
+    if g != 1.0 {
+        for x in l.iter_mut().chain(r.iter_mut()) {
+            *x *= g;
         }
     }
 }

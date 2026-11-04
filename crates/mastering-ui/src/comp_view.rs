@@ -383,7 +383,9 @@ fn controls_row(
         color::TEXT,
     );
     // Hear: what the detector hears (ADR 0008), not a parameter.
-    let hr = Rect::from_min_size(pos2(x + w - 52.0, row.top() + 9.0), vec2(52.0, 22.0));
+    // Hear sits on the frequency row, apart from the On/Off switch.
+    let hear_w = 56.0;
+    let hr = Rect::from_min_size(pos2(x + w - hear_w, row.top() + 74.0), vec2(hear_w, 28.0));
     st.comp_hear = hr;
     let hearing = st.listen == mastering_protocol::Listen::Sidechain;
     let hear = ui
@@ -415,7 +417,7 @@ fn controls_row(
         s.sc_hpf_on,
         accent,
     );
-    let fr = Rect::from_min_size(pos2(x, row.top() + 74.0), vec2(w, 28.0));
+    let fr = Rect::from_min_size(pos2(x, row.top() + 74.0), vec2(w - hear_w - space::S, 28.0));
     controls::value_box(
         ui,
         p,

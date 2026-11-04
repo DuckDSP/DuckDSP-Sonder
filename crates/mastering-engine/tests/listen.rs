@@ -313,3 +313,52 @@ fn hear_plays_the_compressor_sidechain() {
     assert!(p < 0.05 && p > 0.0, "{p}");
     assert_eq!(e.take_meters().listen, Listen::Sidechain.encode());
 }
+
+#[test]
+fn delta_compensates_drive_and_makeup() {
+    use mastering_protocol::LimiterField;
+    // Limiter driven +6 dB, the signal staying under the ceiling: no
+    // reduction, so nothing to hear (not the 6 dB level change).
+    let input = signal(N, 0.2);
+    let mut s = EngineState::default();
+    s.set(ParamId::limiter(LimiterField::Bypass), 0.0);
+    s.set(ParamId::limiter(LimiterField::Input), 6.0);
+    let y = render(
+        &mut engine(&s),
+        &input,
+        0,
+        Listen::Delta(ListenTap::Limiter),
+    );
+    assert!(
+        peak(&tail(&y, N)) < SILENT,
+        "limiter: {}",
+        peak(&tail(&y, N))
+    );
+    // Compressor with +6 dB makeup and a threshold above the signal.
+    let mut s = EngineState::default();
+    for (f, v) in [
+        (CompField::Bypass, 0.0),
+        (CompField::Threshold, 0.0),
+        (CompField::Makeup, 6.0),
+    ] {
+        s.set(ParamId::comp(f), v);
+    }
+    let y = render(
+        &mut engine(&s),
+        &input,
+        0,
+        Listen::Delta(ListenTap::Module(ChainModule::Compressor)),
+    );
+    assert!(
+        peak(&tail(&y, N)) < SILENT,
+        "compressor: {}",
+        peak(&tail(&y, N))
+    );
+    // Driven into the ceiling, the limiter's delta is what it takes off.
+    let loud = signal(N, 0.9);
+    let mut s = EngineState::default();
+    s.set(ParamId::limiter(LimiterField::Bypass), 0.0);
+    s.set(ParamId::limiter(LimiterField::Input), 6.0);
+    let y = render(&mut engine(&s), &loud, 0, Listen::Delta(ListenTap::Limiter));
+    assert!(peak(&tail(&y, N)) > 0.1);
+}

@@ -13,8 +13,8 @@ use mastering_protocol::{
 
 use crate::mock::MockLayout;
 use crate::paint::{
-    METER_FLOOR, chevron, editor_title, glow, meter_bar, panel, pill, rounded, spaced, text, value,
-    y_of,
+    METER_FLOOR, chevron, editor_title_rect, glow, meter_bar, panel, pill, rounded, spaced, text,
+    value, y_of,
 };
 use crate::panels::format_level;
 use crate::theme::{color, radius, size, space};
@@ -143,54 +143,7 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
         );
     }
 
-    // Listening on (ADR 0008): always in sight, since the output (and a
-    // bounce) is not the master. A click turns it off.
-    let mut left_of = match_r.left();
-    let listening = match st.listen {
-        Listen::Delta(tap) => Some((
-            format!("Δ {}", tap_page(tap).name()),
-            "Écoute delta : vous n'entendez que ce que ce module change. \
-             La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
-        )),
-        Listen::Solo(m) => Some((
-            format!("S {}", Page::of_module(m).name()),
-            "Solo : vous entendez la chaîne jusqu'à ce module, sans les suivants \
-             ni le limiteur. La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
-        )),
-        Listen::Sidechain => Some((
-            "HEAR SC".to_owned(),
-            "Écoute du sidechain du compresseur : ce que son détecteur entend. \
-             La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
-        )),
-        Listen::Off => None,
-    };
-    // Mono / Side / Swap add to the pill (or make it on their own).
-    let listening = match (listening, st.monitor.describe()) {
-        (l, None) => l,
-        (None, Some(m)) => Some((
-            m.to_uppercase(),
-            "Écoute modifiée (mono, side ou swap) : la sortie (et un bounce) \
-             n'est pas le master stéréo. Clic = arrêter.",
-        )),
-        (Some((l, h)), Some(m)) => Some((format!("{l} · {}", m.to_uppercase()), h)),
-    };
-    if let Some((label, hint)) = listening {
-        let w = if st.listen.is_active() && st.monitor.is_active() {
-            140.0
-        } else {
-            96.0
-        };
-        let lr = Rect::from_min_size(pos2(left_of - space::S - w, y - h / 2.0), vec2(w, h));
-        let resp = ui
-            .interact(lr, ui.id().with("sonder-listen"), Sense::click())
-            .on_hover_text(hint);
-        pill(p, lr, &label, true, color::METER_HOT);
-        if resp.clicked() {
-            st.listen = Listen::Off;
-            st.monitor = mastering_protocol::Monitor::default();
-        }
-        left_of = lr.left();
-    }
+    let left_of = match_r.left();
 
     // AI and reference panels (ADR 0007 É7, É8), set apart from the
     // global controls.
@@ -1057,6 +1010,65 @@ fn draw_card(
 
 // --- Editor area ------------------------------------------------------------
 
+/// Label and hint of the listening pill, when a listening control is on.
+fn listen_label(st: &UiState) -> Option<(String, &'static str)> {
+    let listening = match st.listen {
+        Listen::Delta(tap) => Some((
+            format!("Δ {}", tap_page(tap).name()),
+            "Écoute delta : vous n'entendez que ce que ce module enlève ou ajoute. \
+             La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
+        )),
+        Listen::Solo(m) => Some((
+            format!("S {}", Page::of_module(m).name()),
+            "Solo : vous entendez la chaîne jusqu'à ce module, sans les suivants \
+             ni le limiteur. La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
+        )),
+        Listen::Sidechain => Some((
+            "HEAR SC".to_owned(),
+            "Écoute du sidechain du compresseur : ce que son détecteur entend. \
+             La sortie (et un bounce) n'est pas le master. Clic = arrêter.",
+        )),
+        Listen::Off => None,
+    };
+    // Mono / Side / Swap add to the pill (or make it on their own).
+    match (listening, st.monitor.describe()) {
+        (l, None) => l,
+        (None, Some(m)) => Some((
+            m.to_uppercase(),
+            "Écoute modifiée (mono, side ou swap) : la sortie (et un bounce) \
+             n'est pas le master stéréo. Clic = arrêter.",
+        )),
+        (Some((l, h)), Some(m)) => Some((format!("{l} · {}", m.to_uppercase()), h)),
+    }
+}
+
+/// Listening pill (ADR 0008) after the editor title: always in sight,
+/// since the output (and a bounce) is not the master. A click stops it.
+fn listen_pill(ui: &mut egui::Ui, p: &Painter, title: Rect, st: &mut UiState) {
+    let Some((label, hint)) = listen_label(st) else {
+        st.listen_pill = Rect::NOTHING;
+        return;
+    };
+    let w = if st.listen.is_active() && st.monitor.is_active() {
+        140.0
+    } else {
+        96.0
+    };
+    let lr = Rect::from_min_size(
+        pos2(title.right() + space::L, title.center().y - 13.0),
+        vec2(w, 26.0),
+    );
+    st.listen_pill = lr;
+    let resp = ui
+        .interact(lr, ui.id().with("sonder-listen"), Sense::click())
+        .on_hover_text(hint);
+    pill(p, lr, &label, true, color::METER_HOT);
+    if resp.clicked() {
+        st.listen = Listen::Off;
+        st.monitor = mastering_protocol::Monitor::default();
+    }
+}
+
 fn editor(
     ui: &mut egui::Ui,
     p: &Painter,
@@ -1073,7 +1085,9 @@ fn editor(
         crate::ref_view::page(ui, p, r, analysis, st);
         return;
     }
-    let title_y = editor_title(p, r, st.page.title(), st.page.accent());
+    let title = editor_title_rect(p, r, st.page.title(), st.page.accent());
+    listen_pill(ui, p, title, st);
+    let title_y = title.center().y;
     let body = Rect::from_min_max(
         pos2(r.left() + space::L, title_y + 24.0),
         pos2(r.right() - space::L, r.bottom() - space::L),

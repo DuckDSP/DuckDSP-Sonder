@@ -251,6 +251,20 @@ impl Compressor {
     /// dB (0 when bypassed).
     #[must_use]
     pub fn gain_reduction_db(&self) -> f32 {
+        self.gr_db()
+    }
+
+    /// Static gain of the compressor with no reduction (makeup, through
+    /// the parallel mix and the bypass fade), for a delta that plays only
+    /// what the compression removes (ADR 0008). Current value of the ramps.
+    #[must_use]
+    pub fn static_gain(&self) -> f64 {
+        let k = self.wet.current() * self.mix.current();
+        let makeup = 10f64.dpowf(self.makeup.current() / 20.0);
+        1.0 + k * (makeup - 1.0)
+    }
+
+    fn gr_db(&self) -> f32 {
         #[allow(clippy::cast_possible_truncation)]
         let g = self.gr_max as f32;
         g

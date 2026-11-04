@@ -176,6 +176,8 @@ pub struct UiState {
     pub listen: mastering_protocol::Listen,
     /// Hear button of the compressor's sidechain, last frame.
     pub(crate) comp_hear: egui::Rect,
+    /// Listening pill after the editor title, last frame.
+    pub(crate) listen_pill: egui::Rect,
     /// Channel matrix of the ear (ADR 0008), like `listen`. Off on open.
     pub monitor: mastering_protocol::Monitor,
     /// Mono, Side, Swap buttons, last frame.
@@ -353,6 +355,12 @@ impl UiState {
         self.comp_hear
     }
 
+    /// Listening pill (stops every listening control), last frame.
+    #[must_use]
+    pub fn listen_pill_rect(&self) -> egui::Rect {
+        self.listen_pill
+    }
+
     pub fn take_meter_reset(&mut self) -> bool {
         std::mem::take(&mut self.meter_reset)
     }
@@ -457,6 +465,7 @@ impl Default for UiState {
             meter_reset: false,
             listen: mastering_protocol::Listen::Off,
             comp_hear: egui::Rect::NOTHING,
+            listen_pill: egui::Rect::NOTHING,
             monitor: mastering_protocol::Monitor::default(),
             monitor_rects: [egui::Rect::NOTHING; 3],
             delta_rects: [egui::Rect::NOTHING; shell::CARD_COUNT],
