@@ -125,6 +125,12 @@ défaut) ajoute un dither TPDF tout à la fin, après le plafond du limiteur ;
 jamais en bypass global. Un export entier (16 ou 24 bits) dithere une seule
 fois lui-même et ignore celui du plugin ; un export float le garde.
 
+Compresseur : `comp.auto_gain` ajoute à la makeup la moitié de la
+réduction statique à 0 dBFS (calculée d'après seuil, ratio et knee, pas
+d'après le signal) ; `comp.adaptive_release` ralentit la release jusqu'à
+4 fois quand la réduction dure. Les deux sont désactivés par défaut. Le
+bouton Learn de l'interface ne fait que proposer un seuil à l'utilisateur.
+
 ### Analyse complète (`analyze_audio`, `live_analyze`, `measure_render`)
 
 - Loudness BS.1770 : intégrée, court terme, LRA.
