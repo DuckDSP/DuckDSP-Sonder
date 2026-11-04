@@ -357,14 +357,17 @@ pub(crate) const METER_FLOOR: f32 = -60.0;
 
 /// Vertical level bar, `METER_FLOOR`..0 dBFS, with a peak-hold tick.
 /// Colours are anchored to the dBFS scale, as in Knock: neutral under
-/// −6 dBFS, amber from −6 to 0, red (hold tick) at 0 dBFS and above.
-pub(crate) fn meter_bar(p: &Painter, r: Rect, db: f32, hold: f32) {
+/// −6 dBFS, amber from −6 to `red_at`, red from `red_at` (0 dBFS, or the
+/// limiter's ceiling on the output meters).
+pub(crate) fn meter_bar(p: &Painter, r: Rect, db: f32, hold: f32, red_at: f32) {
+    let hot_from = (-6.0_f32).min(red_at);
     rounded(p, r, 3, color::WELL, color::BORDER);
     let inner = r.shrink(1.0);
     let y = |db: f32| y_of(inner, db, METER_FLOOR, 0.0);
     let zones = [
-        (METER_FLOOR, -6.0, color::METER_OK),
-        (-6.0, 0.0, color::METER_HOT),
+        (METER_FLOOR, hot_from, color::METER_OK),
+        (hot_from, red_at, color::METER_HOT),
+        (red_at, 0.0, color::METER_OVER),
     ];
     for (lo, hi, c) in zones {
         if db <= lo {
@@ -377,9 +380,9 @@ pub(crate) fn meter_bar(p: &Painter, r: Rect, db: f32, hold: f32) {
         p.rect_filled(seg, 0.0, c);
     }
     let hy = y(hold);
-    let hc = if hold >= 0.0 {
+    let hc = if hold >= red_at {
         color::METER_OVER
-    } else if hold > -6.0 {
+    } else if hold > hot_from {
         color::METER_HOT
     } else {
         color::METER_OK
