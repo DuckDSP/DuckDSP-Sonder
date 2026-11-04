@@ -250,6 +250,9 @@ pub mod ids {
     pub const TRIM_BASE: u32 = 11;
     /// `output.dither` (schema 6).
     pub const DITHER: u32 = 17;
+    /// Compressor adaptive release and auto gain (schema 6).
+    pub const COMP_ADAPTIVE_RELEASE: u32 = 18;
+    pub const COMP_AUTO_GAIN: u32 = 19;
     pub const COMP_BASE: u32 = 2000;
     pub const LIMITER_BASE: u32 = 3000;
     pub const EQ_BYPASS: u32 = 100;
@@ -416,6 +419,32 @@ pub const DITHER: ParamSpec = ParamSpec {
     description: "TPDF dither (fixed seed, white) and quantization to 16 or 24 bits, the very last stage after the limiter and the output gain, for when Sonder is last before a fixed-point bounce. Off by default; not applied while the global bypass is on. An offline integer export dithers once, itself, whatever this setting.",
 };
 
+pub const COMP_ADAPTIVE_RELEASE: ParamSpec = ParamSpec {
+    key: "comp.adaptive_release",
+    host_id: ids::COMP_ADAPTIVE_RELEASE,
+    name: "Comp Adaptive Release",
+    module: ModuleId::Compressor,
+    unit: Unit::None,
+    kind: ParamKind::Bool { default: false },
+    smoothing_ms: 0.0,
+    automatable: true,
+    since: 6,
+    description: "Program-dependent release: short peaks recover at the release time, sustained gain reduction recovers up to 4 times slower, which avoids pumping. Off by default.",
+};
+
+pub const COMP_AUTO_GAIN: ParamSpec = ParamSpec {
+    key: "comp.auto_gain",
+    host_id: ids::COMP_AUTO_GAIN,
+    name: "Comp Auto Gain",
+    module: ModuleId::Compressor,
+    unit: Unit::None,
+    kind: ParamKind::Bool { default: false },
+    smoothing_ms: 0.0,
+    automatable: true,
+    since: 6,
+    description: "Automatic makeup added to the makeup gain: half the static gain reduction at 0 dBFS, from threshold, ratio and knee only (never from the signal), so the level does not move by itself. Off by default.",
+};
+
 pub const EQ_BYPASS: ParamSpec = ParamSpec {
     key: "eq.bypass",
     host_id: ids::EQ_BYPASS,
@@ -453,7 +482,9 @@ const BYPASS_MATCH_INDEX: usize = EXCITER_FIRST + EXCITER_PARAMS;
 /// Schema 6: module trims, then the dither.
 const TRIM_FIRST: usize = BYPASS_MATCH_INDEX + 1;
 const DITHER_INDEX: usize = TRIM_FIRST + CHAIN_SLOTS;
-pub const PARAM_COUNT: usize = DITHER_INDEX + 1;
+const COMP_ADAPTIVE_INDEX: usize = DITHER_INDEX + 1;
+const COMP_AUTO_GAIN_INDEX: usize = COMP_ADAPTIVE_INDEX + 1;
+pub const PARAM_COUNT: usize = COMP_AUTO_GAIN_INDEX + 1;
 
 const fn build_all() -> [ParamSpec; PARAM_COUNT] {
     let mut out = [OUTPUT_GAIN; PARAM_COUNT];
@@ -527,6 +558,8 @@ const fn build_all() -> [ParamSpec; PARAM_COUNT] {
         n += 1;
     }
     out[DITHER_INDEX] = DITHER;
+    out[COMP_ADAPTIVE_INDEX] = COMP_ADAPTIVE_RELEASE;
+    out[COMP_AUTO_GAIN_INDEX] = COMP_AUTO_GAIN;
     out
 }
 
@@ -546,6 +579,8 @@ impl ParamId {
     #[allow(clippy::cast_possible_truncation)]
     pub const GLOBAL_BYPASS_MATCH: Self = Self(BYPASS_MATCH_INDEX as u16);
     pub const DITHER: Self = Self(DITHER_INDEX as u16);
+    pub const COMP_ADAPTIVE_RELEASE: Self = Self(COMP_ADAPTIVE_INDEX as u16);
+    pub const COMP_AUTO_GAIN: Self = Self(COMP_AUTO_GAIN_INDEX as u16);
 
     /// Output trim of section module `m` (schema 6).
     #[must_use]

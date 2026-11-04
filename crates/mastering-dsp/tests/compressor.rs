@@ -21,6 +21,8 @@ fn settings() -> CompressorSettings {
         sc_hpf_on: false,
         sc_hpf_hz: 100.0,
         mix: 1.0,
+        adaptive_release: false,
+        auto_gain: false,
     }
 }
 
@@ -353,4 +355,52 @@ fn envelope_decays_to_exact_zero() {
     let silence = vec![0.0f32; 48_000 * 3];
     let _ = run(&mut c, &silence, &silence, 512);
     assert_eq!(c.envelope_db(), [0.0; 2]);
+}
+
+/// Auto gain (ADR 0010): half the static reduction at 0 dBFS, added to
+/// the makeup, independent of the signal.
+#[test]
+fn auto_gain_adds_half_the_reduction_at_0_dbfs() {
+    let s = CompressorSettings {
+        threshold_db: -20.0,
+        ratio: 4.0,
+        makeup_db: 1.0,
+        auto_gain: true,
+        ..settings()
+    };
+    let auto = mastering_dsp::compressor::auto_makeup_db(&s);
+    assert!((auto - 7.5).abs() < 1e-12, "{auto}");
+    // Below the threshold only the makeup shows.
+    let g = settled_gain_db(&s, -40.0);
+    assert!((g - 8.5).abs() < 0.05, "{g}");
+    let off = settled_gain_db(
+        &CompressorSettings {
+            auto_gain: false,
+            ..s
+        },
+        -40.0,
+    );
+    assert!((off - 1.0).abs() < 0.05, "{off}");
+}
+
+/// Adaptive release: after a long reduction the recovery is slower than
+/// after a short one; off, both recover alike.
+#[test]
+fn adaptive_release_slows_after_sustained_reduction() {
+    let recovered_after = |adaptive: bool, burst: usize| {
+        let s = CompressorSettings {
+            release_ms: 50.0,
+            adaptive_release: adaptive,
+            ..settings()
+        };
+        let mut c = comp(&s);
+        let mut x = dc(-2.0, burst);
+        x.extend(dc(-40.0, 4_800));
+        let _ = run(&mut c, &x, &x, 256);
+        c.envelope_db()[0]
+    };
+    let (short, long) = (recovered_after(true, 480), recovered_after(true, 96_000));
+    assert!(long > 2.0 * short, "short {short} long {long}");
+    let (s0, l0) = (recovered_after(false, 480), recovered_after(false, 96_000));
+    assert!((s0 - l0).abs() < 1e-6 * l0.max(1e-9) + 1e-9, "{s0} {l0}");
 }

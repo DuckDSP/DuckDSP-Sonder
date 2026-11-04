@@ -194,3 +194,5 @@ comment = "Dynamic EQ that only acts when it is needed: sibilance around 6.5 kHz
 15 = 0.0  # trim.imager_db
 16 = 0.0  # trim.exciter_db
 17 = 0.0  # output.dither
+18 = 0.0  # comp.adaptive_release
+19 = 0.0  # comp.auto_gain

@@ -27,6 +27,9 @@ pub fn settings(params: &dyn ParamAccess) -> CompressorSettings {
         let id = ParamId::comp(f);
         s.set(id, params.get_plain(id));
     }
+    for id in [ParamId::COMP_ADAPTIVE_RELEASE, ParamId::COMP_AUTO_GAIN] {
+        s.set(id, params.get_plain(id));
+    }
     CompressorSettings::from_state(&s)
 }
 
@@ -105,7 +108,7 @@ pub(crate) fn page(
         Detection::NAMES,
     );
 
-    let controls_h = 128.0;
+    let controls_h = 160.0;
     let area = Rect::from_min_max(
         pos2(r.left() + space::L, ty + 28.0),
         pos2(
@@ -126,7 +129,7 @@ pub(crate) fn page(
         pos2(r.left() + space::L, area.bottom() + space::M),
         r.max - vec2(space::L, space::L),
     );
-    controls_row(ui, p, row, params, st, &s, accent);
+    controls_row(ui, p, row, params, analysis, st, &s, accent);
 }
 
 fn transfer(p: &Painter, r: Rect, s: &CompressorSettings, a: &AnalysisView<'_>, accent: Color32) {
@@ -320,17 +323,118 @@ fn history(p: &Painter, r: Rect, a: &AnalysisView<'_>, accent: Color32) {
     }
 }
 
+/// Learn's threshold (ADR 0010): the level the compressor's input
+/// exceeds 20 % of the time over the history, rounded to 0.5 dB. `None`
+/// without signal. A proposal only: the user applies it.
+#[must_use]
+pub fn learn_threshold(levels: impl Iterator<Item = f32>) -> Option<f64> {
+    let mut v: Vec<f64> = levels
+        .filter(|d| d.is_finite() && *d > LEVEL_LO_DB - 20.0)
+        .map(f64::from)
+        .collect();
+    if v.len() < 8 {
+        return None;
+    }
+    v.sort_by(f64::total_cmp);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let i = ((v.len() - 1) as f64 * 0.8).round() as usize;
+    let spec = ParamId::comp(CompField::Threshold).spec();
+    Some(spec.kind.sanitize((v[i] * 2.0).round() / 2.0))
+}
+
+/// Under Threshold, Release and Makeup: Learn, Adaptive, Auto.
+#[allow(clippy::too_many_arguments)]
+fn extras(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    row: Rect,
+    y: f32,
+    step: f32,
+    params: &dyn ParamAccess,
+    analysis: &AnalysisView<'_>,
+    st: &mut UiState,
+    s: &CompressorSettings,
+    accent: Color32,
+) {
+    let at =
+        |i: f32| Rect::from_center_size(pos2(row.left() + 50.0 + step * i, y), vec2(74.0, 22.0));
+    let (lr, ar, gr) = (at(0.0), at(4.0), at(5.0));
+    st.comp_extra = [lr, ar, gr];
+
+    // Learn: a first click proposes, a second applies.
+    let label = match st.comp_learn {
+        Some(t) => format!("→ {t:.1}"),
+        None => "Learn".to_owned(),
+    };
+    let hint = if st.comp_learn.is_some() {
+        "Clic : appliquer ce seuil. Clic droit : annuler"
+    } else {
+        "Proposer un seuil d'après le signal des dernières secondes (rien n'est appliqué sans un second clic)"
+    };
+    let resp = ui
+        .interact(lr, ui.id().with("sonder-comp-learn"), Sense::click())
+        .on_hover_text(hint);
+    pill(p, lr, &label, st.comp_learn.is_some(), accent);
+    if resp.secondary_clicked() {
+        st.comp_learn = None;
+    } else if resp.clicked() {
+        match st.comp_learn.take() {
+            Some(t) => set_once(params, ParamId::comp(CompField::Threshold), t),
+            None => {
+                st.comp_learn = analysis
+                    .history
+                    .and_then(|h| learn_threshold(h.iter().map(|c| c.input_db)));
+            }
+        }
+    }
+
+    for (r, id, on, name, hint) in [
+        (
+            ar,
+            ParamId::COMP_ADAPTIVE_RELEASE,
+            s.adaptive_release,
+            "Adaptive",
+            "Release adaptative : plus lente quand la réduction dure",
+        ),
+        (
+            gr,
+            ParamId::COMP_AUTO_GAIN,
+            s.auto_gain,
+            "Auto",
+            "Gain automatique : compense la moitié de la réduction à 0 dBFS (seuil, ratio, knee)",
+        ),
+    ] {
+        let resp = ui
+            .interact(
+                r,
+                ui.id().with(("sonder-comp-extra", id.index())),
+                Sense::click(),
+            )
+            .on_hover_text(hint);
+        pill(p, r, name, on, accent);
+        if resp.clicked() {
+            set_once(params, id, if on { 0.0 } else { 1.0 });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn controls_row(
     ui: &mut egui::Ui,
     p: &Painter,
     row: Rect,
     params: &dyn ParamAccess,
+    analysis: &AnalysisView<'_>,
     st: &mut UiState,
     s: &CompressorSettings,
     accent: Color32,
 ) {
     rounded(p, row, radius::PANEL, color::BG, color::BORDER);
-    let cy = row.center().y - 6.0;
+    let cy = row.top() + 58.0;
     let db = |v: f64| format!("{v:.1} dB");
     let ms = |v: f64| {
         if v < 10.0 {
@@ -366,6 +470,7 @@ fn controls_row(
         controls::value_box(ui, p, params, st, id, vb, true, fmt);
     }
     controls::paint_knobs(ui.ctx(), &p.with_clip_rect(row), st);
+    extras(ui, p, row, cy + 76.0, step, params, analysis, st, s, accent);
 
     let x = row.left() + 50.0 + step * 6.0 + 50.0;
     p.line_segment(
@@ -428,4 +533,20 @@ fn controls_row(
         s.sc_hpf_on,
         &|v| crate::scale::format_hz(v),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::learn_threshold;
+
+    #[test]
+    fn learn_proposes_the_80th_percentile() {
+        let levels = (0..100).map(|i| -40.0 + 0.3 * i as f32);
+        // 80th of 100 values: index 79, -40 + 23.7 = -16.3, rounded -16.5.
+        assert_eq!(learn_threshold(levels), Some(-16.5));
+        assert_eq!(
+            learn_threshold(std::iter::repeat_n(f32::NEG_INFINITY, 50)),
+            None
+        );
+    }
 }

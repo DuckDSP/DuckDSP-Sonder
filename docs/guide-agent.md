@@ -114,6 +114,23 @@ proposition). Les mesures, le spectre et `tap: "output"` lisent toujours
 le vrai master, avant Match et avant le bypass : ce que l'utilisateur
 écoute pendant la comparaison ne fausse pas l'analyse.
 
+### Trim par module et dither
+
+Chaque module de la chaîne (hors limiteur) a un trim de sortie de −12 à
++12 dB (0 par défaut, lissé sur 20 ms) : `trim.eq_db`, `trim.dyn_eq_db`,
+`trim.comp_db`, `trim.mb_db`, `trim.imager_db`, `trim.exciter_db`. Le trim
+s'applique aussi à la référence du Delta : un trim seul laisse le Δ
+silencieux. `output.dither` (0 Off, 1 = 16 bits, 2 = 24 bits ; Off par
+défaut) ajoute un dither TPDF tout à la fin, après le plafond du limiteur ;
+jamais en bypass global. Un export entier (16 ou 24 bits) dithere une seule
+fois lui-même et ignore celui du plugin ; un export float le garde.
+
+Compresseur : `comp.auto_gain` ajoute à la makeup la moitié de la
+réduction statique à 0 dBFS (calculée d'après seuil, ratio et knee, pas
+d'après le signal) ; `comp.adaptive_release` ralentit la release jusqu'à
+4 fois quand la réduction dure. Les deux sont désactivés par défaut. Le
+bouton Learn de l'interface ne fait que proposer un seuil à l'utilisateur.
+
 ### Analyse complète (`analyze_audio`, `live_analyze`, `measure_render`)
 
 - Loudness BS.1770 : intégrée, court terme, LRA.
