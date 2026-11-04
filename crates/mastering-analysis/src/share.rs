@@ -229,6 +229,8 @@ pub struct MeterFrame {
     pub bypass_match_db: f32,
     /// Listening control asked for ([`mastering_protocol::Listen::encode`]).
     pub listen: u32,
+    /// Channel matrix of the ear ([`mastering_protocol::Monitor::encode`]).
+    pub monitor: u32,
 }
 
 impl Default for MeterFrame {
@@ -251,6 +253,7 @@ impl Default for MeterFrame {
             mb_gr_db: [0.0; 4],
             bypass_match_db: 0.0,
             listen: 0,
+            monitor: 0,
         }
     }
 }
@@ -285,6 +288,7 @@ pub struct MeterCells {
     mb_gr: [AtomicU32; 4],
     bypass_match: AtomicU32,
     listen: AtomicU32,
+    monitor: AtomicU32,
     /// Whether loudness values were ever published (0 bits would read
     /// as 0 LUFS otherwise).
     loudness_valid: AtomicU32,
@@ -317,6 +321,7 @@ impl MeterCells {
         self.bypass_match
             .store(f.bypass_match_db.to_bits(), Ordering::Relaxed);
         self.listen.store(f.listen, Ordering::Relaxed);
+        self.monitor.store(f.monitor, Ordering::Relaxed);
         self.momentary
             .store(f.momentary_lufs.to_bits(), Ordering::Relaxed);
         self.short_term
@@ -360,6 +365,7 @@ impl MeterCells {
             }),
             bypass_match_db: f32::from_bits(self.bypass_match.load(Ordering::Relaxed)),
             listen: self.listen.load(Ordering::Relaxed),
+            monitor: self.monitor.load(Ordering::Relaxed),
             ..MeterFrame::default()
         };
         if self.loudness_valid.load(Ordering::Acquire) != 0 {
@@ -385,9 +391,22 @@ pub struct CommandCells {
     /// Listening control (ADR 0008), [`mastering_protocol::Listen::encode`].
     /// Not saved: a new instance starts off.
     listen: AtomicU32,
+    /// Channel matrix of the ear, [`mastering_protocol::Monitor::encode`].
+    monitor: AtomicU32,
 }
 
 impl CommandCells {
+    /// UI thread: ask for a channel matrix of the ear.
+    pub fn set_monitor(&self, monitor: mastering_protocol::Monitor) {
+        self.monitor.store(monitor.encode(), Ordering::Relaxed);
+    }
+
+    /// Either thread: the channel matrix asked for.
+    #[must_use]
+    pub fn monitor(&self) -> mastering_protocol::Monitor {
+        mastering_protocol::Monitor::decode(self.monitor.load(Ordering::Relaxed))
+    }
+
     /// UI thread: ask for a listening control.
     pub fn set_listen(&self, listen: mastering_protocol::Listen) {
         self.listen.store(listen.encode(), Ordering::Relaxed);

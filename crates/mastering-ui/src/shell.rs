@@ -7,8 +7,8 @@
 use egui::{Align2, Color32, CornerRadius, Painter, Rect, Sense, Stroke, pos2, vec2};
 use mastering_protocol::{
     CHAIN_SLOTS, ChainModule, CompField, DYN_EQ_BAND_COUNT, DynEqField, ExciterCharacter,
-    ExciterField, ImagerField, LimiterField, Listen, ListenTap, MbBandCount, MbField, ParamId,
-    chain_order,
+    ExciterField, ImagerField, LimiterField, Listen, ListenTap, MbBandCount, MbField, MonitorMode,
+    ParamId, chain_order,
 };
 
 use crate::mock::MockLayout;
@@ -159,8 +159,22 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
         )),
         Listen::Off => None,
     };
+    // Mono / Side / Swap add to the pill (or make it on their own).
+    let listening = match (listening, st.monitor.describe()) {
+        (l, None) => l,
+        (None, Some(m)) => Some((
+            m.to_uppercase(),
+            "Écoute modifiée (mono, side ou swap) : la sortie (et un bounce) \
+             n'est pas le master stéréo. Clic = arrêter.",
+        )),
+        (Some((l, h)), Some(m)) => Some((format!("{l} · {}", m.to_uppercase()), h)),
+    };
     if let Some((label, hint)) = listening {
-        let w = 96.0;
+        let w = if st.listen.is_active() && st.monitor.is_active() {
+            140.0
+        } else {
+            96.0
+        };
         let lr = Rect::from_min_size(pos2(left_of - space::S - w, y - h / 2.0), vec2(w, h));
         let resp = ui
             .interact(lr, ui.id().with("sonder-listen"), Sense::click())
@@ -168,6 +182,7 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
         pill(p, lr, &label, true, color::METER_HOT);
         if resp.clicked() {
             st.listen = Listen::Off;
+            st.monitor = mastering_protocol::Monitor::default();
         }
         left_of = lr.left();
     }
@@ -970,8 +985,17 @@ fn draw_card(
             color::TEXT_DIM
         },
     );
+    // The subtitle stops before the S and Δ buttons.
+    let stop = if movable {
+        solo_rect(card)
+    } else {
+        delta_rect(card)
+    }
+    .left()
+        - 3.0;
+    let clipped = p.with_clip_rect(Rect::from_min_max(card.min, pos2(stop, card.bottom())));
     value(
-        p,
+        &clipped,
         pos2(card.left() + 11.0, y + 11.0),
         Align2::LEFT_CENTER,
         &if on {
@@ -1296,6 +1320,73 @@ fn meters(
             size::CAPTION,
             color::METER_OVER,
         );
+    }
+    monitor_row(ui, p, r, st);
+}
+
+/// Monitor buttons of the levels panel, bottom: Mono, Side, Swap.
+#[must_use]
+pub fn monitor_rects(panel: Rect) -> [Rect; 3] {
+    let x0 = panel.left() + space::L;
+    let x1 = panel.right() - space::L;
+    let h = 24.0;
+    let y = panel.bottom() - space::L - h;
+    let w = (x1 - x0 - 2.0 * space::S) / 3.0;
+    std::array::from_fn(|i| {
+        #[allow(clippy::cast_precision_loss)]
+        let x = x0 + i as f32 * (w + space::S);
+        Rect::from_min_size(pos2(x, y), vec2(w, h))
+    })
+}
+
+/// Ear checks (ADR 0008): not parameters, the meters stay stereo. Mono
+/// and Side exclude each other; Swap combines with stereo only.
+fn monitor_row(ui: &mut egui::Ui, p: &Painter, r: Rect, st: &mut UiState) {
+    let rects = monitor_rects(r);
+    st.monitor_rects = rects;
+    let mon = st.monitor;
+    let items = [
+        (
+            "Mono",
+            mon.mode == MonitorMode::Mono,
+            "Écouter en mono (L+R)/2 : compatibilité mono. Les vumètres restent en stéréo.",
+        ),
+        (
+            "Side",
+            mon.mode == MonitorMode::Side,
+            "Écouter le side seul (L−R)/2 : ce que la largeur ajoute.",
+        ),
+        (
+            "Swap",
+            mon.swap,
+            "Échanger gauche et droite : vérifier l'équilibre.",
+        ),
+    ];
+    for (i, (rect, (label, on, hint))) in rects.iter().zip(items).enumerate() {
+        let resp = ui
+            .interact(*rect, ui.id().with(("sonder-monitor", i)), Sense::click())
+            .on_hover_text(hint);
+        pill(p, *rect, label, on, color::METER_HOT);
+        if resp.clicked() {
+            let m = &mut st.monitor;
+            match i {
+                0 => {
+                    m.mode = if on {
+                        MonitorMode::Stereo
+                    } else {
+                        MonitorMode::Mono
+                    }
+                }
+                1 => {
+                    m.mode = if on {
+                        MonitorMode::Stereo
+                    } else {
+                        MonitorMode::Side
+                    }
+                }
+                _ => m.swap = !m.swap,
+            }
+        }
     }
 }
 

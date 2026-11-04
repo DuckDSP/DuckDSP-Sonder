@@ -899,6 +899,9 @@ mod server {
             bypass_match_db: f64::from(m.bypass_match_db),
             captured_seconds,
             listening: mastering_protocol::Listen::decode(m.listen).describe(),
+            monitor: mastering_protocol::Monitor::decode(m.monitor)
+                .describe()
+                .map(str::to_owned),
         }
     }
 

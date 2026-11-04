@@ -286,6 +286,10 @@ pub struct LiveMeters {
     /// (meters and captures still read the master).
     #[serde(default)]
     pub listening: Option<String>,
+    /// Channel matrix of the ear (ADR 0008): `mono`, `side` or `swap`;
+    /// `None` in stereo. Read only. Meters and captures stay stereo.
+    #[serde(default)]
+    pub monitor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

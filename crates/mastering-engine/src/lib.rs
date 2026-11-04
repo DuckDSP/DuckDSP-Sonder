@@ -55,8 +55,8 @@ use mastering_dsp::{
 use mastering_protocol::{
     CHAIN_SLOTS, ChainModule, CompressorSettings, DYN_EQ_BAND_COUNT, DynEqBand, EQ_BAND_COUNT,
     EngineState, EqBand, ExciterSettings, GLOBAL_BYPASS, GLOBAL_BYPASS_MATCH, ImagerSettings,
-    LimiterField, LimiterSettings, Listen, ListenTap, ModuleId, MultibandSettings, ParamId,
-    TpOversampling, chain_order, ids,
+    LimiterField, LimiterSettings, Listen, ListenTap, ModuleId, Monitor, MultibandSettings,
+    ParamId, TpOversampling, chain_order, ids,
 };
 
 /// Order of the reorderable section.
@@ -127,6 +127,12 @@ pub struct Engine {
     tap_delay: DelayLine,
     /// Delays the limiter's input by its lookahead, for its delta.
     lim_in_delay: DelayLine,
+    /// Channel matrix of the ear (mono, side, swap): asked for, and the
+    /// crossfade from the previous matrix (0) to the current one (1).
+    monitor: Monitor,
+    monitor_from: [f32; 4],
+    monitor_to: [f32; 4],
+    monitor_mix: LinearSmoother,
 }
 
 /// Input and output meters. Peaks are maxima since the last
@@ -245,6 +251,7 @@ impl Meters {
             mb_gr_db: self.mb_gr_db,
             bypass_match_db: 0.0,
             listen: 0,
+            monitor: 0,
         };
         self.in_peak = [0.0; 2];
         self.out_peak = [0.0; 2];
@@ -444,6 +451,10 @@ impl Engine {
             tap_r: Vec::new(),
             tap_delay: DelayLine::default(),
             lim_in_delay: DelayLine::default(),
+            monitor: Monitor::default(),
+            monitor_from: Monitor::default().matrix(),
+            monitor_to: Monitor::default().matrix(),
+            monitor_mix: LinearSmoother::new(1.0),
         };
         e.prepare(DEFAULT_SAMPLE_RATE, DEFAULT_MAX_BLOCK);
         let s = e.current;
@@ -486,6 +497,7 @@ impl Engine {
         self.lim_in_delay
             .resize(self.limiter.latency_samples() as usize);
         self.listen_mix.set_ramp(sample_rate, LISTEN_FADE_MS);
+        self.monitor_mix.set_ramp(sample_rate, LISTEN_FADE_MS);
         self.order_fade.set_ramp(sample_rate, ORDER_FADE_MS);
         self.wet.set_ramp(sample_rate, GLOBAL_BYPASS.smoothing_ms);
         self.match_mix
@@ -523,6 +535,32 @@ impl Engine {
             .snap(if self.listen.is_active() { 1.0 } else { 0.0 });
         self.tap_delay.fill(0.0, 0.0);
         self.lim_in_delay.fill(0.0, 0.0);
+        self.monitor_from = self.monitor_to;
+        self.monitor_mix.snap(1.0);
+    }
+
+    /// Ask for a channel matrix of the ear (not a parameter, not saved).
+    /// Real-time safe; crossfades over 10 ms.
+    pub fn set_monitor(&mut self, monitor: Monitor) {
+        if monitor == self.monitor {
+            return;
+        }
+        self.monitor = monitor;
+        // From wherever the running crossfade is.
+        #[allow(clippy::cast_possible_truncation)]
+        let k = self.monitor_mix.current() as f32;
+        for (f, t) in self.monitor_from.iter_mut().zip(self.monitor_to) {
+            *f += k * (t - *f);
+        }
+        self.monitor_to = monitor.matrix();
+        self.monitor_mix.snap(0.0);
+        self.monitor_mix.set_target(1.0);
+    }
+
+    /// The channel matrix asked for.
+    #[must_use]
+    pub fn monitor(&self) -> Monitor {
+        self.monitor
     }
 
     /// Ask for a listening control (not a parameter, not saved). Real-time
@@ -554,6 +592,7 @@ impl Engine {
         MeterFrame {
             bypass_match_db,
             listen: self.listen_want.encode(),
+            monitor: self.monitor.encode(),
             ..self.meters.take()
         }
     }
@@ -794,6 +833,29 @@ impl Engine {
             }
         }
         self.listen_stage(left, right);
+        self.monitor_stage(left, right);
+    }
+
+    /// Very last: the channel matrix of the ear.
+    fn monitor_stage(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let settled = !self.monitor_mix.is_ramping();
+        if settled && !self.monitor.is_active() {
+            return;
+        }
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let m = if settled {
+                self.monitor_to
+            } else {
+                #[allow(clippy::cast_possible_truncation)]
+                let k = self.monitor_mix.next_value() as f32;
+                std::array::from_fn(|j| {
+                    self.monitor_from[j] + k * (self.monitor_to[j] - self.monitor_from[j])
+                })
+            };
+            let (x, y) = (*l, *r);
+            *l = m[0] * x + m[1] * y;
+            *r = m[2] * x + m[3] * y;
+        }
     }
 
     /// Last stage: the listening signal instead of (or faded with) the output.

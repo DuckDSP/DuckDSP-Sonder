@@ -149,6 +149,7 @@ impl PluginLogic for Sonder {
         }
         // Listening control (ADR 0008): not a parameter, one load per block.
         state.engine.set_listen(analysis.commands.listen());
+        state.engine.set_monitor(analysis.commands.monitor());
         let total = buffer.num_samples();
         // One load per block: the rings are fed only while an editor draws.
         let feed = state.feed.should_feed(analysis, total, state.sample_rate);
