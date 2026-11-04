@@ -947,6 +947,9 @@ fn editor(
 
 // --- Meter column -----------------------------------------------------------
 
+/// How far over the ceiling the output peak must go to turn red, dB.
+const CEILING_MARGIN_DB: f32 = 0.1;
+
 fn meters(
     ui: &mut egui::Ui,
     p: &Painter,
@@ -975,11 +978,13 @@ fn meters(
     let in_x = x0 + 18.0;
     let out_x = x1 - 18.0 - 2.0 * bw - 4.0;
     let scale_x = (in_x + 2.0 * bw + 4.0 + out_x) / 2.0;
-    // Output turns red at the limiter's ceiling when the limiter is on,
+    // Output turns red 0.1 dB over the limiter's ceiling when the
+    // limiter is on (so a limiter working at its ceiling stays amber),
     // at 0 dBFS otherwise; the input always at 0 dBFS.
     #[allow(clippy::cast_possible_truncation)]
     let out_red = if params.get_plain(Page::Limiter.bypass()) < 0.5 {
-        (params.get_plain(ParamId::limiter(LimiterField::Ceiling)) as f32).min(0.0)
+        (params.get_plain(ParamId::limiter(LimiterField::Ceiling)) as f32 + CEILING_MARGIN_DB)
+            .min(0.0)
     } else {
         0.0
     };
