@@ -75,6 +75,11 @@ pub struct MultibandDynamics {
     /// Band signals of the current chunk, sized in `prepare`.
     band_l: [Vec<f32>; MB_BANDS],
     band_r: [Vec<f32>; MB_BANDS],
+    /// Delta reference: the bands before compression, at the static gain
+    /// of their compressor (sized in `prepare`, used only by
+    /// [`MultibandDynamics::process_with_reference`]).
+    ref_l: [Vec<f32>; MB_BANDS],
+    ref_r: [Vec<f32>; MB_BANDS],
 }
 
 impl Default for MultibandDynamics {
@@ -102,6 +107,8 @@ impl MultibandDynamics {
             asleep: s.bypass,
             band_l: Default::default(),
             band_r: Default::default(),
+            ref_l: Default::default(),
+            ref_r: Default::default(),
         };
         m.prepare(48_000.0, 1024);
         m.snap(&s);
@@ -236,9 +243,80 @@ impl MultibandDynamics {
         self.asleep = true;
     }
 
+    /// Like [`StereoProcessor::process`], and writes into `ref_l`/`ref_r`
+    /// the neutral counterpart of the output for the Delta (ADR 0008):
+    /// the same split and sum (the same all-pass), solo and bypass, each
+    /// band at the static gain of its compressor (makeup) but without its
+    /// compression. With every band neutral, output and reference are
+    /// equal. The output is bit-identical to `process`. Real-time safe.
+    pub fn process_with_reference(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        ref_l: &mut [f32],
+        ref_r: &mut [f32],
+    ) {
+        debug_assert_eq!(left.len(), ref_l.len());
+        debug_assert_eq!(right.len(), ref_r.len());
+        self.process_inner(left, right, Some((ref_l, ref_r)));
+    }
+
+    fn process_inner(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        mut reference: Option<(&mut [f32], &mut [f32])>,
+    ) {
+        debug_assert_eq!(left.len(), right.len());
+        if let Some((rl, rr)) = reference.as_mut() {
+            rl.copy_from_slice(left);
+            rr.copy_from_slice(right);
+        }
+        if self.is_settled_bypass() {
+            if !self.asleep {
+                self.fall_asleep();
+            }
+            return; // Bypassed: input untouched, bit for bit.
+        }
+        self.asleep = false;
+        let chunk = self.band_l[0].len();
+        let mut pos = 0;
+        while pos < left.len() {
+            let mut end = (pos + chunk).min(left.len());
+            if self.switching > 0 {
+                end = end.min(pos + self.switching);
+            }
+            if self.wet.target() == 0.0 && self.wet.is_ramping() {
+                // Stop where the bypass fade ends, so falling asleep
+                // happens at the same sample whatever the block size.
+                end = end.min(pos + self.wet.remaining());
+            }
+            let r = reference
+                .as_mut()
+                .map(|(rl, rr)| (&mut rl[pos..end], &mut rr[pos..end]));
+            self.run(&mut left[pos..end], &mut right[pos..end], r);
+            if self.switching > 0 {
+                self.switching -= end - pos;
+                if self.switching == 0 {
+                    self.finish_switch();
+                }
+            }
+            pos = end;
+            if self.is_settled_bypass() {
+                self.fall_asleep();
+                return;
+            }
+        }
+    }
+
     /// One chunk no longer than the band buffers, with no band count
-    /// switch inside it.
-    fn run(&mut self, left: &mut [f32], right: &mut [f32]) {
+    /// switch inside it. `reference`: see `process_with_reference`.
+    fn run(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        mut reference: Option<(&mut [f32], &mut [f32])>,
+    ) {
         let n = left.len();
         let xr = self.log_xover.iter().any(LinearSmoother::is_ramping);
         for i in 0..n {
@@ -269,6 +347,18 @@ impl MultibandDynamics {
                 *b = 0.0;
             }
         }
+        if reference.is_some() {
+            for b in 0..MB_BANDS {
+                #[allow(clippy::cast_possible_truncation)]
+                let g = self.comps[b].static_gain() as f32;
+                for (d, s) in self.ref_l[b][..n].iter_mut().zip(&self.band_l[b][..n]) {
+                    *d = g * *s;
+                }
+                for (d, s) in self.ref_r[b][..n].iter_mut().zip(&self.band_r[b][..n]) {
+                    *d = g * *s;
+                }
+            }
+        }
         for b in 0..MB_BANDS {
             self.comps[b].process(&mut self.band_l[b][..n], &mut self.band_r[b][..n]);
         }
@@ -277,6 +367,7 @@ impl MultibandDynamics {
         for i in 0..n {
             let wet = self.wet.next_value();
             let (mut yl, mut yr) = (0.0f64, 0.0f64);
+            let (mut zl, mut zr) = (0.0f64, 0.0f64);
             for b in 0..MB_BANDS {
                 let g = if solo_moving || solo_on {
                     self.solo[b].next_value()
@@ -285,8 +376,19 @@ impl MultibandDynamics {
                 };
                 yl += g * f64::from(self.band_l[b][i]);
                 yr += g * f64::from(self.band_r[b][i]);
+                if reference.is_some() {
+                    zl += g * f64::from(self.ref_l[b][i]);
+                    zr += g * f64::from(self.ref_r[b][i]);
+                }
             }
             let (xl, xr) = (f64::from(left[i]), f64::from(right[i]));
+            if let Some((rl, rr)) = reference.as_mut() {
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    rl[i] = (xl + wet * (zl - xl)) as f32;
+                    rr[i] = (xr + wet * (zr - xr)) as f32;
+                }
+            }
             #[allow(clippy::cast_possible_truncation)]
             {
                 left[i] = (xl + wet * (yl - xl)) as f32;
@@ -301,7 +403,13 @@ impl StereoProcessor for MultibandDynamics {
     fn prepare(&mut self, sample_rate: f64, max_block_size: usize) {
         self.sample_rate = sample_rate;
         let n = max_block_size.max(1);
-        for v in self.band_l.iter_mut().chain(self.band_r.iter_mut()) {
+        for v in self
+            .band_l
+            .iter_mut()
+            .chain(self.band_r.iter_mut())
+            .chain(self.ref_l.iter_mut())
+            .chain(self.ref_r.iter_mut())
+        {
             *v = vec![0.0; n];
         }
         for x in &mut self.log_xover {
@@ -332,38 +440,6 @@ impl StereoProcessor for MultibandDynamics {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        debug_assert_eq!(left.len(), right.len());
-        if self.is_settled_bypass() {
-            if !self.asleep {
-                self.fall_asleep();
-            }
-            return; // Bypassed: input untouched, bit for bit.
-        }
-        self.asleep = false;
-        let chunk = self.band_l[0].len();
-        let mut pos = 0;
-        while pos < left.len() {
-            let mut end = (pos + chunk).min(left.len());
-            if self.switching > 0 {
-                end = end.min(pos + self.switching);
-            }
-            if self.wet.target() == 0.0 && self.wet.is_ramping() {
-                // Stop where the bypass fade ends, so falling asleep
-                // happens at the same sample whatever the block size.
-                end = end.min(pos + self.wet.remaining());
-            }
-            self.run(&mut left[pos..end], &mut right[pos..end]);
-            if self.switching > 0 {
-                self.switching -= end - pos;
-                if self.switching == 0 {
-                    self.finish_switch();
-                }
-            }
-            pos = end;
-            if self.is_settled_bypass() {
-                self.fall_asleep();
-                return;
-            }
-        }
+        self.process_inner(left, right, None);
     }
 }

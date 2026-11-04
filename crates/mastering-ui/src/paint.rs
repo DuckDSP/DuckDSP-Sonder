@@ -270,6 +270,11 @@ pub(crate) fn dashed(p: &Painter, y: f32, x0: f32, x1: f32, stroke: Stroke) {
 /// Title row of an editor: accent bar and the spaced name. Returns the
 /// vertical centre of the row, for the controls on its right.
 pub(crate) fn editor_title(p: &Painter, r: Rect, name: &str, accent: Color32) -> f32 {
+    editor_title_rect(p, r, name, accent).center().y
+}
+
+/// [`editor_title`], returning the title's rectangle.
+pub(crate) fn editor_title_rect(p: &Painter, r: Rect, name: &str, accent: Color32) -> Rect {
     let y = r.top() + 30.0;
     p.rect_filled(
         Rect::from_center_size(pos2(r.left() + space::L + 2.0, y), vec2(4.0, 22.0)),
@@ -283,8 +288,7 @@ pub(crate) fn editor_title(p: &Painter, r: Rect, name: &str, accent: Color32) ->
         size::TITLE,
         1.6,
         color::TEXT,
-    );
-    y
+    )
 }
 
 /// Area between a polyline and the line `y = base`, as vertical quads

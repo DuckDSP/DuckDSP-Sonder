@@ -43,6 +43,8 @@
 //! so the plugin and the offline renderer read the same numbers. They
 //! only read the signal: the output does not depend on them.
 
+mod solo;
+
 use mastering_analysis::kweight::KWeighting;
 use mastering_analysis::{LoudnessMeter, MeterFrame};
 use mastering_dsp::crossover::BandSplitter4;
@@ -125,6 +127,8 @@ pub struct Engine {
     tap_r: Vec<f32>,
     /// Delays a section tap by the chain latency.
     tap_delay: DelayLine,
+    /// Spare modules: the soloed one hears the plugin's input alone.
+    solo: Box<solo::SoloModules>,
     /// Delays the limiter's input by its lookahead, for its delta.
     lim_in_delay: DelayLine,
     /// Channel matrix of the ear (mono, side, swap): asked for, and the
@@ -450,6 +454,7 @@ impl Engine {
             tap_l: Vec::new(),
             tap_r: Vec::new(),
             tap_delay: DelayLine::default(),
+            solo: Box::default(),
             lim_in_delay: DelayLine::default(),
             monitor: Monitor::default(),
             monitor_from: Monitor::default().matrix(),
@@ -494,6 +499,7 @@ impl Engine {
         self.tap_l = vec![0.0; n];
         self.tap_r = vec![0.0; n];
         self.tap_delay.resize(d);
+        self.solo.prepare(sample_rate, n);
         self.lim_in_delay
             .resize(self.limiter.latency_samples() as usize);
         self.listen_mix.set_ramp(sample_rate, LISTEN_FADE_MS);
@@ -531,6 +537,9 @@ impl Engine {
         // A pending listening switch completes at once.
         self.listen = self.listen_want;
         self.listen_wait = 0;
+        if let Listen::Solo(m) = self.listen {
+            self.solo.start(m, &self.current);
+        }
         self.listen_mix
             .snap(if self.listen.is_active() { 1.0 } else { 0.0 });
         self.tap_delay.fill(0.0, 0.0);
@@ -610,6 +619,11 @@ impl Engine {
         self.current.set(id, plain);
         let v = self.current.get(id);
         let spec = id.spec();
+        if let Listen::Solo(m) = self.listen
+            && solo::module_id(m) == spec.module
+        {
+            self.solo.update(m, &self.current);
+        }
         match spec.module {
             ModuleId::Global if id == ParamId::GLOBAL_BYPASS => self.wet.set_target(wet_for(v)),
             ModuleId::Global if id == ParamId::GLOBAL_BYPASS_MATCH => self.match_mix.set_target(v),
@@ -681,6 +695,9 @@ impl Engine {
             self.wet.snap(wet_for(c.get(ParamId::GLOBAL_BYPASS)));
             self.match_mix.snap(c.get(ParamId::GLOBAL_BYPASS_MATCH));
             self.settle_controls();
+            if let Listen::Solo(m) = self.listen {
+                self.solo.start(m, &self.current);
+            }
             return;
         }
         for id in ParamId::all() {
@@ -773,6 +790,17 @@ impl Engine {
             self.listen = self.listen_want;
             self.tap_delay.fill(0.0, 0.0);
             self.lim_in_delay.fill(0.0, 0.0);
+            // Modules whose Delta reference has state start it in phase.
+            match self.listen {
+                Listen::Delta(ListenTap::Module(ChainModule::Imager)) => {
+                    self.imager.start_reference();
+                }
+                Listen::Delta(ListenTap::Module(ChainModule::Exciter)) => {
+                    self.exciter.start_reference();
+                }
+                Listen::Solo(m) => self.solo.start(m, &self.current),
+                _ => {}
+            }
             self.listen_wait = if self.listen.is_active() {
                 self.latency_samples() as usize + 1
             } else {
@@ -934,7 +962,7 @@ impl Engine {
             pos = end;
         }
         match self.listen {
-            Listen::Delta(ListenTap::Module(_)) | Listen::Solo(_) => {
+            Listen::Delta(ListenTap::Module(_)) | Listen::Solo(_) | Listen::Sidechain => {
                 self.tap_delay
                     .process(&mut self.tap_l[..n], &mut self.tap_r[..n]);
             }
@@ -943,6 +971,10 @@ impl Engine {
                 self.tap_r[..n].copy_from_slice(right);
                 self.lim_in_delay
                     .process(&mut self.tap_l[..n], &mut self.tap_r[..n]);
+                // What the limiting removes, not the drive's level change.
+                #[allow(clippy::cast_possible_truncation)]
+                let g = self.limiter.static_gain() as f32;
+                scale(&mut self.tap_l[..n], &mut self.tap_r[..n], g);
             }
             Listen::Off => {}
         }
@@ -964,6 +996,16 @@ impl Engine {
             _ => (None, None),
         };
         let span = at..at + left.len();
+        if let Some(m) = solo {
+            // The plugin's input through this module alone.
+            self.tap_l[span.clone()].copy_from_slice(left);
+            self.tap_r[span.clone()].copy_from_slice(right);
+            self.solo.process(
+                m,
+                &mut self.tap_l[span.clone()],
+                &mut self.tap_r[span.clone()],
+            );
+        }
         for m in self.order {
             if tapped == Some(m) {
                 self.tap_l[span.clone()].copy_from_slice(left);
@@ -972,16 +1014,57 @@ impl Engine {
             match m {
                 ChainModule::Eq => self.eq.process(left, right),
                 ChainModule::DynamicEq => self.dyn_eq.process(left, right),
+                ChainModule::Compressor if self.listen == Listen::Sidechain => {
+                    self.comp.process_with_sidechain(
+                        left,
+                        right,
+                        &mut self.tap_l[span.clone()],
+                        &mut self.tap_r[span.clone()],
+                    );
+                }
                 ChainModule::Compressor => self.comp.process(left, right),
+                // In Delta, these modules give their own reference: their
+                // neutral output, with the same phase (crossovers,
+                // resampling) and static gains.
+                ChainModule::Multiband if tapped == Some(m) => {
+                    self.mb.process_with_reference(
+                        left,
+                        right,
+                        &mut self.tap_l[span.clone()],
+                        &mut self.tap_r[span.clone()],
+                    );
+                }
+                ChainModule::Imager if tapped == Some(m) => {
+                    self.imager.process_with_reference(
+                        left,
+                        right,
+                        &mut self.tap_l[span.clone()],
+                        &mut self.tap_r[span.clone()],
+                    );
+                }
+                ChainModule::Exciter if tapped == Some(m) => {
+                    self.exciter.process_with_reference(
+                        left,
+                        right,
+                        &mut self.tap_l[span.clone()],
+                        &mut self.tap_r[span.clone()],
+                    );
+                }
                 ChainModule::Multiband => self.mb.process(left, right),
                 ChainModule::Imager => self.imager.process(left, right),
                 ChainModule::Exciter => self.exciter.process(left, right),
             }
-            if solo == Some(m) {
-                self.tap_l[span.clone()].copy_from_slice(left);
-                self.tap_r[span.clone()].copy_from_slice(right);
-            }
             if tapped == Some(m) {
+                if m == ChainModule::Compressor {
+                    // What the compression removes, makeup compensated.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let g = self.comp.static_gain() as f32;
+                    scale(
+                        &mut self.tap_l[span.clone()],
+                        &mut self.tap_r[span.clone()],
+                        g,
+                    );
+                }
                 subtract(
                     &mut self.tap_l[span.clone()],
                     &mut self.tap_r[span.clone()],
@@ -1010,6 +1093,14 @@ impl Engine {
             let f = self.order_fade.next_value() as f32;
             *l *= f;
             *r *= f;
+        }
+    }
+}
+
+fn scale(l: &mut [f32], r: &mut [f32], g: f32) {
+    if g != 1.0 {
+        for x in l.iter_mut().chain(r.iter_mut()) {
+            *x *= g;
         }
     }
 }

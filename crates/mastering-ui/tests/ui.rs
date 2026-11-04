@@ -2152,3 +2152,18 @@ fn monitor_buttons_set_the_ear_matrix_without_touching_the_host() {
     assert_eq!(h.st.monitor, Monitor::default());
     assert!(host.calls().is_empty(), "not a parameter");
 }
+
+#[test]
+fn hear_button_listens_to_the_compressor_sidechain() {
+    use mastering_protocol::Listen;
+    let host = Host::new();
+    let mut h = Harness::new();
+    h.st.page = Page::Compressor;
+    h.idle(&host, 2);
+    host.clear();
+    h.click(&host, h.st.comp_hear_rect().center());
+    assert_eq!(h.st.listen, Listen::Sidechain);
+    h.click(&host, h.st.comp_hear_rect().center());
+    assert_eq!(h.st.listen, Listen::Off);
+    assert!(host.calls().is_empty(), "not a parameter");
+}

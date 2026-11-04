@@ -69,6 +69,9 @@ pub enum Listen {
     /// The chain up to the end of this module (the stages after it
     /// silent in the ear, the limiter included), aligned in time.
     Solo(ChainModule),
+    /// What the compressor's detector hears: its input through the
+    /// sidechain filter when that is on.
+    Sidechain,
 }
 
 impl Listen {
@@ -79,6 +82,7 @@ impl Listen {
             Self::Off => 0,
             Self::Delta(t) => 0x100 | t.index(),
             Self::Solo(m) => 0x200 | ListenTap::Module(m).index(),
+            Self::Sidechain => 0x300,
         }
     }
 
@@ -91,6 +95,7 @@ impl Listen {
                 Some(ListenTap::Module(m)) => Self::Solo(m),
                 _ => Self::Off,
             },
+            3 if v & 0xff == 0 => Self::Sidechain,
             _ => Self::Off,
         }
     }
@@ -102,6 +107,7 @@ impl Listen {
             Self::Off => None,
             Self::Delta(t) => Some(format!("delta:{}", t.key())),
             Self::Solo(m) => Some(format!("solo:{}", ListenTap::Module(m).key())),
+            Self::Sidechain => Some("sidechain:compressor".to_owned()),
         }
     }
 
@@ -212,6 +218,10 @@ mod tests {
             assert_eq!(Listen::decode(l.encode()), l);
         }
         assert_eq!(Listen::decode(0x206), Listen::Off, "no limiter solo");
+        assert_eq!(
+            Listen::decode(Listen::Sidechain.encode()),
+            Listen::Sidechain
+        );
         assert_eq!(Listen::decode(0x1ff), Listen::Off);
         assert_eq!(Listen::decode(0x900), Listen::Off);
     }

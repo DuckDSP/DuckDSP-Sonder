@@ -156,22 +156,27 @@ impl Path {
         self.hp.flush_denormals(FLUSH);
     }
 
+    /// The saturation at the oversampled rate, or nothing for the clean
+    /// Delta reference.
     #[inline]
-    fn core(&mut self, k: &Core, l: f64, r: f64) -> (f64, f64) {
+    fn core<const CLEAN: bool>(&mut self, k: &Core, l: f64, r: f64) -> (f64, f64) {
+        if CLEAN {
+            return (l, r);
+        }
         let (dl, dr) = self.hp.process_sample(k.sat(l) - l, k.sat(r) - r);
         (l + k.mix * dl, r + k.mix * dr)
     }
 
     /// One input sample.
     #[inline]
-    fn process(&mut self, k: &Core, l: f64, r: f64) -> (f64, f64) {
+    fn process<const CLEAN: bool>(&mut self, k: &Core, l: f64, r: f64) -> (f64, f64) {
         match self.factor {
-            ExciterOversampling::X1 => self.core(k, l, r),
+            ExciterOversampling::X1 => self.core::<CLEAN>(k, l, r),
             ExciterOversampling::X2 => {
                 let ul = self.up[0][0].upsample(l);
                 let ur = self.up[0][1].upsample(r);
-                let a = self.core(k, ul[0], ur[0]);
-                let b = self.core(k, ul[1], ur[1]);
+                let a = self.core::<CLEAN>(k, ul[0], ur[0]);
+                let b = self.core::<CLEAN>(k, ul[1], ur[1]);
                 (
                     self.down[0][0].downsample([a.0, b.0]),
                     self.down[0][1].downsample([a.1, b.1]),
@@ -184,8 +189,8 @@ impl Path {
                 for (j, m) in mid.iter_mut().enumerate() {
                     let ql = self.up[1][0].upsample(ul[j]);
                     let qr = self.up[1][1].upsample(ur[j]);
-                    let a = self.core(k, ql[0], qr[0]);
-                    let b = self.core(k, ql[1], qr[1]);
+                    let a = self.core::<CLEAN>(k, ql[0], qr[0]);
+                    let b = self.core::<CLEAN>(k, ql[1], qr[1]);
                     *m = (
                         self.down[1][0].downsample([a.0, b.0]),
                         self.down[1][1].downsample([a.1, b.1]),
@@ -206,6 +211,9 @@ pub struct Exciter {
     sample_rate: f64,
     settings: ExciterSettings,
     paths: [Path; 3],
+    /// Delta reference: the same resampling round trips without the
+    /// saturation, run only by [`Exciter::process_with_reference`].
+    ref_paths: [Path; 3],
     /// Path in use, and the one being faded to (equal when none).
     os_from: ExciterOversampling,
     os_to: ExciterOversampling,
@@ -253,6 +261,7 @@ impl Exciter {
             sample_rate: 48_000.0,
             settings: s,
             paths: ExciterOversampling::ALL.map(|f| Path::new(f, 48_000.0)),
+            ref_paths: ExciterOversampling::ALL.map(|f| Path::new(f, 48_000.0)),
             os_from: s.oversampling,
             os_to: s.oversampling,
             os_fade: LinearSmoother::new(0.0),
@@ -300,9 +309,7 @@ impl Exciter {
         self.settle();
         let w = self.wet.target();
         self.wet.snap(w);
-        for p in &mut self.paths {
-            p.reset();
-        }
+        self.reset_paths();
         self.asleep = self.is_settled_bypass();
     }
 
@@ -316,6 +323,7 @@ impl Exciter {
         if self.os_from == self.os_to && s.oversampling != self.os_from {
             self.os_to = s.oversampling;
             self.paths[self.os_to as usize].reset();
+            self.ref_paths[self.os_to as usize].reset();
             self.os_fade.snap(0.0);
             self.os_fade.set_target(1.0);
         }
@@ -330,6 +338,7 @@ impl Exciter {
         }
         if self.os_from != self.os_to && !self.os_fade.is_ramping() {
             self.paths[self.os_from as usize].reset();
+            self.ref_paths[self.os_from as usize].reset();
             self.os_from = self.os_to;
             self.os_fade.snap(0.0);
         }
@@ -366,22 +375,55 @@ impl Exciter {
         self.wet.current() == 0.0 && !self.wet.is_ramping()
     }
 
-    fn fall_asleep(&mut self) {
-        self.settle();
-        for p in &mut self.paths {
+    fn reset_paths(&mut self) {
+        for p in self.paths.iter_mut().chain(self.ref_paths.iter_mut()) {
             p.reset();
         }
+    }
+
+    fn fall_asleep(&mut self) {
+        self.settle();
+        self.reset_paths();
         self.asleep = true;
     }
 
-    fn run(&mut self, left: &mut [f32], right: &mut [f32]) {
+    /// Start of a Delta on this module: the reference resamplers take the
+    /// state of the processing ones, so the reference starts in phase.
+    pub fn start_reference(&mut self) {
+        self.ref_paths = self.paths;
+    }
+
+    /// Like [`StereoProcessor::process`], and writes into `ref_l`/`ref_r`
+    /// the neutral counterpart of the output for the Delta (ADR 0008):
+    /// the same oversampling round trip (the same phase), output gain and
+    /// bypass, without the saturation. With the mix at 0, output and
+    /// reference are equal. The output is bit-identical to `process`.
+    /// Real-time safe.
+    pub fn process_with_reference(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        ref_l: &mut [f32],
+        ref_r: &mut [f32],
+    ) {
+        debug_assert_eq!(left.len(), ref_l.len());
+        debug_assert_eq!(right.len(), ref_r.len());
+        self.process_inner(left, right, Some((ref_l, ref_r)));
+    }
+
+    fn run(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        mut reference: Option<(&mut [f32], &mut [f32])>,
+    ) {
         let drive_moving = self.drive_db.is_ramping();
         let mut g = db_to_gain(self.drive_db.current());
         let (mut comp_from, mut comp_to) = (
             compensation(self.char_from, g),
             compensation(self.char_to, g),
         );
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+        for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             if drive_moving {
                 g = db_to_gain(self.drive_db.next_value());
                 comp_from = compensation(self.char_from, g);
@@ -401,14 +443,27 @@ impl Exciter {
                 mix: self.mix.next_value(),
             };
             let (xl, xr) = (f64::from(*l), f64::from(*r));
-            let mut y = self.paths[self.os_from as usize].process(&k, xl, xr);
+            let mut y = self.paths[self.os_from as usize].process::<false>(&k, xl, xr);
+            let mut u = 0.0;
             if self.os_from != self.os_to {
-                let u = self.os_fade.next_value();
-                let z = self.paths[self.os_to as usize].process(&k, xl, xr);
+                u = self.os_fade.next_value();
+                let z = self.paths[self.os_to as usize].process::<false>(&k, xl, xr);
                 y = (y.0 + u * (z.0 - y.0), y.1 + u * (z.1 - y.1));
             }
             let out = db_to_gain(self.output_db.next_value());
             let wet = self.wet.next_value();
+            if let Some((rl, rr)) = reference.as_mut() {
+                let mut v = self.ref_paths[self.os_from as usize].process::<true>(&k, xl, xr);
+                if self.os_from != self.os_to {
+                    let z = self.ref_paths[self.os_to as usize].process::<true>(&k, xl, xr);
+                    v = (v.0 + u * (z.0 - v.0), v.1 + u * (z.1 - v.1));
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    rl[i] = (xl + wet * (out * v.0 - xl)) as f32;
+                    rr[i] = (xr + wet * (out * v.1 - xr)) as f32;
+                }
+            }
             #[allow(clippy::cast_possible_truncation)]
             {
                 *l = (xl + wet * (out * y.0 - xl)) as f32;
@@ -427,6 +482,11 @@ impl Exciter {
         for p in &mut self.paths {
             p.flush();
         }
+        if reference.is_some() {
+            for p in &mut self.ref_paths {
+                p.flush();
+            }
+        }
     }
 }
 
@@ -434,6 +494,7 @@ impl StereoProcessor for Exciter {
     fn prepare(&mut self, sample_rate: f64, _max_block_size: usize) {
         self.sample_rate = sample_rate;
         self.paths = ExciterOversampling::ALL.map(|f| Path::new(f, sample_rate));
+        self.ref_paths = self.paths;
         let ms = |f| ParamId::exciter(f).spec().smoothing_ms;
         self.drive_db.set_ramp(sample_rate, ms(ExciterField::Drive));
         self.mix.set_ramp(sample_rate, ms(ExciterField::Mix));
@@ -455,7 +516,22 @@ impl StereoProcessor for Exciter {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.process_inner(left, right, None);
+    }
+}
+
+impl Exciter {
+    fn process_inner(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        mut reference: Option<(&mut [f32], &mut [f32])>,
+    ) {
         debug_assert_eq!(left.len(), right.len());
+        if let Some((rl, rr)) = reference.as_mut() {
+            rl.copy_from_slice(left);
+            rr.copy_from_slice(right);
+        }
         if self.is_settled_bypass() {
             if !self.asleep {
                 self.fall_asleep();
@@ -475,7 +551,10 @@ impl StereoProcessor for Exciter {
                 // happens at the same sample whatever the block size.
                 end = end.min(pos + self.wet.remaining());
             }
-            self.run(&mut left[pos..end], &mut right[pos..end]);
+            let r = reference
+                .as_mut()
+                .map(|(rl, rr)| (&mut rl[pos..end], &mut rr[pos..end]));
+            self.run(&mut left[pos..end], &mut right[pos..end], r);
             pos = end;
             if self.is_settled_bypass() {
                 self.fall_asleep();
@@ -483,9 +562,7 @@ impl StereoProcessor for Exciter {
             }
         }
     }
-}
 
-impl Exciter {
     fn settle_switches(&mut self) {
         self.char_from = self.settings.character;
         self.char_to = self.char_from;

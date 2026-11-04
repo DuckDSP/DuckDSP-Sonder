@@ -176,28 +176,47 @@ fn switching_has_no_click() {
 }
 
 #[test]
-fn solo_plays_the_chain_up_to_the_module() {
-    // The compressor squashes, but the EQ (first, neutral) is soloed: the
-    // ear gets the input, delayed by the chain latency.
+fn solo_plays_the_module_alone() {
+    use mastering_dsp::{Compressor, StereoProcessor};
+    use mastering_protocol::{CompressorSettings, EqField, ExciterField};
+    // Other modules work too (an EQ boost, the exciter): soloing the
+    // compressor gives the input through a compressor alone, delayed by
+    // the chain latency.
+    let mut s = squashing();
+    s.set(ParamId::EQ_BYPASS, 0.0);
+    s.set(ParamId::eq(0, EqField::Enabled), 1.0);
+    s.set(ParamId::eq(0, EqField::Gain), 6.0);
+    s.set(ParamId::exciter(ExciterField::Bypass), 0.0);
+    s.set(ParamId::exciter(ExciterField::Mix), 100.0);
+    s.set(ParamId::exciter(ExciterField::Drive), 12.0);
     let input = signal(N, 0.5);
-    let mut e = engine(&squashing());
-    let y = render(&mut e, &input, 0, Listen::Solo(ChainModule::Eq));
-    let d = e.latency_samples() as usize;
-    let (l, r) = y.split_at(N);
-    for i in 3 * N / 4..N {
-        assert_eq!(l[i], input.0[i - d]);
-        assert_eq!(r[i], input.1[i - d]);
+    let mut e = engine(&s);
+    let y = render(&mut e, &input, 0, Listen::Solo(ChainModule::Compressor));
+    let mut c = Compressor::new();
+    c.prepare(SR, BLOCK);
+    c.snap(&CompressorSettings::from_state(&s));
+    let (mut l, mut r) = input.clone();
+    for (a, b) in l.chunks_mut(BLOCK).zip(r.chunks_mut(BLOCK)) {
+        c.process(a, b);
     }
-    // Soloing the last module of the section is the master (the limiter
-    // idles at this level).
-    let master = render(&mut engine(&squashing()), &input, usize::MAX, Listen::Off);
-    let last = mastering_protocol::chain_order(&squashing())[5];
-    let solo = render(&mut engine(&squashing()), &input, 0, Listen::Solo(last));
-    let worst = tail(&solo, N)
-        .iter()
-        .zip(tail(&master, N))
-        .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+    let d = e.latency_samples() as usize;
+    let (yl, yr) = y.split_at(N);
+    let mut worst = 0.0f32;
+    for i in 3 * N / 4..N {
+        worst = worst
+            .max((yl[i] - l[i - d]).abs())
+            .max((yr[i] - r[i - d]).abs());
+    }
     assert!(worst < 1e-6, "{worst}");
+    // A neutral module alone is the input.
+    let y = render(
+        &mut engine(&s),
+        &input,
+        0,
+        Listen::Solo(ChainModule::Imager),
+    );
+    let (yl, _) = y.split_at(N);
+    assert_eq!(yl[3 * N / 4..], input.0[3 * N / 4 - d..N - d]);
 }
 
 fn render_monitor(
@@ -289,4 +308,127 @@ fn monitor_switch_has_no_click_and_back_is_exact() {
         .fold(0.0f32, f32::max);
     assert!(step < 0.05, "{step}");
     assert_eq!(&l[3 * N / 4..], &master[3 * N / 4..N]);
+}
+
+#[test]
+fn hear_plays_the_compressor_sidechain() {
+    // Filter off: the sidechain is the compressor's input (here the
+    // input, the EQ before it being neutral), delayed by the chain.
+    let input = signal(N, 0.5);
+    let s = squashing();
+    let mut e = engine(&s);
+    let y = render(&mut e, &input, 0, Listen::Sidechain);
+    let d = e.latency_samples() as usize;
+    let (l, _) = y.split_at(N);
+    assert_eq!(&l[3 * N / 4..], &input.0[3 * N / 4 - d..N - d]);
+    // Filter on at its top (500 Hz): the 110 Hz left tone is cut
+    // (12 dB/oct, about −13 dB).
+    let mut f = s;
+    f.set(ParamId::comp(CompField::ScHpfOn), 1.0);
+    f.set(ParamId::comp(CompField::ScHpfFreq), 500.0);
+    let mut e = engine(&f);
+    let y = render(&mut e, &input, 0, Listen::Sidechain);
+    let p = peak(&y[3 * N / 4..N]);
+    assert!(p < 0.05 && p > 0.0, "{p}");
+    assert_eq!(e.take_meters().listen, Listen::Sidechain.encode());
+}
+
+#[test]
+fn delta_compensates_drive_and_makeup() {
+    use mastering_protocol::LimiterField;
+    // Limiter driven +6 dB, the signal staying under the ceiling: no
+    // reduction, so nothing to hear (not the 6 dB level change).
+    let input = signal(N, 0.2);
+    let mut s = EngineState::default();
+    s.set(ParamId::limiter(LimiterField::Bypass), 0.0);
+    s.set(ParamId::limiter(LimiterField::Input), 6.0);
+    let y = render(
+        &mut engine(&s),
+        &input,
+        0,
+        Listen::Delta(ListenTap::Limiter),
+    );
+    assert!(
+        peak(&tail(&y, N)) < SILENT,
+        "limiter: {}",
+        peak(&tail(&y, N))
+    );
+    // Compressor with +6 dB makeup and a threshold above the signal.
+    let mut s = EngineState::default();
+    for (f, v) in [
+        (CompField::Bypass, 0.0),
+        (CompField::Threshold, 0.0),
+        (CompField::Makeup, 6.0),
+    ] {
+        s.set(ParamId::comp(f), v);
+    }
+    let y = render(
+        &mut engine(&s),
+        &input,
+        0,
+        Listen::Delta(ListenTap::Module(ChainModule::Compressor)),
+    );
+    assert!(
+        peak(&tail(&y, N)) < SILENT,
+        "compressor: {}",
+        peak(&tail(&y, N))
+    );
+    // Driven into the ceiling, the limiter's delta is what it takes off.
+    let loud = signal(N, 0.9);
+    let mut s = EngineState::default();
+    s.set(ParamId::limiter(LimiterField::Bypass), 0.0);
+    s.set(ParamId::limiter(LimiterField::Input), 6.0);
+    let y = render(&mut engine(&s), &loud, 0, Listen::Delta(ListenTap::Limiter));
+    assert!(peak(&tail(&y, N)) > 0.1);
+}
+
+#[test]
+fn delta_of_neutral_phase_shifting_modules_is_silent() {
+    use mastering_protocol::{ExciterField, ImagerField, MbBandField, MbField};
+    // Crossovers (multiband, imager) and resampling (exciter) shift the
+    // phase without processing anything: the Delta stays silent, makeup
+    // and output gain included.
+    let input = signal(N, 0.3);
+    let mut mb = EngineState::default();
+    mb.set(ParamId::mb(MbField::Bypass), 0.0);
+    for b in 0..4 {
+        mb.set(ParamId::mb_band(b, MbBandField::Threshold), 0.0);
+        mb.set(ParamId::mb_band(b, MbBandField::Makeup), 2.0);
+    }
+    let mut im = EngineState::default();
+    im.set(ParamId::imager(ImagerField::Bypass), 0.0);
+    let mut ex = EngineState::default();
+    for (f, v) in [
+        (ExciterField::Bypass, 0.0),
+        (ExciterField::Drive, 12.0),
+        (ExciterField::Mix, 0.0),
+        (ExciterField::Output, 3.0),
+        (ExciterField::Oversampling, 2.0),
+    ] {
+        ex.set(ParamId::exciter(f), v);
+    }
+    for (s, m) in [
+        (mb, ChainModule::Multiband),
+        (im, ChainModule::Imager),
+        (ex, ChainModule::Exciter),
+    ] {
+        let y = render(
+            &mut engine(&s),
+            &input,
+            0,
+            Listen::Delta(ListenTap::Module(m)),
+        );
+        assert!(peak(&tail(&y, N)) < SILENT, "{m:?}: {}", peak(&tail(&y, N)));
+    }
+    // At work, the Delta is what they change.
+    let mut im = EngineState::default();
+    im.set(ParamId::imager(ImagerField::Bypass), 0.0);
+    im.set(ParamId::imager(ImagerField::Width1), 180.0);
+    let y = render(
+        &mut engine(&im),
+        &input,
+        0,
+        Listen::Delta(ListenTap::Module(ChainModule::Imager)),
+    );
+    assert!(peak(&tail(&y, N)) > 0.01);
 }

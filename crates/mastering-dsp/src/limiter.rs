@@ -305,6 +305,15 @@ impl TruePeakLimiter {
         self.update_release();
     }
 
+    /// Static gain the limiter puts on its input before limiting (its
+    /// input drive, faded with the bypass), for a delta that plays only
+    /// what the limiting removes (ADR 0008). Current value of the ramps.
+    #[must_use]
+    pub fn static_gain(&self) -> f64 {
+        let w = self.wet.current();
+        1.0 + w * (self.input_gain.current() - 1.0)
+    }
+
     /// Jump to `p` without ramps (state restore before playback),
     /// frames already in the delay line included. Real-time safe.
     pub fn snap(&mut self, p: &LimiterSettings) {
