@@ -105,8 +105,8 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
     });
 
     let bypass_r = Rect::from_min_size(
-        pos2(zoom_r.left() - space::S - 86.0, y - h / 2.0),
-        vec2(86.0, h),
+        pos2(zoom_r.left() - space::S - 74.0, y - h / 2.0),
+        vec2(74.0, h),
     );
     let bypassed = params.get_plain(ParamId::GLOBAL_BYPASS) >= 0.5;
     let bypass = ui
@@ -124,8 +124,8 @@ fn header(ui: &mut egui::Ui, p: &Painter, r: Rect, params: &dyn ParamAccess, st:
     // Level match: on, the chain is brought down to the input's loudness
     // so the bypass compares at equal level; the bypass stays the input.
     let match_r = Rect::from_min_size(
-        pos2(bypass_r.left() - space::S - 64.0, y - h / 2.0),
-        vec2(64.0, h),
+        pos2(bypass_r.left() - space::S - 58.0, y - h / 2.0),
+        vec2(58.0, h),
     );
     let matched = params.get_plain(ParamId::GLOBAL_BYPASS_MATCH) >= 0.5;
     let level_match = ui
@@ -170,7 +170,7 @@ fn ref_button(ui: &mut egui::Ui, p: &Painter, right: f32, y: f32, st: &mut UiSta
         return;
     };
     let h = 34.0;
-    let r = Rect::from_min_size(pos2(right - 60.0, y - h / 2.0), vec2(60.0, h));
+    let r = Rect::from_min_size(pos2(right - 50.0, y - h / 2.0), vec2(50.0, h));
     st.ref_button = r;
     let resp = ui
         .interact(r, ui.id().with("sonder-ref"), Sense::click())
@@ -199,7 +199,7 @@ fn ai_button(ui: &mut egui::Ui, p: &Painter, right: f32, y: f32, st: &mut UiStat
         return right;
     };
     let h = 34.0;
-    let r = Rect::from_min_size(pos2(right - 56.0, y - h / 2.0), vec2(56.0, h));
+    let r = Rect::from_min_size(pos2(right - 50.0, y - h / 2.0), vec2(50.0, h));
     st.ai_button = r;
     let resp = ui
         .interact(r, ui.id().with("sonder-ai"), Sense::click())
@@ -212,7 +212,7 @@ fn ai_button(ui: &mut egui::Ui, p: &Painter, right: f32, y: f32, st: &mut UiStat
         st.ref_open = false;
     }
     pill(p, r, "   AI", st.ai_open, color::AI);
-    let dot = pos2(r.left() + 15.0, y);
+    let dot = pos2(r.left() + 13.0, y);
     if link.0.client().is_some() {
         glow(p, dot, 3.5, color::AI);
         p.circle_filled(dot, 3.5, color::AI);
@@ -238,7 +238,7 @@ fn preset_browser(
 ) {
     let y = r.center().y;
     // Left enough to leave room for the AI button (phase 5).
-    let full = Rect::from_center_size(pos2(r.center().x - 200.0, y), vec2(220.0, 34.0));
+    let full = Rect::from_center_size(pos2(r.left() + 244.0 + 85.0, y), vec2(170.0, 34.0));
     let prev = Rect::from_min_size(full.min, vec2(34.0, full.height()));
     let next = Rect::from_min_size(pos2(full.right() - 34.0, full.top()), prev.size());
     let name = Rect::from_min_max(
@@ -436,14 +436,14 @@ fn ab_and_undo(
 ) {
     use mastering_protocol::{SNAPSHOT_NAMES, SNAPSHOT_SLOTS};
     let h = 34.0;
-    let ab = Rect::from_min_size(pos2(left, y - h / 2.0), vec2(112.0, h));
+    let ab = Rect::from_min_size(pos2(left, y - h / 2.0), vec2(96.0, h));
     let mut x = ab.right() + space::S;
     let mut next = |w: f32| {
         let b = Rect::from_min_size(pos2(x, y - h / 2.0), vec2(w, h));
         x = b.right() + space::S;
         b
     };
-    let (copy, undo, redo, hist) = (next(52.0), next(48.0), next(48.0), next(48.0));
+    let (copy, undo, redo, hist) = (next(40.0), next(30.0), next(30.0), next(30.0));
     st.header_buttons = [ab, copy, undo, redo];
     st.history_button = hist;
 
@@ -479,7 +479,7 @@ fn ab_and_undo(
         .on_hover_text("Annuler le dernier geste de l'éditeur (Cmd+Z : historique de Logic)");
     let resp_redo = ui
         .interact(redo, id.with(3), Sense::click())
-        .on_hover_text("Rétablir");
+        .on_hover_text("Rétablir le dernier geste annulé");
     let resp_hist = ui
         .interact(hist, id.with(4), Sense::click())
         .on_hover_text("Historique : revenir à un geste précis");
@@ -498,9 +498,14 @@ fn ab_and_undo(
         arming,
         color::EQ,
     );
-    pill(p, undo, "Undo", false, color::EQ);
-    pill(p, redo, "Redo", false, color::EQ);
-    pill(p, hist, "Hist.", false, color::EQ);
+    // Icons: the header has no room for three words.
+    pill(p, undo, "", false, color::EQ);
+    pill(p, redo, "", false, color::EQ);
+    pill(p, hist, "", false, color::EQ);
+    let ink = Stroke::new(1.5_f32, color::TEXT);
+    crate::paint::turn_arrow(p, undo.center(), false, ink);
+    crate::paint::turn_arrow(p, redo.center(), true, ink);
+    crate::paint::clock(p, hist.center(), ink);
     let snaps = &st.snapshots;
     for (r, on) in [(undo, snaps.can_undo()), (redo, snaps.can_redo())] {
         if !on {
@@ -1337,7 +1342,9 @@ fn meters(
         }
     };
     // Input and output side by side: the chain's gain at a glance.
-    let (in_x, out_x) = (x1 - 92.0, x1 - 40.0);
+    // Columns pushed right so the longest label (« Short-term ») keeps
+    // its room before the input value.
+    let (in_x, out_x) = (x1 - 48.0, x1);
     let head_y = ly + 46.0;
     for (x, h) in [(in_x, "IN"), (out_x, "OUT")] {
         text(
@@ -1393,14 +1400,26 @@ fn meters(
     ];
     for (k, (label, vin, vout, unit, cin, cout)) in rows.iter().enumerate() {
         let y = ly + 64.0 + k as f32 * 19.0;
-        text(
+        // The unit follows the label, so the values get the right edge;
+        // LUFS, the panel's unit, goes unsaid.
+        let l = text(
             p,
             pos2(x0, y),
             Align2::LEFT_CENTER,
             label,
-            size::BODY,
+            size::LABEL,
             color::TEXT_DIM,
         );
+        if *unit != "LUFS" {
+            text(
+                p,
+                pos2(l.right() + 4.0, y + 1.0),
+                Align2::LEFT_CENTER,
+                unit,
+                size::CAPTION,
+                color::TEXT_FAINT,
+            );
+        }
         value(
             p,
             pos2(in_x, y),
@@ -1417,15 +1436,8 @@ fn meters(
             size::BODY,
             *cout,
         );
-        text(
-            p,
-            pos2(x1, y),
-            Align2::RIGHT_CENTER,
-            unit,
-            size::CAPTION,
-            color::TEXT_FAINT,
-        );
     }
+
     if m.clipped > 0 {
         text(
             p,

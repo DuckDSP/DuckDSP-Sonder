@@ -1127,8 +1127,10 @@ fn range_shows_a_dash_until_there_is_an_integrated_loudness() {
         .collect();
     // The last "Range": the loudness row (the first is the EQ header).
     let at = texts.iter().rposition(|s| s == "Range").expect("Range row");
-    // The row's value is drawn right after its label.
-    assert_eq!(texts[at + 1], "–", "{:?}", &texts[at..at + 3]);
+    // The row: label, unit, then the input and output values.
+    assert_eq!(texts[at + 1], "LU", "{:?}", &texts[at..at + 4]);
+    assert_eq!(texts[at + 2], "–", "{:?}", &texts[at..at + 4]);
+    assert_eq!(texts[at + 3], "–", "{:?}", &texts[at..at + 4]);
     assert!(
         texts
             .iter()

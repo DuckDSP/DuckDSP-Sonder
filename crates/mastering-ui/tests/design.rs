@@ -341,6 +341,17 @@ fn capture_editor(page: Page, zoom: f32) -> Canvas {
     view.meters.correlation = 0.64;
     view.meters.band_correlation = [0.98, 0.71, 0.42, 0.18];
     view.meters.mono_loss_db = 0.8;
+    // Loudness in and out, with the widest values the panel shows.
+    view.meters.in_short_term_lufs = -23.4;
+    view.meters.in_momentary_lufs = -22.3;
+    view.meters.in_integrated_lufs = -22.2;
+    view.meters.in_loudness_range_lu = 11.6;
+    view.meters.in_true_peak_max_db = -16.2;
+    view.meters.short_term_lufs = -9.9;
+    view.meters.momentary_lufs = -8.8;
+    view.meters.integrated_lufs = -9.2;
+    view.meters.loudness_range_lu = 10.9;
+    view.meters.true_peak_max_db = -1.0;
     view.scope = Some([&l, &r]);
     raster::render_window(
         &themed_ctx(),
@@ -556,6 +567,14 @@ fn ai_panel_captures() {
                 |ui| mastering_ui::draw(ui, &values, &view, &mut st),
             );
             assert_eq!(c.width, (BASE_W as f32 * zoom).round() as usize);
+            // The header's left group stops before the AI button, with
+            // room for REF (50 pt and a gap) between them.
+            assert!(
+                st.history_rect().right() + 58.0 < st.ai_button_rect().left(),
+                "{:?} {:?}",
+                st.history_rect(),
+                st.ai_button_rect()
+            );
             if write {
                 std::fs::create_dir_all(&dir).unwrap();
                 let name = format!("{slug}-{:.0}.png", zoom * 100.0);

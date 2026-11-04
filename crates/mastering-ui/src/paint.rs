@@ -466,3 +466,30 @@ pub(crate) fn button(p: &Painter, r: Rect, label: &str, primary: bool, accent: C
         );
     }
 }
+
+/// Undo (or, mirrored, redo) icon: a three-quarter arc with an arrow
+/// head at its start, centred on `c`.
+pub(crate) fn turn_arrow(p: &Painter, c: Pos2, redo: bool, stroke: Stroke) {
+    let r = 6.0;
+    let m = if redo { -1.0 } else { 1.0 };
+    // From the top, around the right side, to the left.
+    let pts: Vec<Pos2> = (0..=18)
+        .map(|k| {
+            let a = -std::f32::consts::FRAC_PI_2 + k as f32 / 18.0 * 1.5 * std::f32::consts::PI;
+            pos2(c.x + m * r * a.cos(), c.y + r * a.sin())
+        })
+        .collect();
+    let start = pts[0];
+    p.add(egui::Shape::line(pts, stroke));
+    // Head at the start (top), pointing back the way the arc came.
+    let tip = start;
+    p.line_segment([tip, tip + vec2(m * 3.5, -3.0)], stroke);
+    p.line_segment([tip, tip + vec2(m * 3.5, 3.0)], stroke);
+}
+
+/// History icon: a clock face, centred on `c`.
+pub(crate) fn clock(p: &Painter, c: Pos2, stroke: Stroke) {
+    p.circle_stroke(c, 6.5, stroke);
+    p.line_segment([c, c + vec2(0.0, -4.0)], stroke);
+    p.line_segment([c, c + vec2(3.0, 0.0)], stroke);
+}
