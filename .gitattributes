@@ -1,0 +1,3 @@
+# Keep LF everywhere: generated files (presets, corpus) are compared
+# byte for byte, and a Windows checkout would otherwise turn them CRLF.
+* text=auto eol=lf
