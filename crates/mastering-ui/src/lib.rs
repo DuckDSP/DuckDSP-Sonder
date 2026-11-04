@@ -176,6 +176,8 @@ pub struct UiState {
     pub listen: mastering_protocol::Listen,
     /// Delta buttons of the chain cards, last frame, in signal order.
     pub(crate) delta_rects: [egui::Rect; shell::CARD_COUNT],
+    /// Solo buttons of the section cards, last frame, in signal order.
+    pub(crate) solo_rects: [egui::Rect; shell::CARD_COUNT],
     /// Graph area of the last frame (for tests and tooling).
     pub(crate) graph: Option<scale::GraphMap>,
     /// Curves of the last frame, recomputed only when bands, selection,
@@ -327,6 +329,12 @@ impl UiState {
         self.delta_rects[slot]
     }
 
+    /// Solo button of the chain card in `slot` (section only), last frame.
+    #[must_use]
+    pub fn solo_rect(&self, slot: usize) -> egui::Rect {
+        self.solo_rects[slot]
+    }
+
     pub fn take_meter_reset(&mut self) -> bool {
         std::mem::take(&mut self.meter_reset)
     }
@@ -431,6 +439,7 @@ impl Default for UiState {
             meter_reset: false,
             listen: mastering_protocol::Listen::Off,
             delta_rects: [egui::Rect::NOTHING; shell::CARD_COUNT],
+            solo_rects: [egui::Rect::NOTHING; shell::CARD_COUNT],
             graph: None,
             curves: eq_view::CurveCache::default(),
             grid: eq_view::GridCache::default(),

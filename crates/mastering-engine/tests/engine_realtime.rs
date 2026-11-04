@@ -69,6 +69,9 @@ fn set_param_apply_state_process_and_reset_never_allocate() {
             45 => e.set_listen(Listen::Delta(
                 ListenTap::ALL[(i / 50) % ListenTap::ALL.len()],
             )),
+            47 => e.set_listen(Listen::Solo(
+                mastering_protocol::ChainModule::ALL[(i / 50) % 6],
+            )),
             48 => e.set_listen(Listen::Off),
             _ => {}
         }
