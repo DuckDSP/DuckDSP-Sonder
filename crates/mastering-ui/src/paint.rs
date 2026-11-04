@@ -205,8 +205,9 @@ fn arc_shape(c: Pos2, r: f32, from: f32, to: f32, stroke: Stroke) -> Shape {
     Shape::line(pts, stroke)
 }
 
-/// Rotary control without its texts: track, value arc with a soft
-/// glow, shaded body, pointer. A bipolar knob fills from the centre.
+/// Rotary control without its texts, in Knock's flat style: thin
+/// neutral track, thin value arc, flat face with a subtle neutral
+/// contour, pale pointer. A bipolar knob fills from the centre.
 pub(crate) fn knob(p: &Painter, c: Pos2, r: f32, t: f32, bipolar: bool, accent: Color32) {
     for s in knob_shapes(c, r, t, bipolar, accent) {
         p.add(s);
@@ -216,37 +217,15 @@ pub(crate) fn knob(p: &Painter, c: Pos2, r: f32, t: f32, bipolar: bool, accent: 
 /// The shapes [`knob`] paints (no text).
 pub(crate) fn knob_shapes(c: Pos2, r: f32, t: f32, bipolar: bool, accent: Color32) -> Vec<Shape> {
     let from = if bipolar { 0.5 } else { 0.0 };
-    let body = r - 6.0;
-    let mut mesh = Mesh::default();
-    let top = Color32::from_rgb(0x2A, 0x34, 0x44);
-    let bottom = Color32::from_rgb(0x12, 0x18, 0x22);
-    let n = 24;
-    mesh.colored_vertex(c, Color32::from_rgb(0x1E, 0x27, 0x34));
-    for i in 0..=n {
-        let a = std::f32::consts::TAU * i as f32 / n as f32;
-        let q = c + vec2(a.cos(), a.sin()) * body;
-        let u = (q.y - (c.y - body)) / (2.0 * body);
-        mesh.colored_vertex(q, lerp(top, bottom, u));
-    }
-    for i in 0..n {
-        mesh.add_triangle(0, i + 1, i + 2);
-    }
+    let body = r - 5.0;
     vec![
-        arc_shape(c, r, 0.0, 1.0, Stroke::new(3.5_f32, color::WELL)),
-        arc_shape(
-            c,
-            r,
-            from,
-            t,
-            Stroke::new(7.0_f32, accent.gamma_multiply(0.18)),
-        ),
-        arc_shape(c, r, from, t, Stroke::new(3.0_f32, accent)),
-        Shape::circle_filled(c + vec2(0.0, 2.0), body, Color32::from_black_alpha(90)),
-        Shape::mesh(mesh),
-        Shape::circle_stroke(c, body, Stroke::new(1.0_f32, Color32::from_white_alpha(14))),
+        arc_shape(c, r, 0.0, 1.0, Stroke::new(2.0_f32, color::GRID_STRONG)),
+        arc_shape(c, r, from, t, Stroke::new(2.0_f32, accent)),
+        Shape::circle_filled(c, body, color::RAISED),
+        Shape::circle_stroke(c, body, Stroke::new(1.0_f32, color::BORDER)),
         Shape::line_segment(
-            [arc_point(c, body * 0.35, t), arc_point(c, body * 0.85, t)],
-            Stroke::new(2.0_f32, color::TEXT),
+            [arc_point(c, body * 0.45, t), arc_point(c, body * 0.85, t)],
+            Stroke::new(1.5_f32, color::TEXT),
         ),
     ]
 }
@@ -288,16 +267,6 @@ pub(crate) fn value_box(p: &Painter, c: Pos2, w: f32, val: &str) -> Rect {
     r
 }
 
-pub(crate) fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-    Color32::from_rgba_premultiplied(
-        m(a.r(), b.r()),
-        m(a.g(), b.g()),
-        m(a.b(), b.b()),
-        m(a.a(), b.a()),
-    )
-}
 
 /// Horizontal dashed line.
 pub(crate) fn dashed(p: &Painter, y: f32, x0: f32, x1: f32, stroke: Stroke) {
