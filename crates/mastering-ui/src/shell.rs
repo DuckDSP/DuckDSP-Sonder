@@ -947,6 +947,9 @@ fn editor(
 
 // --- Meter column -----------------------------------------------------------
 
+/// How far over the ceiling the output peak must go to turn red, dB.
+const CEILING_MARGIN_DB: f32 = 0.1;
+
 fn meters(
     ui: &mut egui::Ui,
     p: &Painter,
@@ -975,11 +978,21 @@ fn meters(
     let in_x = x0 + 18.0;
     let out_x = x1 - 18.0 - 2.0 * bw - 4.0;
     let scale_x = (in_x + 2.0 * bw + 4.0 + out_x) / 2.0;
+    // Output turns red 0.1 dB over the limiter's ceiling when the
+    // limiter is on (so a limiter working at its ceiling stays amber),
+    // at 0 dBFS otherwise; the input always at 0 dBFS.
+    #[allow(clippy::cast_possible_truncation)]
+    let out_red = if params.get_plain(Page::Limiter.bypass()) < 0.5 {
+        (params.get_plain(ParamId::limiter(LimiterField::Ceiling)) as f32 + CEILING_MARGIN_DB)
+            .min(0.0)
+    } else {
+        0.0
+    };
     for (k, x) in [in_x, in_x + bw + 4.0].into_iter().enumerate() {
-        meter_bar(p, col(x), m.in_db[k], m.in_db[k]);
+        meter_bar(p, col(x), m.in_db[k], m.in_db[k], 0.0);
     }
     for (k, x) in [out_x, out_x + bw + 4.0].into_iter().enumerate() {
-        meter_bar(p, col(x), m.out_db[k], m.out_db[k]);
+        meter_bar(p, col(x), m.out_db[k], m.out_db[k], out_red);
     }
     let s = Rect::from_min_size(pos2(scale_x, bars_top + 1.0), vec2(0.0, bars_h - 2.0));
     for db in [0, -6, -12, -18, -24, -36, -48, -60] {
@@ -994,9 +1007,15 @@ fn meters(
     }
     let in_peak = m.in_db[0].max(m.in_db[1]);
     let out_peak = m.out_db[0].max(m.out_db[1]);
-    for (x, label, peak) in [(in_x, "IN", in_peak), (out_x, "OUT", out_peak)] {
+    for (x, label, peak, red_at) in [
+        (in_x, "IN", in_peak, 0.0),
+        (out_x, "OUT", out_peak, out_red),
+    ] {
         let cx = x + bw + 2.0;
-        let c = if peak > -1.0 {
+        // Anchored to dBFS: amber from −6, red with CLIP from `red_at`.
+        let c = if peak >= red_at {
+            color::METER_OVER
+        } else if peak > (-6.0_f32).min(red_at) {
             color::METER_HOT
         } else {
             color::TEXT
@@ -1017,9 +1036,14 @@ fn meters(
             p,
             pos2(cx, bars_top + bars_h + 16.0),
             Align2::CENTER_CENTER,
-            label,
+            // CLIP replaces the label while the peak reaches `red_at`.
+            if peak >= red_at { "CLIP" } else { label },
             size::LABEL,
-            color::TEXT_DIM,
+            if peak >= red_at {
+                color::METER_OVER
+            } else {
+                color::TEXT_DIM
+            },
         );
     }
     if m.in_db

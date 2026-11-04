@@ -1312,10 +1312,10 @@ fn meters(p: &Painter, r: Rect) {
     let in_x = x0 + 18.0;
     let out_x = x1 - 18.0 - 2.0 * bw - 4.0;
     let scale_x = (in_x + 2.0 * bw + 4.0 + out_x) / 2.0;
-    meter_bar(p, col(in_x), -9.6, -6.8);
-    meter_bar(p, col(in_x + bw + 4.0), -10.4, -7.3);
-    meter_bar(p, col(out_x), -2.1, -1.0);
-    meter_bar(p, col(out_x + bw + 4.0), -2.6, -1.0);
+    meter_bar(p, col(in_x), -9.6, -6.8, 0.0);
+    meter_bar(p, col(in_x + bw + 4.0), -10.4, -7.3, 0.0);
+    meter_bar(p, col(out_x), -2.1, -1.0, 0.0);
+    meter_bar(p, col(out_x + bw + 4.0), -2.6, -1.0, 0.0);
     let s = Rect::from_min_size(pos2(scale_x, bars_top + 1.0), vec2(0.0, bars_h - 2.0));
     for db in [0, -6, -12, -18, -24, -36, -48, -60] {
         value(
