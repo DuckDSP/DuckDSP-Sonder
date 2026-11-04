@@ -334,6 +334,8 @@ fn preset_browser(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(240.0);
+            // One line per step, never wrapped.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             let mut chosen = None;
             ui.weak("Factory");
             for preset in st.presets.factory_presets() {
@@ -527,7 +529,9 @@ fn ab_and_undo(
     let mut jump = None;
     egui::Popup::menu(&resp_hist)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(240.0)
         .show(|ui| {
+            ui.set_min_width(240.0);
             let items = st.snapshots.history();
             let done = items.iter().filter(|i| i.done).count();
             egui::ScrollArea::vertical()
@@ -535,6 +539,9 @@ fn ab_and_undo(
                 .show(ui, |ui| {
                     // Newest first; undone steps greyed above the
                     // current point.
+                    if items.is_empty() {
+                        ui.weak("Aucun geste pour l'instant");
+                    }
                     for (k, item) in items.iter().enumerate().rev() {
                         let label = egui::RichText::new(&item.label).color(if item.done {
                             color::TEXT
