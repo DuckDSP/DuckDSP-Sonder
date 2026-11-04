@@ -737,7 +737,14 @@ impl Session {
     ) -> Result<PathBuf, AgentError> {
         self.check_source()?;
         let sr = self.source.sample_rate;
-        let out = render(&self.audio, sr, &self.state, &RenderOptions::default());
+        // One dither only: an integer export dithers itself, at its own
+        // depth, so the plugin's dither is left out of its render. A
+        // float export keeps the plugin's (it is the only one).
+        let mut state = self.state;
+        if format != ExportFormat::Float32 {
+            state.set(mastering_protocol::ParamId::DITHER, 0.0);
+        }
+        let out = render(&self.audio, sr, &state, &RenderOptions::default());
         let dir = self.dir.join("exports");
         fs::create_dir_all(&dir).map_err(io(&dir))?;
         // A non-finite sample (NaN, inf) in the source is played as

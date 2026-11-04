@@ -137,6 +137,8 @@ pub struct UiState {
     pub(crate) card_drag: Option<(usize, f32)>,
     /// Output gain at the start of a drag on its box.
     pub(crate) gain_drag: Option<f64>,
+    /// Module trim at the start of a drag on its box (lot 3).
+    pub(crate) trim_drag: Option<f64>,
     /// Host edits begun and not yet ended (a drag in progress).
     pub(crate) open_edits: Vec<ParamId>,
     /// Knob or value box being dragged, with its normalized value at press.
@@ -386,6 +388,7 @@ impl UiState {
     /// a drag, and the host must not be left inside a gesture.
     pub fn end_open_edits(&mut self, params: &dyn ParamAccess) {
         self.gain_drag = None;
+        self.trim_drag = None;
         self.card_drag = None;
         self.knob_drag = None;
         self.node_drag = None;
@@ -474,6 +477,7 @@ impl Default for UiState {
             measured: None,
             card_drag: None,
             gain_drag: None,
+            trim_drag: None,
             open_edits: Vec::new(),
             knob_drag: None,
             knobs: controls::Knobs::default(),

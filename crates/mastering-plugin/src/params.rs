@@ -1144,6 +1144,75 @@ pub struct GlobalTailParams {
         flags = "automatable"
     )]
     pub bypass_match: BoolParam,
+    /// Schema 6: module output trims (host ids 11 to 16) and the dither
+    /// (17).
+    #[param(
+        id = 1,
+        name = "EQ Trim",
+        range = "linear(-12, 12)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub trim_eq: FloatParam,
+    #[param(
+        id = 2,
+        name = "Dynamic EQ Trim",
+        range = "linear(-12, 12)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub trim_dyn_eq: FloatParam,
+    #[param(
+        id = 3,
+        name = "Compressor Trim",
+        range = "linear(-12, 12)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub trim_comp: FloatParam,
+    #[param(
+        id = 4,
+        name = "Multiband Trim",
+        range = "linear(-12, 12)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub trim_mb: FloatParam,
+    #[param(
+        id = 5,
+        name = "Imager Trim",
+        range = "linear(-12, 12)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub trim_imager: FloatParam,
+    #[param(
+        id = 6,
+        name = "Exciter Trim",
+        range = "linear(-12, 12)",
+        default = 0.0,
+        unit = "dB",
+        smooth = "none"
+    )]
+    pub trim_exciter: FloatParam,
+    #[param(id = 7, name = "Dither", flags = "automatable")]
+    pub dither: EnumParam<DitherParam>,
+}
+
+/// Dither depth, in protocol order (`DitherDepth`).
+#[derive(ParamEnum)]
+pub enum DitherParam {
+    #[name = "Off"]
+    Off,
+    #[name = "16 bits"]
+    Bits16,
+    #[name = "24 bits"]
+    Bits24,
 }
 
 /// Sonder's full parameter set.
@@ -1723,6 +1792,7 @@ pub(crate) use SonderParamsParamId as P;
 // The derive needs literal ids; these keep them tied to the protocol.
 const _: () = assert!(ids::OUTPUT_GAIN == 1 && ids::GLOBAL_BYPASS == 2);
 const _: () = assert!(ids::EQ_BYPASS == 100 && ids::GLOBAL_BYPASS_MATCH == 10);
+const _: () = assert!(ids::TRIM_BASE == 11 && ids::DITHER == 17);
 const _: () = {
     assert!(ids::CHAIN_ORDER == 3 && ids::CHAIN_SLOT_BASE == 4 && CHAIN_SLOTS == 6);
     assert!(ids::COMP_BASE == 2000 && ids::LIMITER_BASE == 3000);
@@ -1850,6 +1920,18 @@ impl SonderParams {
             ParamId::GLOBAL_BYPASS_MATCH,
             f64::from(u8::from(self.tail.bypass_match.value())),
         );
+        let t = &self.tail;
+        for (m, p) in mastering_protocol::ChainModule::ALL.into_iter().zip([
+            &t.trim_eq,
+            &t.trim_dyn_eq,
+            &t.trim_comp,
+            &t.trim_mb,
+            &t.trim_imager,
+            &t.trim_exciter,
+        ]) {
+            s.set(ParamId::trim(m), plain(p));
+        }
+        s.set(ParamId::DITHER, f64::from(t.dither.index()));
         s.set(
             ParamId::EQ_BYPASS,
             f64::from(u8::from(self.eq_bypass.value())),

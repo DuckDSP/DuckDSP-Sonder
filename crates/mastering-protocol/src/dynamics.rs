@@ -473,6 +473,8 @@ mod tests {
             assert_eq!(p.since == 3, new, "{}", p.key);
             assert_eq!(p.since == 4, v4(p), "{}", p.key);
             assert_eq!(p.since == 5, p.key == "global.bypass_match", "{}", p.key);
+            let v6 = p.key.starts_with("trim.") || p.key == "output.dither";
+            assert_eq!(p.since == 6, v6, "{}", p.key);
             assert!((1..=PARAM_SCHEMA_VERSION).contains(&p.since), "{}", p.key);
         }
         // Only the chain slots are not automatable.

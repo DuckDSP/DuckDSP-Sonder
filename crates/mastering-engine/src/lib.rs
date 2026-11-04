@@ -127,6 +127,12 @@ pub struct Engine {
     tap_r: Vec<f32>,
     /// Delays a section tap by the chain latency.
     tap_delay: DelayLine,
+    /// Output trim of each section module (linear gain), in
+    /// [`ChainModule`] order (schema 6).
+    trims: [LinearSmoother; CHAIN_SLOTS],
+    /// The plugin's dither, the master's last stage (schema 6).
+    dither_depth: mastering_protocol::DitherDepth,
+    dither: mastering_dsp::dither::Dither,
     /// Spare modules: the soloed one hears the plugin's input alone.
     solo: Box<solo::SoloModules>,
     /// Delays the limiter's input by its lookahead, for its delta.
@@ -479,6 +485,9 @@ impl Engine {
             tap_r: Vec::new(),
             tap_delay: DelayLine::default(),
             solo: Box::default(),
+            trims: std::array::from_fn(|_| LinearSmoother::new(1.0)),
+            dither_depth: mastering_protocol::DitherDepth::Off,
+            dither: mastering_dsp::dither::Dither::default(),
             lim_in_delay: DelayLine::default(),
             monitor: Monitor::default(),
             monitor_from: Monitor::default().matrix(),
@@ -524,6 +533,9 @@ impl Engine {
         self.tap_r = vec![0.0; n];
         self.tap_delay.resize(d);
         self.solo.prepare(sample_rate, n);
+        for t in &mut self.trims {
+            t.set_ramp(sample_rate, mastering_protocol::TRIMS[0].smoothing_ms);
+        }
         self.lim_in_delay
             .resize(self.limiter.latency_samples() as usize);
         self.listen_mix.set_ramp(sample_rate, LISTEN_FADE_MS);
@@ -548,6 +560,12 @@ impl Engine {
         self.limiter.reset();
         self.output.reset();
         self.dry_delay.fill(0.0, 0.0);
+        for t in &mut self.trims {
+            let v = t.target();
+            t.snap(v);
+        }
+        // The same noise from every start: renders stay reproducible.
+        self.dither = mastering_dsp::dither::Dither::default();
         // A pending order change completes at once.
         self.order = self.desired_order;
         self.order_fade.snap(1.0);
@@ -649,6 +667,14 @@ impl Engine {
         {
             self.solo.update(m, &self.current);
         }
+        if let Some(m) = id.trim_module() {
+            self.trims[m as usize].set_target(trim_gain(v));
+            return;
+        }
+        if id == ParamId::DITHER {
+            self.dither_depth = mastering_protocol::DitherDepth::from_plain(v);
+            return;
+        }
         match spec.module {
             ModuleId::Global if id == ParamId::GLOBAL_BYPASS => self.wet.set_target(wet_for(v)),
             ModuleId::Global if id == ParamId::GLOBAL_BYPASS_MATCH => self.match_mix.set_target(v),
@@ -719,6 +745,10 @@ impl Engine {
             self.output.snap(output_gain_db(c), false);
             self.wet.snap(wet_for(c.get(ParamId::GLOBAL_BYPASS)));
             self.match_mix.snap(c.get(ParamId::GLOBAL_BYPASS_MATCH));
+            for m in ChainModule::ALL {
+                self.trims[m as usize].snap(trim_gain(c.get(ParamId::trim(m))));
+            }
+            self.dither_depth = mastering_protocol::DitherDepth::from_plain(c.get(ParamId::DITHER));
             self.settle_controls();
             if let Listen::Solo(m) = self.listen {
                 self.solo.start(m, &self.current);
@@ -859,6 +889,7 @@ impl Engine {
         // The match always measures, so its state never depends on where
         // blocks fall around a toggle of `global.bypass_match`.
         let matching = self.match_mix.is_ramping() || self.match_mix.current() != 0.0;
+        let dither_bits = self.dither_depth.bits();
         for i in 0..n {
             let (k, w) = (self.ctrl_gain[i], self.ctrl_wet[i]);
             left[i] *= k;
@@ -875,6 +906,13 @@ impl Engine {
                 let g = (1.0 + m * ((1.0 / g).min(1.0) - 1.0)) as f32;
                 left[i] *= g;
                 right[i] *= g;
+            }
+            if let Some(bits) = dither_bits
+                && w != 0.0
+            {
+                // Last stage of the master; never while bypassed.
+                left[i] = self.dither.quantize_f32(left[i], bits);
+                right[i] = self.dither.quantize_f32(right[i], bits);
             }
             if w == 0.0 {
                 // Bypassed: the input, delayed like the chain.
@@ -1079,6 +1117,23 @@ impl Engine {
                 ChainModule::Imager => self.imager.process(left, right),
                 ChainModule::Exciter => self.exciter.process(left, right),
             }
+            // The module's trim, on its output and on its listening signal
+            // (Delta reference, solo) with the same gains, so a trim alone
+            // leaves the Delta silent.
+            let t = &mut self.trims[m as usize];
+            if t.is_ramping() || t.current() != 1.0 {
+                let with_tap = tapped == Some(m) || solo == Some(m);
+                for i in 0..left.len() {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let g = t.next_value() as f32;
+                    left[i] *= g;
+                    right[i] *= g;
+                    if with_tap {
+                        self.tap_l[at + i] *= g;
+                        self.tap_r[at + i] *= g;
+                    }
+                }
+            }
             if tapped == Some(m) {
                 if m == ChainModule::Compressor {
                     // What the compression removes, makeup compensated.
@@ -1120,6 +1175,11 @@ impl Engine {
             *r *= f;
         }
     }
+}
+
+/// Linear gain of a trim in dB (sanitized by the spec already).
+fn trim_gain(db: f64) -> f64 {
+    mastering_dsp::db_to_gain(db)
 }
 
 fn scale(l: &mut [f32], r: &mut [f32], g: f32) {

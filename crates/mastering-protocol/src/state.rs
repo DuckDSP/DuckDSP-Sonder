@@ -108,7 +108,7 @@ mod json {
     /// keys it dropped. Pure functions, each covered by a test.
     type Migration = fn(&mut BTreeMap<String, f64>) -> Vec<String>;
     const MIGRATIONS: [Migration; (PARAM_SCHEMA_VERSION - 1) as usize] =
-        [v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5];
+        [v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6];
 
     /// v1 → v2: EQ added. v1 keys keep their meaning; new keys take
     /// their defaults by being absent.
@@ -158,6 +158,12 @@ mod json {
     /// dropped and reported if present.
     fn v4_to_v5(params: &mut BTreeMap<String, f64>) -> Vec<String> {
         drop_added_after(params, 4)
+    }
+
+    /// v5 → v6: module trims and the plugin dither added (0 dB, off: a
+    /// v5 file sounds the same). v5 keys keep their meaning.
+    fn v5_to_v6(params: &mut BTreeMap<String, f64>) -> Vec<String> {
+        drop_added_after(params, 5)
     }
 
     /// Remove the keys a file at schema `version` cannot carry; return them.
@@ -494,6 +500,27 @@ mod tests {
             let loaded = EngineState::from_json(v4).unwrap();
             assert_eq!(loaded.unknown_keys, ["chain.order"]);
             assert_eq!(loaded.state.get(ParamId::chain_slot(0)), 4.0);
+        }
+
+        #[test]
+        fn a_v5_file_loads_unchanged_with_neutral_trims_and_no_dither() {
+            let v5 = r#"{"schema_version":5,"params":{"output.gain_db":-2,"trim.eq_db":6,"output.dither":1}}"#;
+            let loaded = EngineState::from_json(v5).unwrap();
+            assert_eq!(loaded.from_version, 5);
+            // A v5 file cannot carry them: dropped, defaults kept.
+            assert_eq!(loaded.unknown_keys, ["trim.eq_db", "output.dither"]);
+            let mut want = EngineState::default();
+            want.set(ParamId::OUTPUT_GAIN, -2.0);
+            assert_eq!(loaded.state, want);
+            for m in crate::ChainModule::ALL {
+                assert_eq!(loaded.state.get(ParamId::trim(m)), 0.0);
+            }
+            assert_eq!(loaded.state.get(ParamId::DITHER), 0.0);
+            // And they round-trip at v6.
+            let mut s = EngineState::default();
+            s.set(ParamId::trim(crate::ChainModule::Imager), -3.5);
+            s.set(ParamId::DITHER, 2.0);
+            assert_eq!(EngineState::from_json(&s.to_json()).unwrap().state, s);
         }
 
         #[test]

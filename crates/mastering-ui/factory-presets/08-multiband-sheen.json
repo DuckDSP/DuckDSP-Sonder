@@ -1,5 +1,5 @@
 {
-  "schema_version": 5,
+  "schema_version": 6,
   "name": "Multiband Sheen",
   "author": "DuckDSP",
   "description": "Three-band compression that holds the lows and smooths the mids, a touch of tape saturation above 5 kHz (20 % mix) and a -1 dBTP limiter.",
