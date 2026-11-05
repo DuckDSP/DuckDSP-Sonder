@@ -1897,10 +1897,10 @@ impl SonderParams {
         #[cfg(target_os = "macos")]
         {
             let mut slot = self.bridge_server.lock().unwrap_or_else(|e| e.into_inner());
-            if slot.is_none() {
-                if let Some(dir) = crate::bridge::bridge_root() {
-                    *slot = crate::bridge::Server::start(&dir, &self.bridge.0).ok();
-                }
+            if slot.is_none()
+                && let Some(dir) = crate::bridge::bridge_root()
+            {
+                *slot = crate::bridge::Server::start(&dir, &self.bridge.0).ok();
             }
         }
     }
