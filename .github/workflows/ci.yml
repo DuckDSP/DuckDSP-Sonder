@@ -41,6 +41,8 @@ jobs:
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-truce --version =6.3.0 --locked
+      # macOS-only code (bridge, AU) is invisible to the Linux clippy.
+      - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
       - run: cargo truce build --vst3 -p mastering-plugin
       - name: pluginval
         run: |
