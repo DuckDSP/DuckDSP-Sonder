@@ -971,7 +971,7 @@ dependencies = [
 
 [[package]]
 name = "mastering-agent"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "hound",
  "mastering-analysis",
@@ -989,7 +989,7 @@ dependencies = [
 
 [[package]]
 name = "mastering-analysis"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "mastering-dsp",
  "mastering-protocol",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "mastering-dsp"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "libm",
  "mastering-protocol",
@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "mastering-engine"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "mastering-analysis",
  "mastering-dsp",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "mastering-plugin"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "block2",
  "clap-sys",
@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "mastering-protocol"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "mastering-renderer"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "hound",
  "mastering-analysis",
@@ -1071,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "mastering-tests"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "mastering-analysis",
  "mastering-protocol",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "mastering-ui"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "egui",
  "mastering-analysis",

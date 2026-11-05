@@ -372,3 +372,7 @@
 - Socket Unix créé dans le vrai dossier `~/Library/Application Support/DuckDSP/Sonder/bridge/` (pas de redirection de sandbox, rien sous `~/Library/Containers`), et `nc -U` reçoit la réponse.
 - Le processus qui ouvre le socket est **AUHostingServiceXPC_arrow** (Logic charge l'AU hors de son processus), pas Logic. Conséquence : plusieurs instances partagent un pid, donc la passerelle nomme les sockets par identifiant d'instance, pas par pid.
 - Décision (ADR 0007 §4 point 4) : **transport par socket Unix retenu** ; le repli par fichiers JSON est abandonné.
+- 2026-11-05 — Phase 6 (stabilisation) : VST3 macOS validée par pluginval
+  en CI (PR #97), VST3 Windows en CI avec tests, pluginval et installateur
+  (PR #98), test de robustesse du moteur (PR #99), version 1.0.0. Rapport :
+  `docs/validation/phase6-report.md`.
