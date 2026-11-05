@@ -2,6 +2,7 @@
 //! the plugin's real bridge. A thread stands in for the host's audio
 //! thread: it drains the bridge into the parameters, feeds the capture
 //! rings and publishes, as `process` does.
+#![cfg(unix)] // the bridge uses Unix sockets
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
